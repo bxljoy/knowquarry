@@ -1,6 +1,6 @@
 # Phase 0 source and dependency policy
 
-No third-party source, binaries, prompts, captions or model outputs are bundled. The probe uses the Python standard library and original synthetic examples. [Research links and license findings](research/upstreams.md) describe candidates only. KnowQuarry's proposed MIT license still requires owner approval.
+No third-party source, binaries, prompts, captions or model outputs are bundled. The probe uses the Python standard library and original synthetic examples. [Research links and license findings](research/upstreams.md) describe candidates only. KnowQuarry is available under the [MIT License](LICENSE). Third-party materials retain their own licenses.
 
 Before adoption, pin and inspect each exact artifact and transitive dependency. Preserve applicable copyright, license and attribution notices, including bundled components. Exclude unclear grants pending review. Keep software permission separate from rights to access, process, disclose and redistribute content.
 
