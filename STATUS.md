@@ -1,6 +1,10 @@
-# Phase 3 review gate
+# Phase 4 review gate
 
-**Local weekly workflow ready for review.** Catalog discovery, durable mock analysis, retry, and ISO-week digest rendering are implemented. The [Phase 3 report](docs/PHASE_3.md) covers the private replay and remaining live and scheduler work. See the [weekly workflow decision](docs/adr/0004-weekly-workflow.md).
+**Proposed 0.1.0 local-first preview.** The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The release is pending maintainer review.
+
+# Phase 3 · approved
+
+**Local weekly workflow approved and merged.** Catalog discovery, durable mock analysis, retry, and ISO-week digest rendering are implemented. The [Phase 3 report](docs/PHASE_3.md) covers the private replay and remaining live and scheduler work. See the [weekly workflow decision](docs/adr/0004-weekly-workflow.md).
 
 # Phase 2 · approved
 

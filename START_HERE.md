@@ -1,6 +1,6 @@
 # KnowQuarry — project kickoff
 
-This package contains six English design documents, not application code. Extract into a new repository and open that directory in Claude Code or Codex. All implementation is intentionally pending. Project name and MIT license are proposed; upstream tools and runtime commands need verification before selection.
+For the working CLI, begin with the [README](README.md) and [release review](docs/RELEASE_REVIEW.md). The design documents and kickoff prompt below record the project's original plan. Implementation status is tracked separately in [STATUS.md](STATUS.md).
 
 Read in order: `docs/SPEC.md`, `docs/DESIGN_PRINCIPLES.md`, `docs/COMPETITIVE_RESEARCH.md`, `docs/ARCHITECTURE.md`, `docs/EVAL_STRATEGY.md`, `docs/IMPLEMENTATION_PLAN.md`.
 

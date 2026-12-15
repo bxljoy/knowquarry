@@ -1,19 +1,28 @@
 # KnowQuarry
 
-Local transcript study notes, Phase 1. Python 3.11+ with no runtime dependencies. The CLI preserves the source and checks notes against its segment IDs. The default mock gives an extractive preview. Substantive study guides currently require a locally prepared candidate.
+KnowQuarry is a local-first CLI for archiving transcripts, checking cited study notes, and building a weekly reading index. It preserves original bytes and uses stable segment IDs to link a note to source evidence.
 
-## Local walkthrough
+The proposed **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
-From this checkout with the installed virtual environment, or after installing the package with `python -m pip install .` in a fresh virtual environment, run the following in an activated environment.
+## Get started from source
+
+On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).
 
 ```sh
-source .venv/bin/activate
-work=$(mktemp -d)
-knowquarry --workspace "$work" doctor
-printf 'A price rose.\n\nWhat happened to the quantity sold?\n' > "$work/demo.txt"
-result=$(knowquarry --workspace "$work" import "$work/demo.txt" --title "A market puzzle")
-id=$(printf '%s' "$result" | python -c 'import json,sys; print(json.load(sys.stdin)["source_id"])')
-knowquarry --workspace "$work" analyze "$id" --profile general
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+sh examples/local-week.sh
+```
+
+The demo uses a temporary workspace and prints its index path. Its first run produces a partial extractive preview. The second run reuses the result and leaves the digest unchanged.
+
+To import your own authorized transcript, run the following and use the returned ID. The default workspace is ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before the subcommand to choose a different location.
+
+```sh
+knowquarry doctor
+knowquarry import /path/to/transcript.vtt --title "Talk title"
+knowquarry analyze 'local:YOUR_SOURCE_HASH' --profile general
 ```
 
 The last command returns a directory containing learning-notes.md, analysis.json, manifest.json, validation.json and checksums.json. Open the Markdown links in a viewer supporting local files and HTML anchors. For ordinary use, omit `--workspace` throughout to use ~/KnowledgeBase/KnowQuarry. Keep that directory private and outside Git.
@@ -41,7 +50,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-See [review status](STATUS.md), [Phase 1 evidence](docs/PHASE_1.md) and [source policy](THIRD_PARTY_NOTICES.md).
+See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 
 ## License
 
