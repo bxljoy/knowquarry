@@ -3,10 +3,12 @@ import json
 import os
 import platform
 import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
+from . import weekly
 from .analysis import analyze
 from .archive import Failure, ingest
 
@@ -50,6 +52,30 @@ def main():
     runtime.add_argument("--candidate", type=Path)
     runtime.add_argument("--provider", choices=["mock", "claude-code"], default="mock")
     note.set_defaults(run=analyze)
+    catalog = commands.add_parser(
+        "discover", help="Queue sources from a local JSON catalog"
+    )
+    catalog.add_argument("catalog", type=Path)
+    catalog.set_defaults(run=weekly.discover)
+    commands.add_parser("status", help="Show the local weekly queue").set_defaults(
+        run=weekly.status
+    )
+    retry = commands.add_parser("retry", help="Requeue failed or waiting jobs")
+    retry.add_argument("source_id", nargs="?")
+    retry.set_defaults(run=weekly.retry)
+    run = commands.add_parser(
+        "run", help="Process dated local jobs with the mock runtime"
+    )
+    run.add_argument("--limit", type=int, default=30)
+    run.add_argument("--timeout", type=float, default=10)
+    run.set_defaults(run=weekly.run)
+    digest = commands.add_parser("digest", help="Render one local publication week")
+    digest.set_defaults(run=weekly.digest_week)
+    for command in (run, digest):
+        command.add_argument("--week", help="Publication week as YYYY-Www")
+        command.add_argument(
+            "--timezone", default="UTC", help="Timezone for the current date"
+        )
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -60,6 +86,9 @@ def main():
         print(json.dumps(args.run(root, args)))
     except Failure as exc:
         print(str(exc), file=sys.stderr)
+        return 2
+    except sqlite3.Error:
+        print("Weekly database operation failed", file=sys.stderr)
         return 2
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         print("Invalid data or inaccessible workspace", file=sys.stderr)
