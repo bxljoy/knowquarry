@@ -1,6 +1,6 @@
 # Phase 4 · merged
 
-**0.1.0 local-first preview merged.** [PR #6](https://github.com/bxljoy/knowquarry/pull/6) was merged into `main` on 2026-12-15 (a8a2045). The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. Approving the release scope and destination, and publishing, remain separate steps.
+**0.1.0 local-first preview merged.** [PR #6](https://github.com/bxljoy/knowquarry/pull/6) was merged into `main` on 2026-12-15 (a8a2045). The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The maintainer approved the preview release scope on 2026-12-15. Approving the release destination and publishing remain separate steps.
 
 # Phase 3 · approved
 
