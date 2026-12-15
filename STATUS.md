@@ -1,6 +1,14 @@
-# Phase 2 review gate · 2026-12-15
+# Phase 4 review gate
 
-**Offline two-source comparison complete.** The plain summaries covered 6/8 required concepts per source. The deep-learning guides covered 8/8, at over four times the length. All 200 guide citation links resolved. See the [pilot and replay](evals/phase2/report.md) and [decision record](docs/adr/0003-evaluation.md).
+**Proposed 0.1.0 local-first preview.** The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The release is pending maintainer review.
+
+# Phase 3 · approved
+
+**Local weekly workflow approved and merged.** Catalog discovery, durable mock analysis, retry, and ISO-week digest rendering are implemented. The [Phase 3 report](docs/PHASE_3.md) covers the private replay and remaining live and scheduler work. See the [weekly workflow decision](docs/adr/0004-weekly-workflow.md).
+
+# Phase 2 · approved
+
+**Offline two-source comparison approved by the maintainer.** The plain summaries covered 6/8 required concepts per source. The deep-learning guides covered 8/8, at over four times the length. All 200 guide citation links resolved. See the [pilot and replay](evals/phase2/report.md) and [decision record](docs/adr/0003-evaluation.md).
 
 Both arms were scored by Codex with variant identities visible. No paid calls, live model benchmark, held-out release evaluation or human learning measurement. Stopped for Phase 2 review.
 

@@ -1,19 +1,28 @@
 # KnowQuarry
 
-Local transcript study notes, Phase 1. Python 3.11+ with no runtime dependencies. The CLI preserves the source and checks notes against its segment IDs. The default mock gives an extractive preview. Substantive study guides currently require a locally prepared candidate.
+KnowQuarry is a local-first CLI for archiving transcripts, checking cited study notes, and building a weekly reading index. It preserves original bytes and uses stable segment IDs to link a note to source evidence.
 
-## Local walkthrough
+The proposed **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
-From this checkout with the installed virtual environment, or after installing the package with `python -m pip install .` in a fresh virtual environment, run the following in an activated environment.
+## Get started from source
+
+On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).
 
 ```sh
-source .venv/bin/activate
-work=$(mktemp -d)
-knowquarry --workspace "$work" doctor
-printf 'A price rose.\n\nWhat happened to the quantity sold?\n' > "$work/demo.txt"
-result=$(knowquarry --workspace "$work" import "$work/demo.txt" --title "A market puzzle")
-id=$(printf '%s' "$result" | python -c 'import json,sys; print(json.load(sys.stdin)["source_id"])')
-knowquarry --workspace "$work" analyze "$id" --profile general
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+sh examples/local-week.sh
+```
+
+The demo uses a temporary workspace and prints its index path. Its first run produces a partial extractive preview. The second run reuses the result and leaves the digest unchanged.
+
+To import your own authorized transcript, run the following and use the returned ID. The default workspace is ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before the subcommand to choose a different location.
+
+```sh
+knowquarry doctor
+knowquarry import /path/to/transcript.vtt --title "Talk title"
+knowquarry analyze 'local:YOUR_SOURCE_HASH' --profile general
 ```
 
 The last command returns a directory containing learning-notes.md, analysis.json, manifest.json, validation.json and checksums.json. Open the Markdown links in a viewer supporting local files and HTML anchors. For ordinary use, omit `--workspace` throughout to use ~/KnowledgeBase/KnowQuarry. Keep that directory private and outside Git.
@@ -24,8 +33,14 @@ The last command returns a directory containing learning-notes.md, analysis.json
 - Supply optional `--title`, `--origin`, `--language` and `--caption-type auto|manual|unknown`. Origin is descriptive only. Titles never determine paths. A repeat import with conflicting metadata fails. The ID is local: plus the original SHA-256. Files are read-only by convention, published by directory rename and verified on reuse. Hashes detect accidental changes, with no protection against a malicious local user replacing all files.
 - Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel. The mock reads the request on stdin and returns up to three excerpts. It never uses an external model.
 - To validate an existing structured draft use `knowquarry analyze "$id" --profile general --candidate /path/to/candidate.json` in the same workspace. Change the profile to match the draft. Check items use open_question. An answer must use another kind. The profile records the intended audience. The validator cannot establish which instructions an external author actually followed.
-- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 10 seconds, configurable up to 120 with `--timeout`. No implicit chunking, online ingestion, scheduling, paid calls or background processes.
+- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 10 seconds, configurable up to 120 with `--timeout`. The local CLI runs without implicit chunking, online ingestion, scheduling, paid calls or background processes.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
+
+## Local weekly workflow
+
+Import sources, load a publication-date catalog with `discover`, and run the mock
+queue with `run`. Use `status`, `retry`, and `digest` to review the results.
+The [Phase 3 walkthrough](docs/PHASE_3.md) provides a self-contained synthetic example.
 
 ## Development
 
@@ -35,7 +50,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-See [review status](STATUS.md), [Phase 1 evidence](docs/PHASE_1.md) and [source policy](THIRD_PARTY_NOTICES.md).
+See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 
 ## License
 
