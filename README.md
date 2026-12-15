@@ -32,3 +32,9 @@ The last command returns a directory containing learning-notes.md, analysis.json
 In a virtual environment with the package installed, run `python -m pytest -q`, `ruff check src tests` and `ruff format --check src tests`. The [CI job](.github/workflows/local.yml) installs tools and then runs synthetic tests without provider credentials. Reinstall after edits when using a non-editable wheel.
 
 See [review status](STATUS.md), [Phase 1 evidence](docs/PHASE_1.md) and [source policy](THIRD_PARTY_NOTICES.md).
+
+## License
+
+KnowQuarry is available under the [MIT License](LICENSE).
+See [Third-party notices](THIRD_PARTY_NOTICES.md) for the separate terms and
+attribution that apply to external materials.
