@@ -19,3 +19,28 @@ jobs:
           uv run --no-sync ruff format --check src tests
           uv run --no-sync ruff check src tests
           uv run --no-sync python -m pytest -q
+      - name: Replay synthetic weekly workflow
+        run: uv run --no-sync sh examples/local-week.sh
+
+  compatibility:
+    name: Compatibility (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - name: Install package and run tests
+        run: |
+          uv sync --locked --no-editable --python "${{ matrix.python }}"
+          uv run --no-sync python -m pytest -q
