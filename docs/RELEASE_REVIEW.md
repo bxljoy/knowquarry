@@ -2,7 +2,7 @@
 
 ## Candidate scope
 
-The initial distribution provides local transcript import, preservation and inspection, deterministic validation of a structured note, a mock preview, and a manual weekly reading index. The wheel includes the CLI, two profiles, the standalone learning skill and the MIT license. It has no third-party runtime dependencies. The release title and scope are proposed for maintainer approval.
+The initial distribution provides local transcript import, preservation and inspection, deterministic validation of a structured note, a mock preview, and a manual weekly reading index. The wheel includes the CLI, two profiles, the standalone learning skill and the MIT license. It has no third-party runtime dependencies. The maintainer approved the release title and scope on 2026-12-15.
 
 ```mermaid
 flowchart LR
@@ -61,7 +61,7 @@ The publicly reproducible exercises use synthetic material. Run `python research
 - [x] Clean install, public synthetic replay and uninstall verified.
 - [x] Documented limitations, synthetic replay and private-data exclusions.
 - [x] Review and merge the draft PR ([#6](https://github.com/bxljoy/knowquarry/pull/6), merged 2026-12-15).
-- [ ] Approve a preview release scope.
+- [x] Approve a preview release scope (approved by the maintainer, 2026-12-15).
 - [ ] Approve the release destination and publish separately.
 
 The full [V1 release acceptance](SPEC.md#release-acceptance) remains open. Permitted live acquisition, Claude Code and Codex adapter runs, the opt-in scheduler, and held-out human evaluation were deferred. Weekly mock previews are partial extracts, and the approved real-source study guides came from local candidates. This preview uses manual catalogs and explicit publication dates. There is no scheduler installation to document for this build.
