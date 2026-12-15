@@ -24,8 +24,14 @@ The last command returns a directory containing learning-notes.md, analysis.json
 - Supply optional `--title`, `--origin`, `--language` and `--caption-type auto|manual|unknown`. Origin is descriptive only. Titles never determine paths. A repeat import with conflicting metadata fails. The ID is local: plus the original SHA-256. Files are read-only by convention, published by directory rename and verified on reuse. Hashes detect accidental changes, with no protection against a malicious local user replacing all files.
 - Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel. The mock reads the request on stdin and returns up to three excerpts. It never uses an external model.
 - To validate an existing structured draft use `knowquarry analyze "$id" --profile general --candidate /path/to/candidate.json` in the same workspace. Change the profile to match the draft. Check items use open_question. An answer must use another kind. The profile records the intended audience. The validator cannot establish which instructions an external author actually followed.
-- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 10 seconds, configurable up to 120 with `--timeout`. No implicit chunking, online ingestion, scheduling, paid calls or background processes.
+- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 10 seconds, configurable up to 120 with `--timeout`. The local CLI runs without implicit chunking, online ingestion, scheduling, paid calls or background processes.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
+
+## Local weekly workflow
+
+Import sources, load a publication-date catalog with `discover`, and run the mock
+queue with `run`. Use `status`, `retry`, and `digest` to review the results.
+The [Phase 3 walkthrough](docs/PHASE_3.md) provides a self-contained synthetic example.
 
 ## Development
 
