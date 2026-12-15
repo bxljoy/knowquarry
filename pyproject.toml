@@ -14,7 +14,7 @@ license-files = ["LICENSE"]
 knowquarry = "knowquarry.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.12"]
+dev = ["pytest==9.2.0", "ruff==0.17.7"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skills/deep-learning" = "knowquarry/skill"
