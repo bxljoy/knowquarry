@@ -1,0 +1,27 @@
+# Phase 2 review gate · 2026-12-15
+
+**Offline two-source comparison complete.** The plain summaries covered 6/8 required concepts per source. The deep-learning guides covered 8/8, at over four times the length. All 200 guide citation links resolved. See the [pilot and replay](evals/phase2/report.md) and [decision record](docs/adr/0003-evaluation.md).
+
+Both arms were scored by Codex with variant identities visible. No paid calls, live model benchmark, held-out release evaluation or human learning measurement. Stopped for Phase 2 review.
+
+# Phase 1 · approved
+
+**Approved by the maintainer.** Local import, mock analysis and separate candidate validation ran on both approved sources. All 16 tests passed locally. The two study guides contain 200 checked reference links. Their semantic quality remains unreviewed.
+
+- [Review evidence and prompts](docs/PHASE_1.md)
+- [Local note decision](docs/adr/0002-local-notes.md)
+- [CLI usage](README.md)
+
+Remote analysis remained disabled during Phase 1. Private results are under ~/KnowledgeBase/KnowQuarry.
+
+# Phase 0 · approved
+
+**Local fallback and four publisher samples demonstrated. Direct YouTube access unresolved. Approved by the maintainer.**
+
+- [Specification conflicts, evidence and replay](research/README.md) · 10 synthetic cases, two Python versions, 909 aligned timed cues. Both reading views matched 6/7 valid texts, with different errors.
+- [Upstream inventory](research/upstreams.md) · eight repository pages checked. All eight plus EJS pinned in the [revision snapshot](research/revisions.md). No grant identified for youtube-digest. Both agent CLIs present, isolation untested.
+- [Accepted build-versus-reuse ADR](docs/adr/0001-phase-0.md) and [source policy](THIRD_PARTY_NOTICES.md).
+
+[Isolated comparison](research/README.md#isolated-provider-comparison) reproduced across fresh hash-checked environments. Prefer direct yt-dlp for a future approved pilot. Keep the notes tool optional because of lost repetitions. See [wheel inventory](research/wheels.txt) before redistribution.
+
+[Authorized publisher pilot](research/pilot.md) · Four sources, 2,258 intervals. All VTT sidecars byte-exact. Notes text matched 2/4 strictly and 4/4 after a post-hoc check for speaker labels and sound markers. Direct YouTube extraction was outside established platform permissions. No model evaluation authorized. Prefer local import with publisher-supplied timed text.

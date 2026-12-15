@@ -1,0 +1,109 @@
+# KnowQuarry — Product specification
+
+Status: proposed V1, 2026-12-15. Tagline: From information to understanding.
+
+## Purpose and users
+An open-source local-first agent-powered knowledge pipeline for continuous learning. Primary user is an experienced software engineer following AI talks; the product must equally support history, economics, design or other domains through profiles. Personal learning and portfolio evidence are the goals; commercialization is explicitly excluded.
+
+## User journeys
+- Import a local transcript or a permitted YouTube video; obtain raw material, normalized Markdown and deep learning notes with citations.
+- Subscribe to several channels; schedule weekly discovery; process eligible new videos without duplicates; review failures and resume.
+- Read a weekly index to prioritize learning; open individual notes; locate original source segments; reanalyze with a different profile or model without altering raw input.
+- Install an analysis skill independently and use it with an existing local transcript, without subscriptions or scheduler.
+
+## Functional requirements
+| ID | Requirement / acceptance |
+|---|---|
+| FR-01 | CLI initializes validated local configuration and reports missing dependencies. No credentials in configuration examples. |
+| FR-02 | Accept local TXT/MD/VTT/SRT and permitted YouTube single-video URLs. Missing timecodes must remain null. Never fabricate them. |
+| FR-03 | Manage channel subscriptions; enumerate eligible videos in a configurable interval using verified dates, stable IDs and overlap. Unknown dates remain unresolved. |
+| FR-04 | Select preferred manual captions when available, otherwise permitted auto captions; record type/language. Missing captions and download restrictions are explicit statuses. |
+| FR-05 | Preserve original bytes, metadata, hash and normalized segments/Markdown. Deduplicate rolling captions conservatively without changing semantic content. |
+| FR-06 | Generate full-source notes using profile and portable skill; no silent truncation. Label partial coverage and missing visuals. |
+| FR-07 | Support Claude Code and Codex through noninteractive adapters; one isolated task per source. Missing runtime or authorization produces actionable error. |
+| FR-08 | Persist state, retry transient errors, resume interruptions, prevent overlapping runs, publish files atomically. |
+| FR-09 | Generate weekly digest with counts, topic synthesis, reading priorities, links and failures; no unsupported trend claims. |
+| FR-10 | Reanalyze cached source with selected profile/runtime and preserve version provenance. |
+| FR-11 | Validate schemas, source references and completeness; retain quality reports and distinguish unreviewed from evaluated results. |
+| FR-12 | Provide documented standalone skill installation, examples, CI and reproducible evaluation commands. |
+
+## Proposed CLI (not implemented)
+```
+knowquarry init
+knowquarry doctor
+knowquarry subscribe URL
+knowquarry subscriptions list
+knowquarry unsubscribe ID
+knowquarry import PATH --title TITLE
+knowquarry ingest URL
+knowquarry analyze SOURCE_ID --profile ai-engineering --provider claude-code
+knowquarry run --days 7
+knowquarry status
+knowquarry retry [SOURCE_ID]
+knowquarry digest --week 2026-W51
+knowquarry schedule install
+knowquarry schedule remove
+knowquarry eval run --dataset PATH
+```
+Default commands should be safe to repeat. `run --days` explicitly backfills a window; scheduled run uses the persisted discovery watermark with overlap. Require explicit `--force` or equivalent to create a fresh analysis of identical inputs. `doctor` checks installed versions, JS runtime/EJS requirements where applicable, filesystem and agent availability without exposing tokens.
+
+## Example configuration
+```yaml
+version: 1
+channels:
+  - url: https://www.youtube.com/@aiDotEngineer/videos
+    enabled: true
+    profile: ai-engineering
+discovery:
+  initial_lookback_days: 7
+  overlap_days: 2
+  include_shorts: false
+  include_live: false
+  preferred_languages: [en]
+  max_items_per_run: 30
+schedule:
+  enabled: false
+  weekday: monday
+  local_time: '08:00'
+  timezone: Europe/Stockholm
+runtime:
+  provider: claude-code
+  max_parallel: 1
+  timeout_seconds: 900
+  max_attempts: 3
+output:
+  directory: ~/KnowledgeBase/KnowQuarry
+  language: zh-CN
+  weekly_digest: true
+```
+These are proposed defaults, not user-approved limits. Keep scheduler opt-in. Pending items beyond limits remain queued. If provider usage is unavailable, do not claim a hard token or currency cap; enforce local call/time limits.
+
+## Learning profile
+Versioned YAML: name, domain, expertise, background, interests, output_language, analysis_focus, preserve_original_terminology, explain_prerequisites, examples, knowledge_checks. Supply general and AI-engineering examples and one nontechnical sample. The general profile defaults to intermediate readers, source language, and no specific project. Optional user context is explicit, never automatically harvested from other repositories.
+
+## Learning document contract
+1. Source metadata and coverage/caption limitations.
+2. Executive overview and learning objectives.
+3. Chronological detailed walkthrough with source references.
+4. Core concepts: what, how, why, examples, limitations.
+5. Mechanisms, architecture or arguments where relevant; diagrams/pseudocode only when justified, labeled as source-derived or illustrative.
+6. Decisions, alternatives, assumptions and trade-offs (adapt to domain).
+7. General practical applications, not personal project references.
+8. Critical analysis: speaker claims vs independent explanation vs inference; evidence quality and open questions.
+9. Prerequisites and terminology.
+10. Knowledge checks and final takeaways; recommended source sections.
+
+Correct clear ASR errors only in an explicitly derived note or correction log; retain original wording and segment ID for uncertain changes. Missing slide/code details are unknown, not invented. External fact-checking is opt-in and out of default V1; label claims as unverified when appropriate.
+
+## Weekly digest
+Local calendar week (ISO week, configured timezone) with published-date membership, generated-at time and coverage. List discovered, completed, partial, missing captions, deferred and failed items. Each recommendation links to note/source and explains why. Distinguish patterns among processed sources from broader real-world trends. Regeneration after late completion updates same week with revision metadata. Empty weeks are valid.
+
+## Nonfunctional requirements
+- No raw file overwrite; checksum verification; stable paths; private workspace excluded from Git.
+- Bounded timeouts, retry/backoff, run locking and safe subprocess invocation; errors redact credentials.
+- macOS first; portable core tested on Linux; Windows scheduler not promised.
+- Local-only ingestion where permitted; external model calls require configured provider consent.
+- No account/billing, hosted service, web UI, vector DB, RAG, graph, MCP, podcast/RSS/PDF, audio transcription or slide capture in V1.
+
+## Release acceptance
+A clean macOS install processes a permitted sample and local fixture, produces grounded notes in two domains, supports both runtimes after explicit configuration, repeats a weekly run without duplicate work, recovers from interrupted analysis, and produces a digest with truthful coverage. Offline CI covers deterministic paths and mock runtime; actual provider runs documented separately. Meet evaluation release gates in EVAL_STRATEGY. No unlicensed source corpus in public repo.

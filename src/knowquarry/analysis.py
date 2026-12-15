@@ -1,0 +1,230 @@
+import json
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from .archive import (
+    Failure,
+    bounded,
+    digest,
+    encode,
+    inside,
+    load,
+    plain,
+    publish,
+    stamp,
+)
+
+PACKAGE = Path(__file__).parent
+SECTIONS = (
+    "Overview",
+    "Walkthrough",
+    "Concepts",
+    "Mechanism",
+    "Trade-offs",
+    "Application",
+    "Limits",
+    "Check",
+    "Answer",
+)
+
+
+@dataclass(frozen=True)
+class Settings:
+    profile: str
+    timeout: float
+    max_bytes: int = 512_000
+
+    def __post_init__(self):
+        if (
+            self.profile not in ("general", "ai-engineering")
+            or not 0 < self.timeout <= 120
+        ):
+            raise Failure("Invalid profile or timeout")
+
+
+def mock(request, timeout):
+    with tempfile.TemporaryDirectory() as task:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", PACKAGE / "mock.py"],
+                input=request,
+                capture_output=True,
+                check=False,
+                cwd=task,
+                env={"HOME": task},
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise Failure("Runtime timeout") from None
+        if proc.returncode:
+            raise Failure("Mock runtime failed")
+        return json.loads(proc.stdout)
+
+
+def analyze(root, args):
+    if args.provider != "mock":
+        raise Failure("Remote runtime disabled pending isolation review and consent")
+    config = Settings(args.profile, args.timeout)
+    meta, rows = load(root, args.source_id)
+    skill = "\n".join(
+        (PACKAGE / "skill" / name).read_text() for name in ("SKILL.md", "contract.md")
+    )
+    profile = json.loads(
+        (PACKAGE / "profiles" / (config.profile + ".yaml")).read_bytes()
+    )
+    request = encode(
+        {
+            "source_id": args.source_id,
+            "segments": rows,
+            "profile": profile,
+            "skill": skill,
+        }
+    )
+    if len(request) > config.max_bytes:
+        raise Failure("Analysis input too large, no truncation performed")
+    response = bounded(args.candidate, 512_000) if args.candidate else None
+    runtime = "local candidate" if response is not None else "mock"
+    key = meta["raw_sha256"]
+    manifest = {
+        "runtime": runtime,
+        "source_id": args.source_id,
+        "profile": profile,
+        "skill_sha256": digest(skill.encode()),
+        "request_sha256": digest(request),
+        "model": None,
+        "normalization_version": 1,
+        "renderer_version": 1,
+        "response_sha256": digest(response) if response is not None else None,
+        "worker_sha256": digest((PACKAGE / "mock.py").read_bytes())
+        if response is None
+        else None,
+        "metadata_sha256": digest(encode(meta)),
+    }
+    target = inside(root, "analyses", key, digest(encode(manifest)))
+    if response is not None:
+        candidate = json.loads(response)
+    elif target.exists():
+        candidate = json.loads(bounded(inside(target, "analysis.json")))
+    else:
+        candidate = mock(request, config.timeout)
+    report = validate(candidate, args.source_id, rows)
+    note = render(meta, rows, candidate, report, runtime, config.profile)
+    publish(
+        target,
+        {
+            "manifest.json": encode(manifest),
+            "analysis.json": encode(candidate),
+            "validation.json": encode(report),
+            "learning-notes.md": note,
+        },
+    )
+    return {
+        "directory": str(target),
+        "coverage": report["coverage"],
+        "runtime": runtime,
+    }
+
+
+def validate(data, source_id, rows):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"schema_version", "source_id", "items"}
+        or type(data["schema_version"]) != int
+        or data["schema_version"] != 1
+        or data["source_id"] != source_id
+        or not isinstance(data["items"], list)
+        or not data["items"]
+    ):
+        raise Failure("Invalid candidate schema or source")
+    positions = {row["id"]: i for i, row in enumerate(rows)}
+    present = set()
+    covered = set()
+    cited = set()
+    last = -1
+    for item in data["items"]:
+        if not isinstance(item, dict):
+            raise Failure("Invalid item")
+        section = item.get("section")
+        fields = {"section", "kind", "text", "refs"}
+        if section == "Walkthrough":
+            fields.add("span")
+        if (
+            set(item) != fields
+            or section not in SECTIONS
+            or item["kind"]
+            not in ("source_claim", "explanation", "inference", "open_question")
+            or (section == "Check" and item["kind"] != "open_question")
+            or (section == "Answer" and item["kind"] == "open_question")
+            or not isinstance(item["text"], str)
+            or not item["text"].strip()
+        ):
+            raise Failure("Invalid item")
+        present.add(section)
+        refs = item["refs"]
+        if (
+            not isinstance(refs, list)
+            or not refs
+            or any(not isinstance(s, str) or s not in positions for s in refs)
+            or len(set(refs)) != len(refs)
+        ):
+            raise Failure("Invalid citation")
+        cited.update(refs)
+        if section == "Walkthrough":
+            span = item["span"]
+            if (
+                not isinstance(span, list)
+                or len(span) != 2
+                or any(not isinstance(s, str) or s not in positions for s in span)
+                or item["kind"] != "source_claim"
+            ):
+                raise Failure("Invalid span")
+            a, b = map(positions.get, span)
+            if not last < a <= b or any(not a <= positions[s] <= b for s in refs):
+                raise Failure("Invalid span order or citation")
+            covered.update(range(a, b + 1))
+            last = b
+    missing = [s for s, i in positions.items() if i not in covered]
+    absent = [s for s in SECTIONS if s not in present]
+    return {
+        "coverage": "partial" if missing or absent else "complete",
+        "semantic_review": "unreviewed",
+        "total": len(rows),
+        "covered": len(covered),
+        "unique_citations": len(cited),
+        "uncovered": missing,
+        "missing_sections": absent,
+    }
+
+
+def render(meta, rows, data, report, runtime, profile):
+    key = meta["raw_sha256"]
+    transcript = f"../../../sources/local/{key}/transcript.md"
+    times = {r["id"]: stamp(r["start_ms"]) for r in rows}
+
+    def link(s):
+        label = f"{s} {times[s]}".strip()
+        return f"[{label}]({transcript}#{s})"
+
+    lines = [
+        "# " + plain(meta["title"]),
+        f"**{runtime}** · {profile} · {report['coverage']} · semantics unreviewed",
+        f"Source · {plain(meta['origin'] or 'Local file')}",
+        f"[Transcript]({transcript}) · {meta['caption_type']} captions · {plain(meta['language'] or 'language unknown')} · visuals unavailable",
+        f"Declared walkthrough coverage {report['covered']}/{report['total']} segments. {report['unique_citations']} distinct citations.",
+    ]
+    if runtime == "mock":
+        lines.append("Extracts only. This offline mock does not explain the material.")
+    if report["coverage"] == "partial":
+        lines.append("Incomplete note. See [coverage gaps](validation.json).")
+    for section in SECTIONS:
+        items = [i for i in data["items"] if i["section"] == section]
+        if items:
+            lines.append("## " + section)
+        for item in items:
+            links = " · ".join(map(link, item["refs"]))
+            kind = item["kind"].replace("_", " ").capitalize()
+            lines.append(f"**{kind}** · {plain(item['text'])}  \n{links}")
+    return ("\n\n".join(lines) + "\n").encode()

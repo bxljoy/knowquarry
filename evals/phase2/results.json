@@ -1,0 +1,73 @@
+{
+  "assessment_sha256": "eb2d32070e2f41e1d79d75fb6de6d685c452072ed0026d79c9fcda213ee30cd1",
+  "pairs": {
+    "ai": {
+      "guide": {
+        "citation_occurrences": 66,
+        "concepts": 8,
+        "distinct_citations": 42,
+        "resolved_citations": 66,
+        "sha256": "7ae83fa76f4f9223cbf324534585afd1b3516f8bb44197a278ce4934638f29ab",
+        "source_units": {
+          "mixed": 0,
+          "supported": 8,
+          "unsupported": 0
+        },
+        "words": 626
+      },
+      "profile": "ai-engineering",
+      "profile_sha256": "67a413656496012585ab410b9a46a1c68c911ea3e8268e165b068f64da72a4cf",
+      "required_concepts": 8,
+      "segment_count": 94,
+      "segments_sha256": "fc0fb121778c36e5bbcb80fcd86bbaeb86c291fa4bd1e28c926baf5b52b894cf",
+      "skill_sha256": "52cf0ca23b288e2098d776f70bf15f22ba8010628a8f7d6a0b2de61ad5efd5ae",
+      "source_sha256": "53b4edc2855a224c807e6e2cdff85aef316919ad5e99a481b3aef7257d958789",
+      "summary": {
+        "citation_occurrences": 0,
+        "concepts": 6,
+        "sha256": "9ae9c8ca21f2dbc96c613c087d3e9d0c2e89513fb4ae33b2d14f792e07c38c55",
+        "source_units": {
+          "mixed": 1,
+          "supported": 7,
+          "unsupported": 0
+        },
+        "words": 141
+      }
+    },
+    "mit": {
+      "guide": {
+        "citation_occurrences": 134,
+        "concepts": 8,
+        "distinct_citations": 96,
+        "resolved_citations": 134,
+        "sha256": "c2a79a643530934bdb979158f43c6e49c7b766c15938e3a1d29ae7fb24ae31ea",
+        "source_units": {
+          "mixed": 0,
+          "supported": 11,
+          "unsupported": 0
+        },
+        "words": 776
+      },
+      "profile": "general",
+      "profile_sha256": "ce80977f20f96fb390ccb56cfc5865031d4c5690b6aaf0fe65a1b8109b183726",
+      "required_concepts": 8,
+      "segment_count": 1177,
+      "segments_sha256": "bb5d014d7385746457fe13cbacc7e2e4b39b7b85c8f9fa08f7d9e58626e5babc",
+      "skill_sha256": "52cf0ca23b288e2098d776f70bf15f22ba8010628a8f7d6a0b2de61ad5efd5ae",
+      "source_sha256": "29d9d904dee8a47841f6f0c11757c7aeb75b9ef6ae615b646b52406f0e716ac9",
+      "summary": {
+        "citation_occurrences": 0,
+        "concepts": 6,
+        "sha256": "40281aaba3d0848ec24b1e7c2ae896a041696165ddc1c70a8e54c78dd18bbc2d",
+        "source_units": {
+          "mixed": 1,
+          "supported": 7,
+          "unsupported": 0
+        },
+        "words": 143
+      }
+    }
+  },
+  "protocol_sha256": "dd36577889bed015bf401761969bcae8f71d361efa57688372f63b751964abfd",
+  "schema_version": 1
+}

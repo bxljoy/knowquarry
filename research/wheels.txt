@@ -1,0 +1,24 @@
+# MIT
+brotli==1.2.1 --hash=sha256:3975fb11f63e212b87a087e4a910187b522c6969a4989ca362d6f85f9dc36acd
+# MPL-2.0
+certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+# MIT
+charset-normalizer==3.5.3 --hash=sha256:92bf85ecec3ad6374ae50d870bd1deb34de12bc1158b5fd09036d4c435c6f58c
+# BSD-3-Clause
+idna==3.22 --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+# GPL-2.0-or-later
+mutagen==1.48.1 --hash=sha256:4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7
+# BSD, Public Domain
+pycryptodomex==3.24.2 --hash=sha256:18a41772bae7b876d84c768bdec6afb95c3d16da50200956ddcc5fccd2d84549
+# Apache-2.0
+requests==2.34.2 --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+# MIT
+urllib3==2.8.1 --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435
+# BSD-3-Clause
+websockets==17.4 --hash=sha256:bcad49104711f88b2b7c3ba166de172857d837248205e541b044a552558fecc3
+# MIT
+youtube-transcript-notes==0.6.1 --hash=sha256:0dd54a45f35d1612d47a6571acb6fbf031a599cc4d7115b70dd94ce13bb048d6
+# Unlicense
+yt-dlp==2026.12.12 --hash=sha256:76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974
+# Unlicense AND MIT AND ISC
+yt-dlp-ejs==0.9.0 --hash=sha256:26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b
