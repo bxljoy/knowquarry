@@ -1,6 +1,6 @@
-# Phase 4 review gate
+# Phase 4 · merged
 
-**Proposed 0.1.0 local-first preview.** The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The release is pending maintainer review.
+**0.1.0 local-first preview merged.** [PR #6](https://github.com/bxljoy/knowquarry/pull/6) was merged into `main` on 2026-12-15 (a8a2045). The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. Approving the release scope and destination, and publishing, remain separate steps.
 
 # Phase 3 · approved
 
