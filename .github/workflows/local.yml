@@ -9,13 +9,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.12"
-      - name: Install test tools and package
-        run: python -m pip install . pytest==9.2.0 ruff==0.17.7
+          version: "0.13.9"
+      - name: Install locked test tools and package
+        run: uv sync --locked --no-editable --python 3.12
       - name: Run local checks without provider credentials
         run: |
-          ruff format --check src tests
-          ruff check src tests
-          python -m pytest -q
+          uv run --no-sync ruff format --check src tests
+          uv run --no-sync ruff check src tests
+          uv run --no-sync python -m pytest -q

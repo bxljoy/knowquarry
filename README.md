@@ -29,7 +29,11 @@ The last command returns a directory containing learning-notes.md, analysis.json
 
 ## Development
 
-In a virtual environment with the package installed, run `python -m pytest -q`, `ruff check src tests` and `ruff format --check src tests`. The [CI job](.github/workflows/local.yml) installs tools and then runs synthetic tests without provider credentials. Reinstall after edits when using a non-editable wheel.
+Run `uv sync --locked --no-editable --python 3.12` to install the test environment.
+Run `uv run --no-sync python -m pytest -q`, `uv run --no-sync ruff check src tests`
+and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workflows/local.yml)
+uses the same lockfile and runs synthetic tests without provider credentials.
+[Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
 See [review status](STATUS.md), [Phase 1 evidence](docs/PHASE_1.md) and [source policy](THIRD_PARTY_NOTICES.md).
 
