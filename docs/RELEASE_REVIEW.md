@@ -60,7 +60,8 @@ The publicly reproducible exercises use synthetic material. Run `python research
 - [x] Package, license, skill, profiles and source archive inspected.
 - [x] Clean install, public synthetic replay and uninstall verified.
 - [x] Documented limitations, synthetic replay and private-data exclusions.
-- [ ] Review the draft PR and approve a preview release scope.
+- [x] Review and merge the draft PR ([#6](https://github.com/bxljoy/knowquarry/pull/6), merged 2026-12-15).
+- [ ] Approve a preview release scope.
 - [ ] Approve the release destination and publish separately.
 
 The full [V1 release acceptance](SPEC.md#release-acceptance) remains open. Permitted live acquisition, Claude Code and Codex adapter runs, the opt-in scheduler, and held-out human evaluation were deferred. Weekly mock previews are partial extracts, and the approved real-source study guides came from local candidates. This preview uses manual catalogs and explicit publication dates. There is no scheduler installation to document for this build.
