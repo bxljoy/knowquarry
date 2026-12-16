@@ -138,24 +138,56 @@ def discover(root, args):
     return {"added": added, "dates_resolved": dated, "unchanged": unchanged}
 
 
+def read_jobs(db):
+    rows = db.execute("SELECT * FROM jobs ORDER BY published_on, source_id, profile")
+    return [dict(row) for row in rows]
+
+
 def status(root, _args):
     with workspace_state(root) as db:
-        rows = db.execute(
-            "SELECT * FROM jobs ORDER BY published_on, source_id, profile"
-        )
-        return {"jobs": [dict(row) for row in rows]}
+        return {"jobs": read_jobs(db)}
+
+
+def snapshot(root):
+    """Read committed state without creating a queue or taking the weekly writer lock."""
+    path = inside(root, "weekly.sqlite3")
+    if not path.exists():
+        return []
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.15)
+    ) as db:
+        db.row_factory = sqlite3.Row
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:  # No committed queue schema yet.
+            return []
+        if version != 1:
+            raise Failure("Unsupported weekly database schema")
+        return read_jobs(db)
 
 
 def retry(root, args):
-    if args.source_id and not re.fullmatch(r"local:[0-9a-f]{64}", args.source_id):
+    return {"requeued": requeue(root, args.source_id)}
+
+
+def requeue(root, source_id):
+    if source_id is not None and not re.fullmatch(r"local:[0-9a-f]{64}", source_id):
         raise Failure("Invalid source ID")
     with workspace_state(root) as db, db:
         result = db.execute(
             """UPDATE jobs SET state = 'queued', attempts = 0, retry_after = NULL, error = NULL
                WHERE state IN ('failed', 'retry_pending') AND (? IS NULL OR source_id = ?)""",
-            (args.source_id, args.source_id),
+            (source_id, source_id),
         )
-        return {"requeued": result.rowcount}
+        return result.rowcount
+
+
+def job_note_path(root, source_id, note):
+    source = re.fullmatch(r"local:([0-9a-f]{64})", source_id)
+    if not source or not re.fullmatch(
+        rf"analyses/{source[1]}/[0-9a-f]{{64}}/learning-notes\.md", note
+    ):
+        raise Failure("Invalid note path in weekly database")
+    return inside(root, *note.split("/"))
 
 
 def finish_job(root, db, job, timeout):
@@ -269,15 +301,10 @@ def write_digest(root, db, week, start, end):
     if not rows:
         lines.append("No entries for this week.")
     for row in rows:
-        key = row["source_id"].split(":")[-1]
         title = plain(row["title"])
         note = row["note"]
         if note:
-            if not re.fullmatch(
-                rf"analyses/{key}/[0-9a-f]{{64}}/learning-notes\.md", note
-            ):
-                raise Failure("Invalid note path in weekly database")
-            if inside(root, *note.split("/")).is_file():
+            if job_note_path(root, row["source_id"], note).is_file():
                 title = f"[{title}](../{note})"
             else:
                 title += " (note file missing)"

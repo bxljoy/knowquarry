@@ -7,6 +7,7 @@ import stat
 import subprocess
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from textual.widgets import (
@@ -20,9 +21,10 @@ from textual.widgets import (
     Static,
 )
 
-from knowquarry import claude_code, codex, config, services
+from knowquarry import claude_code, codex, config, services, weekly
 from knowquarry.archive import Failure
 from knowquarry.library_ui import ConfirmAnalysis, ImportScreen, LibraryScreen
+from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
 from knowquarry.ui import (
@@ -689,8 +691,217 @@ def test_library_claude_requires_budget_and_shows_failure_without_retry(
         assert "Runtime timeout" in status and "Private diagnostics" in status
         assert not app.screen.query_one("#library-analyze", Button).disabled
         assert app.screen.query_one("#library-open", Button).disabled
+        assert len(calls) == 1
+
+        # Clicking Analyze again after a failure asks for fresh consent and budget.
+        await pilot.click("#library-analyze")
+        assert isinstance(app.screen, ConfirmAnalysis)
+        assert app.screen.query_one("#analysis-budget", Input).value == ""
+        await pilot.press("escape")
+        assert len(calls) == 1 and "No transcript was sent" in text(
+            app, "#library-status"
+        )
+        await pilot.pause(0.25)
+        await pilot.click("#library-analyze")
+        app.screen.query_one("#analysis-budget", Input).value = "0.50"
+        await pilot.click("#consent-send")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Runtime timeout" in text(app, "#library-status")
 
     asyncio.run(drive(app, steps))
-    (options,) = calls
-    assert options.budget_usd == 0.25 and options.model == "test-model"
+    assert [(options.budget_usd, options.model) for options in calls] == [
+        (0.25, "test-model"),
+        (0.50, "test-model"),
+    ]
+    assert len(list(workspace.glob(".knowquarry/claude-code/*/run.json"))) == 2
     assert not (workspace / "analyses").exists()
+
+
+def queue_app(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(
+        config.Config(workspace=workspace, runtime="codex", model="test-model"),
+        location,
+    )
+    fake, _ = probes()
+    return KnowQuarryApp(config_path=location, probes=fake), workspace
+
+
+def make_queue(tmp_path, workspace, rows):
+    entries = []
+    sources = {}
+    for title, profile, day in rows:
+        if title not in sources:
+            transcript = tmp_path / f"source-{len(sources)}.txt"
+            transcript.write_text(title)
+            sources[title] = services.import_file(
+                workspace, services.ImportRequest(transcript, title=title)
+            )
+        entries.append(
+            {"source_id": sources[title], "profile": profile, "published_on": day}
+        )
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps(entries))
+    weekly.discover(workspace, SimpleNamespace(catalog=catalog))
+    return sources
+
+
+async def visit_queue(app, pilot):
+    await pilot.click("#dashboard-library")
+    await pilot.click("#library-queue")
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+    assert isinstance(app.screen, QueueScreen)
+
+
+def test_library_queue_empty_does_not_create_state(tmp_path):
+    app, workspace = queue_app(tmp_path)
+
+    async def steps(app, pilot):
+        await visit_queue(app, pilot)
+        assert "No queued jobs" in text(app, "#queue-summary")
+        assert app.screen.query_one("#queue-retry", Button).disabled
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen)
+
+    asyncio.run(drive(app, steps, size=(80, 24)))
+    assert not (workspace / "weekly.sqlite3").exists()
+    assert not (workspace / ".weekly.lock").exists()
+
+
+def test_library_queue_shows_failures_opens_notes_and_requeues_offline(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    sources = make_queue(
+        tmp_path,
+        workspace,
+        [
+            ("Notes [/] example", "general", "2024-01-03"),
+            ("Timed out", "general", "2024-01-03"),
+            ("Timed out", "ai-engineering", "2024-01-03"),
+            ("Unreadable source", "general", "2024-01-03"),
+            ("Undated talk", "general", None),
+        ],
+    )
+    real_analyze = weekly.analyze
+    opened = []
+
+    def run_offline(root, args):
+        assert args.provider == "mock"
+        if args.source_id == sources["Timed out"]:
+            raise Failure("Runtime timeout")
+        if args.source_id == sources["Unreadable source"]:
+            raise Failure("Invalid input")
+        return real_analyze(root, args)
+
+    def forbid_analysis(*_args):
+        raise AssertionError("Requeue must not run analysis")
+
+    monkeypatch.setattr(weekly, "analyze", run_offline)
+    weekly.run(
+        workspace,
+        SimpleNamespace(timezone="UTC", week="2024-W01", timeout=60, limit=30),
+    )
+    monkeypatch.setattr(weekly, "analyze", forbid_analysis)
+    monkeypatch.setattr(codex, "analyze", forbid_analysis)
+    monkeypatch.setattr(services, "open_note", lambda _root, path: opened.append(path))
+
+    async def steps(app, pilot):
+        await visit_queue(app, pilot)
+        table = app.screen.query_one("#queue-jobs", DataTable)
+        rows = [list(map(str, table.get_row_at(i))) for i in range(table.row_count)]
+        assert table.row_count == 5 and not any("local:" in str(row) for row in rows)
+        assert ["Undated talk", "general", "Waiting for date"] in rows
+        table.move_cursor(
+            row=rows.index(["Notes [/] example", "general", "Partial note"])
+        )
+        await pilot.pause()
+        await pilot.click("#queue-open")
+        assert len(opened) == 1 and "Extracts only" in opened[0].read_text()
+        assert app.screen.query_one("#queue-retry", Button).disabled
+        failed = rows.index(["Unreadable source", "general", "Failed"])
+        table.move_cursor(row=failed)
+        await pilot.pause()
+        assert "invalid or could not be read" in text(app, "#queue-details")
+        pending = rows.index(["Timed out", "general", "Waiting to retry"])
+        table.move_cursor(row=pending)
+        await pilot.pause()
+        assert all(
+            fragment in text(app, "#queue-details")
+            for fragment in (
+                "time limit",
+                "Attempts: 1",
+                "Eligible for the next weekly run",
+                "UTC",
+            )
+        )
+        await pilot.click("#queue-retry")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Requeued 2 offline jobs" in text(app, "#queue-message")
+        assert table.cursor_row == pending
+        assert list(map(str, table.get_row_at(pending))) == [
+            "Timed out",
+            "general",
+            "Queued",
+        ]
+        assert "Attempts: 0" in text(app, "#queue-details")
+        assert str(table.get_row_at(failed)[-1]) == "Failed"
+
+    asyncio.run(drive(app, steps, size=(80, 24)))
+    assert not (workspace / ".knowquarry").exists()
+
+
+def test_library_queue_reads_committed_states_while_weekly_lock_is_held(tmp_path):
+    app, workspace = queue_app(tmp_path)
+    make_queue(tmp_path, workspace, [("Active talk", "general", "2024-01-03")])
+
+    async def steps(app, pilot):
+        await visit_queue(app, pilot)
+        table = app.screen.query_one("#queue-jobs", DataTable)
+        assert str(table.get_row_at(0)[-1]) == "Running (recorded)"
+        assert "after an interruption" in text(app, "#queue-details")
+        with db:
+            db.execute("UPDATE jobs SET state = 'failed', error = 'timeout'")
+        # The view picks up committed changes without waiting for the writer lock.
+        for _ in range(10):
+            await pilot.pause(0.5)
+            if str(table.get_row_at(0)[-1]) == "Failed":
+                break
+        assert str(table.get_row_at(0)[-1]) == "Failed"
+        await pilot.click("#queue-retry")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Another weekly command is active" in text(app, "#queue-message")
+        assert str(table.get_row_at(0)[-1]) == "Failed"
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen)
+
+    with weekly.workspace_state(workspace) as db:
+        with db:
+            db.execute("UPDATE jobs SET state = 'running', attempts = 1")
+        asyncio.run(drive(app, steps))
+
+
+def test_queue_will_not_open_a_note_associated_with_another_source(tmp_path):
+    _, workspace = queue_app(tmp_path)
+    rows = [(title, "general", "2024-01-03") for title in ("First", "Second")]
+    sources = make_queue(tmp_path, workspace, rows)
+    weekly.run(
+        workspace,
+        SimpleNamespace(timezone="UTC", week="2024-W01", timeout=60, limit=30),
+    )
+    first, second = sorted(services.queue_jobs(workspace), key=lambda job: job.title)
+    assert first.note and second.note
+    with weekly.workspace_state(workspace) as db, db:
+        db.execute(
+            "UPDATE jobs SET note = ? WHERE source_id = ?",
+            (str(second.note.relative_to(workspace)), sources["First"]),
+        )
+    first, second = sorted(services.queue_jobs(workspace), key=lambda job: job.title)
+    assert first.note is None and first.note_missing
+    assert second.note is not None

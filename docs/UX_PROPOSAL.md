@@ -104,7 +104,7 @@ Each step is skipped when a valid existing value is detected. Every step shows t
 
 - **Library:** a table of imported sources (title, origin, language, caption type, date, latest note status). Select rows with space or the mouse; source IDs are never typed. **Import** opens a file picker for `.txt/.md/.vtt/.srt/.json` with the same title, language and caption-type fields as `import`.
 - **Analyse** (from Library or Queue): a confirmation dialog states the engine, model, profile, the number of transcripts, and where they're sent. It is confirmed per batch. A background worker then shows the stages per source: checking login, running, validating, published or failed, plus the elapsed time.
-- **Queue:** the `weekly.sqlite3` jobs grouped by state, with retry for failed items and the existing error codes translated into sentences.
+- **Queue:** shows existing offline weekly jobs by transcript title, with recorded status, attempts, retry timing, readable errors, and access to archived notes. Requeue resets eligible profiles for the selected source without running analysis. Model-backed batch processing is M4.
 - **Notes:** the analyses list with coverage, runtime, model and date. **Open** hands `learning-notes.md` to the system's default Markdown app (`open` on macOS, `xdg-open` on Linux), or to `$KNOWQUARRY_READER` if set. No editor is built.
 - **Subscriptions (M3):** channels with their last scan, and discovered videos marked *new*, *awaiting acquisition* or *ready*. **Attach transcript** imports a file for a discovered video, keeping its `youtube:<id>` identity.
 - **Settings:** the wizard's steps as an editable form, plus "Run checks again".
@@ -153,7 +153,7 @@ flowchart LR
 | Structured checks | `doctor` returns a list of checks (name, status, hint). The CLI JSON keeps the existing keys | The wizard and the CLI show the same facts |
 | Codex login state | `codex.login_state()` returns `chatgpt`, `api_key`, `signed_out` or `unavailable`. `check_chatgpt_login` becomes a thin wrapper that raises | Detection without duplicating the parsing |
 | Library listing | Read and verify `metadata.json` / `manifest.json` / `validation.json` files | No index or new database. The files remain the source of truth |
-| Queue provider | `finish_job` takes the runtime from the request instead of hard-coding the mock | Needed for analysing from the queue (Milestone 2) |
+| Queue provider (M4) | `finish_job` takes the runtime from the request instead of hard-coding the mock | Batch analysis is separate from the M2 offline Queue view |
 | CLI defaults | `--workspace` falls back to the config. **Other flags don't**: `analyze` still defaults to mock and still needs `--allow-remote` | Existing scripts can't start sending transcripts because someone ran the wizard |
 | Launch rule | `main()` with no arguments applies the TTY check above | Interactive by default, never in pipelines |
 
@@ -165,7 +165,7 @@ Not needed: a UI-framework abstraction, a plugin system, a new database, an API 
 |---|---|---|
 | **M0 · Source access** | Research and [ADR 0006](adr/0006-source-access.md) | Supported and unsupported methods documented, open questions listed |
 | **M1 · Onboarding and configuration** | `config.py`; structured checks; `codex.login_state()`; the launch rule; `knowquarry setup`; wizard steps 1–5 and 8; a minimal dashboard (config summary, checks, recent notes read from disk). CLI `--workspace` falls back to the config | Fresh machine: `knowquarry` → wizard → dashboard. Second launch goes straight to the dashboard. Piped or CI `knowquarry` prints help. An existing config or workspace is never overwritten without confirmation. No model calls. Headless Textual tests and a clean-wheel install test in offline CI |
-| **M2 · Library, notes, analysis** | `services.py` analysis entry with a typed request; Library and import picker; analyse one source with explicit per-transcript consent and progress; open notes; queue view separately | The run-002 flow possible without typing an ID or flag. Offline tests cover consent, provider settings, progress, and failure messages |
+| **M2 · Library, notes, analysis** | Library and import picker; analyse one source with explicit per-transcript consent and progress; open notes; inspect and requeue offline weekly jobs | The run-002 flow possible without typing an ID or flag. Offline tests cover consent, queue refresh, note access, and requeue |
 | **M3 · Subscriptions, discovery, acquisition** | Subscription and discovered-video storage (SQLite schema v2 per ARCHITECTURE); Data API discovery with watermark and overlap; *awaiting acquisition* state; attach-transcript import; wizard step 6 | Discovery never fetches content or calls a model. Missed scans recovered. Works without a key, reporting discovery as not configured |
 | **M4 · Batch analysis and digests** | User-initiated batch analysis from the queue (`finish_job` takes the runtime); weekly digests in the UI | Consent per batch. No automatic model retries |
 | **M5 · Collection-only scheduler** | Opt-in launchd install and remove; missed-run recovery | Shows the plist and asks before installing. Never runs a model. macOS CI made required |

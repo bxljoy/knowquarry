@@ -1,16 +1,16 @@
-# Usability · M2 single-source Library
+# Usability · M2 Library and weekly Queue
 
 **Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
 
 M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery (YouTube Data API, user-supplied key) from acquisition (local and creator-provided transcripts). KnowQuarry won't run YouTube downloaders.
 
-M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls. The next release needs the release workflow's version and smoke install updated.
+M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls.
 
-The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It also supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Fake adapters cover the interactive path without provider calls. The queue UI and batch handling remain open; the CLI and weekly queue behavior are unchanged.
+The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Its Queue view shows saved offline jobs, attempts and failures, opens their notes, and requeues failed or waiting profiles without starting work. M3 subscriptions remain gated by ADR 0006; model-backed batches remain in M4.
 
 # Phase 4 · merged
 
-**0.1.0 local-first preview merged.** [PR #6](https://github.com/bxljoy/knowquarry/pull/6) was merged into `main` on 2026-12-15 (a8a2045). The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The maintainer approved the preview release scope on 2026-12-15. GitHub Releases and PyPI are the chosen destinations. [Publishing prep](docs/PUBLISHING.md) is in review. Tagging and PyPI approval remain separate steps.
+**The 0.1.0 local-first preview is published** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.1.0) and [PyPI](https://pypi.org/project/knowquarry/0.1.0/). The [release review](docs/RELEASE_REVIEW.md) records its scope and the outstanding V1 gates. The [automated release workflow](https://github.com/bxljoy/knowquarry/pull/21) is merged and configured; the first release using it needs separate approval. See [Publishing](docs/PUBLISHING.md).
 
 # Phase 3 · approved
 

@@ -23,6 +23,8 @@ To try the Library from a source install, choose **Open transcript Library** on 
 
 With Codex or Claude Code configured, **Analyze with AI** uses the saved model, profile, and output language for the selected transcript. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Codex uses ChatGPT login; Claude Code requires an explicit USD budget for each run. Canceling the prompt sends nothing, and failures are not retried automatically.
 
+Choose **Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).
