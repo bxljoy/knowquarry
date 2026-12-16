@@ -36,12 +36,18 @@ def harness(tmp_path, monkeypatch):
         "'work_empty': not list(Path.cwd().iterdir()), 'home_empty': not list(home.iterdir()), "
         "'source': data}) + '\\n')\n"
         "if model == 'claude-slow':\n"
+        "    print('fake timeout diagnostic', file=sys.stderr)\n"
         "    code = 'import sys,time;from pathlib import Path;time.sleep(0.7);Path(sys.argv[1]).touch()'\n"
         "    subprocess.Popen([sys.executable, '-c', code, str(late)])\n"
         "    time.sleep(10)\n"
         "if model == 'claude-loud':\n"
         "    sys.stdout.write('x' * 1_000_001)\n"
         "    sys.exit()\n"
+        "if model == 'claude-stderr-overflow':\n"
+        "    secret = os.environ['ANTHROPIC_API_KEY']\n"
+        "    prefix = 'first ' + secret + ' '\n"
+        "    sys.stderr.write(prefix + 'x' * (8188 - len(prefix)) + secret + 'y' * 100_000)\n"
+        "    sys.exit(9)\n"
         "if model == 'claude-bad-json':\n"
         "    print(os.environ['ANTHROPIC_API_KEY'])\n"
         "    sys.exit()\n"
@@ -62,6 +68,16 @@ def harness(tmp_path, monkeypatch):
         "envelope = {'type':'result', 'subtype':'error' if failed else 'success', "
         "'is_error':failed, 'result':os.environ['ANTHROPIC_API_KEY']}\n"
         "if model != 'claude-no-structured': envelope['structured_output'] = candidate\n"
+        "if model != 'claude-no-meter':\n"
+        "    envelope.update(total_cost_usd=0.012, duration_ms=173, duration_api_ms=111, "
+        "usage={'input_tokens':42, 'output_tokens':7, 'cache_read_input_tokens':0, 'debug':data}, "
+        "modelUsage={'claude-fake-release-20261101':{'inputTokens':42, 'outputTokens':7, "
+        "'costUSD':0.012, 'canonicalModel':'claude-fake-release-20261101'}, "
+        "os.environ['ANTHROPIC_API_KEY']:{'inputTokens':1}})\n"
+        "if model == 'claude-metered-failure':\n"
+        "    envelope.update(subtype='error', is_error=True)\n"
+        "    print(json.dumps(envelope))\n"
+        "    sys.exit(9)\n"
         "print(json.dumps(envelope))\n"
     )
     fake.chmod(0o700)
@@ -103,6 +119,11 @@ def remote_call(cli, source_id, model="claude-test", *extra):
         "0.10",
         *extra,
     )
+
+
+def run_record(workspace):
+    (path,) = (workspace / ".knowquarry" / "claude-code").glob("*/run.json")
+    return path.parent, json.loads(path.read_text())
 
 
 def test_fake_claude_isolation_and_cache(harness):
@@ -153,6 +174,29 @@ def test_fake_claude_isolation_and_cache(harness):
         assert FAKE_KEY not in artifact.read_text()
     assert remote_call(cli, source_id).stdout == result.stdout
     assert len(calls.read_text().splitlines()) == 1
+    directory, record = run_record(workspace)
+    assert record["state"] == "published" and record["exit_code"] == 0
+    assert record["analysis_key"] == archive.name
+    assert record["requested_model"] == "claude-test"
+    assert record["requested_budget_usd"] == 0.1
+    assert record["telemetry"] == {
+        "total_cost_usd": 0.012,
+        "duration_ms": 173,
+        "duration_api_ms": 111,
+        "usage": {"input_tokens": 42, "output_tokens": 7, "cache_read_input_tokens": 0},
+        "model_usage": {
+            "claude-fake-release-20261101": {
+                "inputTokens": 42,
+                "outputTokens": 7,
+                "costUSD": 0.012,
+                "canonicalModel": "claude-fake-release-20261101",
+            }
+        },
+    }
+    assert not (directory / "stderr.txt").exists()
+    assert FAKE_KEY not in (directory / "run.json").read_text()
+    assert SOURCE not in (directory / "run.json").read_text()
+    assert directory.stat().st_mode & 0o077 == 0
 
 
 def test_complete_candidate_records_structural_coverage(harness):
@@ -183,6 +227,10 @@ def test_bad_claude_results_are_not_published(harness, model, error):
     assert result.returncode == 2 and error in result.stderr
     assert FAKE_KEY not in result.stderr and SOURCE not in result.stderr
     assert not (workspace / "analyses").exists()
+    if model == "claude-bad-citation":
+        _, record = run_record(workspace)
+        assert record["state"] == "rejected"
+        assert record["telemetry"]["total_cost_usd"] == 0.012
 
 
 def test_claude_timeout_cleans_up_process_group(harness):
@@ -193,6 +241,10 @@ def test_claude_timeout_cleans_up_process_group(harness):
     assert not Path(task["cwd"]).parent.exists()
     time.sleep(0.8)
     assert not late.exists()
+    directory, record = run_record(workspace)
+    assert record["state"] == "timeout"
+    assert record["telemetry"]["total_cost_usd"] is None
+    assert (directory / "stderr.txt").read_text().strip() == "fake timeout diagnostic"
     assert not (workspace / "analyses").exists()
 
 
@@ -213,3 +265,36 @@ def test_remote_guards_fail_before_start(harness, monkeypatch):
     result = remote_call(cli, source_id)
     assert result.returncode == 2 and "[executable_missing]" in result.stderr
     assert not calls.exists()
+
+
+def test_failed_process_keeps_metering_without_publishing(harness):
+    cli, workspace, source_id, _, _ = harness
+    result = remote_call(cli, source_id, "claude-metered-failure")
+    assert result.returncode == 2 and "[process_failed]" in result.stderr
+    directory, record = run_record(workspace)
+    assert str(directory.relative_to(workspace)) in result.stderr
+    assert record["exit_code"] == 9
+    assert record["telemetry"]["total_cost_usd"] == 0.012
+    assert not (workspace / "analyses").exists()
+
+
+def test_stderr_is_private_redacted_and_byte_capped(harness):
+    cli, workspace, source_id, _, _ = harness
+    result = remote_call(cli, source_id, "claude-stderr-overflow")
+    assert result.returncode == 2 and "[process_failed]" in result.stderr
+    assert "first" not in result.stderr and FAKE_KEY not in result.stderr
+    directory, record = run_record(workspace)
+    log = directory / "stderr.txt"
+    output = log.read_bytes()
+    assert output.startswith(b"first [REDACTED]")
+    assert FAKE_KEY.encode() not in output and FAKE_KEY[:4].encode() not in output
+    assert len(output) <= 8192 and record["stderr_truncated"]
+    assert log.stat().st_mode & 0o077 == 0
+
+
+def test_missing_metering_is_unknown_after_success(harness):
+    cli, workspace, source_id, _, _ = harness
+    assert remote_call(cli, source_id, "claude-no-meter").returncode == 0
+    _, record = run_record(workspace)
+    assert record["state"] == "published"
+    assert all(value is None for value in record["telemetry"].values())

@@ -17,6 +17,7 @@ from .archive import (
     publish,
     stamp,
 )
+from .claude_diagnostics import record_run
 
 PACKAGE = Path(__file__).parent
 SECTIONS = (
@@ -128,13 +129,22 @@ def _analyze(root, args, remote):
     elif target.exists():
         candidate = json.loads(bounded(inside(target, "analysis.json")))
     elif remote:
-        candidate = claude_code.analyze(
-            remote, profile, skill, args.source_id, rows, config.timeout
-        )
+        with record_run(
+            root, target.name, args.source_id, remote.model, remote.budget_usd
+        ) as run:
+            candidate = claude_code.analyze(
+                remote, profile, skill, args.source_id, rows, config.timeout, run
+            )
+            return _save(target, meta, rows, manifest, candidate)
     else:
         candidate = mock(request, config.timeout)
-    report = validate(candidate, args.source_id, rows)
-    note = render(meta, rows, candidate, report, runtime, config.profile)
+    return _save(target, meta, rows, manifest, candidate)
+
+
+def _save(target, meta, rows, manifest, candidate):
+    runtime = manifest["runtime"]
+    report = validate(candidate, meta["source_id"], rows)
+    note = render(meta, rows, candidate, report, runtime, manifest["profile"]["name"])
     publish(
         target,
         {

@@ -4,7 +4,6 @@ import fcntl
 import json
 import math
 import os
-import re
 import selectors
 import shutil
 import signal
@@ -17,6 +16,12 @@ from pathlib import Path
 from time import monotonic
 
 from .archive import Failure, encode, inside
+from .claude_diagnostics import (
+    MODEL_IDENTIFIER,
+    STDERR_LIMIT,
+    RunDiagnostics,
+    telemetry,
+)
 
 OUTPUT_LIMIT = 1_000_000
 STRING = {"type": "string"}
@@ -80,7 +85,7 @@ class ClaudeOptions:
                 "Remote runtime disabled without --allow-remote. The transcript will be sent to Anthropic.",
             )
         if (
-            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", args.model or "")
+            not MODEL_IDENTIFIER.fullmatch(args.model or "")
             or args.max_budget_usd is None
             or not math.isfinite(args.max_budget_usd)
             or args.max_budget_usd <= 0
@@ -137,35 +142,47 @@ def _remaining(deadline: float) -> float:
     return max(0.0, deadline - monotonic())
 
 
-def _read_result(process, timeout: float) -> bytes:
+def _read_result(process, timeout: float, key: bytes, record: RunDiagnostics) -> bytes:
     deadline = monotonic() + timeout
-    chunks = bytearray()
-    assert process.stdout is not None
-    with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
-        while True:
-            remaining = _remaining(deadline)
-            if not remaining or not selector.select(remaining):
-                raise subprocess.TimeoutExpired(process.args, timeout)
-            chunk = os.read(
-                process.stdout.fileno(), min(65_536, OUTPUT_LIMIT + 1 - len(chunks))
-            )
-            if not chunk:
-                break
-            chunks.extend(chunk)
-            if len(chunks) > OUTPUT_LIMIT:
-                raise RuntimeFailure(
-                    ErrorCode.OUTPUT_LIMIT, "Response exceeded the local byte limit."
-                )
-    if process.wait(timeout=_remaining(deadline)):
-        raise RuntimeFailure(
-            ErrorCode.PROCESS_FAILED,
-            "Process failed. Check Claude Code and Anthropic API configuration.",
-        )
-    return bytes(chunks)
+    output = bytearray()
+    stderr = bytearray()
+    stderr_total = 0
+    # Retain enough lookahead to recognize a key cut off by STDERR_LIMIT.
+    stderr_buffer_limit = STDERR_LIMIT + len(key) - 1
+    assert process.stdout is not None and process.stderr is not None
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            selector.register(process.stderr, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = _remaining(deadline)
+                ready = selector.select(remaining) if remaining else []
+                if not ready:
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+                for descriptor, _ in ready:
+                    chunk = os.read(descriptor.fd, 65_536)
+                    if not chunk:
+                        selector.unregister(descriptor.fd)
+                    elif descriptor.fileobj is process.stderr:
+                        stderr_total += len(chunk)
+                        room = stderr_buffer_limit - len(stderr)
+                        stderr.extend(chunk[:room])
+                    else:
+                        output.extend(chunk)
+                        if len(output) > OUTPUT_LIMIT:
+                            raise RuntimeFailure(
+                                ErrorCode.OUTPUT_LIMIT,
+                                "Response exceeded the local byte limit.",
+                            )
+        record.exit_code = process.wait(timeout=_remaining(deadline))
+        return bytes(output)
+    finally:
+        record.capture_stderr(stderr, key, stderr_total)
 
 
-def _invoke(argv: list[str], payload: bytes, timeout: float, key: str) -> bytes:
+def _invoke(
+    argv: list[str], payload: bytes, timeout: float, key: str, record: RunDiagnostics
+) -> bytes:
     with (
         tempfile.TemporaryDirectory(prefix="knowquarry-claude-") as task,
         tempfile.TemporaryFile() as prompt,
@@ -188,7 +205,7 @@ def _invoke(argv: list[str], payload: bytes, timeout: float, key: str) -> bytes:
                 argv,
                 stdin=prompt,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 cwd=root / "work",
                 env=environment,
                 start_new_session=True,
@@ -200,7 +217,7 @@ def _invoke(argv: list[str], payload: bytes, timeout: float, key: str) -> bytes:
         with process:
             finished = False
             try:
-                result = _read_result(process, timeout)
+                result = _read_result(process, timeout, key.encode(), record)
                 finished = True
                 return result
             except subprocess.TimeoutExpired:
@@ -221,6 +238,7 @@ def analyze(
     source_id: str,
     rows: list,
     timeout: float,
+    record: RunDiagnostics,
 ):
     executable = shutil.which("claude")
     if executable is None:
@@ -246,15 +264,24 @@ def analyze(
     )
     payload = encode({"source_id": source_id, "segments": rows})
     raw = _invoke(
-        options.argv(os.path.abspath(executable), system_prompt), payload, timeout, key
+        options.argv(os.path.abspath(executable), system_prompt),
+        payload,
+        timeout,
+        key,
+        record,
     )
     try:
         envelope = json.loads(raw)
     except (ValueError, UnicodeError):
+        envelope = None
+    if isinstance(envelope, dict) and envelope.get("type") == "result":
+        record.telemetry = telemetry(envelope, key)
+    if record.exit_code:
         raise RuntimeFailure(
-            ErrorCode.INVALID_RESPONSE, "Expected a JSON result envelope."
-        ) from None
-    if not isinstance(envelope, dict) or envelope.get("type") != "result":
+            ErrorCode.PROCESS_FAILED,
+            "Process failed. Check Claude Code and Anthropic API configuration.",
+        )
+    if record.telemetry is None:
         raise RuntimeFailure(
             ErrorCode.INVALID_RESPONSE, "Expected a JSON result envelope."
         )
