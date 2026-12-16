@@ -5,6 +5,7 @@ All facts and writes go through services.py and config.py.
 """
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -34,6 +36,7 @@ from textual.widgets import (
 
 from . import codex, config, services
 from .archive import Failure
+from .library_ui import LibraryScreen
 
 PACKAGE = Path(__file__).parent
 EVALUATED_MODEL = "gpt-6.2-sol"  # The model used in the v1 Codex evaluations.
@@ -470,6 +473,7 @@ class SetupScreen(Screen):
 
 class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
+        Binding("l", "library", "Library"),
         Binding("s", "setup", "Settings"),
         Binding("r", "refresh", "Refresh"),
         Binding("q", "app.quit", "Quit"),
@@ -482,10 +486,8 @@ class DashboardScreen(Screen):
             yield Static("", id="counts")
             yield Label("Recent notes", classes="title")
             yield DataTable(id="notes", cursor_type="row")
-            yield Static(
-                "Import a transcript with `knowquarry import FILE`. Browsing, analysing "
-                "and opening notes from here are coming in a later version.",
-                classes="hint",
+            yield Button(
+                "Open transcript Library", id="dashboard-library", variant="primary"
             )
             yield Static("", id="health")
         yield Footer()
@@ -496,6 +498,11 @@ class DashboardScreen(Screen):
         self.action_refresh()
 
     def action_refresh(self):
+        self.refresh_summary()
+        self.query_one("#health", Static).update("Checking this computer…")
+        self.load_checks()
+
+    def refresh_summary(self):
         cfg = self.app.config
         self.query_one("#settings", Static).update(describe(cfg))
         summary = services.workspace_summary(cfg.workspace)
@@ -508,13 +515,18 @@ class DashboardScreen(Screen):
         table.clear()
         for note in summary.notes:
             table.add_row(
-                note.title,
-                note.coverage,
-                note.runtime,
+                Text(note.title),
+                Text(note.coverage),
+                Text(note.runtime),
                 note.modified.strftime("%Y-%m-%d"),
             )
-        self.query_one("#health", Static).update("Checking this computer…")
-        self.load_checks()
+
+    @on(Button.Pressed, "#dashboard-library")
+    def action_library(self):
+        self.app.push_screen(LibraryScreen(self.app.config), self.library_closed)
+
+    def library_closed(self, _result):
+        self.refresh_summary()
 
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
@@ -575,5 +587,6 @@ class KnowQuarryApp(App):
 
 
 def run(start="auto"):
+    os.umask(0o077)
     KnowQuarryApp(start).run()
     return 0
