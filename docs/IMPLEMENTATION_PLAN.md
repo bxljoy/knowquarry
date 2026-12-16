@@ -61,7 +61,7 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 See the [interactive experience](UX_PROPOSAL.md). Collection may be scheduled; model execution is always user-initiated.
 
 - [x] **M0:** source access research and [ADR 0006](adr/0006-source-access.md): discovery separate from acquisition.
-- [ ] **M1:** setup wizard, `config.toml`, environment detection and a minimal dashboard. Offline UI tests and clean-wheel install tests.
+- [x] **M1:** setup wizard, `config.toml`, environment detection and a minimal dashboard. Offline UI tests and clean-wheel install tests.
 - [ ] **M2:** source library, file picker, analysis consent, progress and note access.
 - [ ] **M3:** subscriptions, incremental discovery and permitted acquisition.
 - [ ] **M4:** user-initiated batch analysis and weekly digests in the UI.

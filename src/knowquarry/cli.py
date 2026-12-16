@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import weekly
+from . import config, weekly
 from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
@@ -28,12 +28,48 @@ def doctor(root, args):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="knowquarry")
-    parser.add_argument(
-        "--workspace", type=Path, default=Path.home() / "KnowledgeBase" / "KnowQuarry"
+def interactive():
+    """True only for a real terminal session. Pipes, CI and dumb terminals never get a UI."""
+    return (
+        sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and os.environ.get("TERM", "") not in ("", "dumb")
+        and not os.environ.get("CI")
+        and not os.environ.get("KNOWQUARRY_NO_UI")
     )
+
+
+def launch(start):
+    if not interactive():
+        print(
+            "The interactive UI needs a terminal. Use the subcommands, for example "
+            "`knowquarry doctor`, or see `knowquarry --help`.",
+            file=sys.stderr,
+        )
+        return 2
+    from . import ui  # Textual loads only here.
+
+    return ui.run(start)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="knowquarry",
+        description="Run without arguments in a terminal for the setup wizard and dashboard.",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        help="Defaults to the configured workspace, else ~/KnowledgeBase/KnowQuarry",
+    )
+    if len(sys.argv) == 1:
+        if interactive():
+            return launch("auto")
+        parser.print_help(sys.stderr)
+        return 2
     commands = parser.add_subparsers(required=True)
+    commands.add_parser("setup", help="Open the setup wizard").set_defaults(run="setup")
+    commands.add_parser("ui", help="Open the dashboard").set_defaults(run="auto")
     commands.add_parser("doctor").set_defaults(run=doctor)
     imp = commands.add_parser("import")
     imp.add_argument("path", type=Path)
@@ -107,6 +143,8 @@ def main():
             "--timezone", default="UTC", help="Timezone for the current date"
         )
     args = parser.parse_args()
+    if args.run in ("setup", "auto"):
+        return launch(args.run)
     if args.run is analyze:
         remote = args.provider in ("codex", "claude-code") and args.candidate is None
         if not remote and (
@@ -121,6 +159,10 @@ def main():
             parser.error("--auth and --allow-paid-api apply only to --provider codex")
     os.umask(0o077)
     try:
+        if args.workspace is None:
+            # Only the workspace comes from configuration. Runtime, model and consent stay explicit flags.
+            saved = config.load()
+            args.workspace = saved.workspace if saved else config.default_workspace()
         if args.workspace.is_symlink():
             raise Failure("Unsafe workspace path")
         root = args.workspace.resolve()

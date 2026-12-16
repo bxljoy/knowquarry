@@ -1,0 +1,579 @@
+"""Interactive setup wizard and dashboard (Textual).
+
+Imported only when the interactive UI starts, so CLI subcommands load nothing extra.
+All facts and writes go through services.py and config.py.
+"""
+
+import json
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import (
+    Button,
+    Checkbox,
+    ContentSwitcher,
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Label,
+    RadioButton,
+    RadioSet,
+    Select,
+    Static,
+)
+
+from . import codex, config, services
+from .archive import Failure
+
+PACKAGE = Path(__file__).parent
+EVALUATED_MODEL = "gpt-6.2-sol"  # The model used in the v1 Codex evaluations.
+LANGUAGES = [
+    ("Same as the source", "source"),
+    ("English", "en"),
+    ("Chinese (Simplified)", "zh-CN"),
+    ("Chinese (Traditional)", "zh-TW"),
+    ("Japanese", "ja"),
+    ("German", "de"),
+    ("French", "fr"),
+    ("Spanish", "es"),
+    ("Swedish", "sv"),
+]
+ENGINES = {
+    "codex": "Codex with your ChatGPT plan",
+    "mock": "Preview mode (offline, no AI)",
+    "claude-code": "Claude Code (API key, billed per call)",
+}
+ICONS = {"ok": "✓", "warning": "!", "missing": "✗", "info": "·"}
+
+
+def codex_sign_in(app):
+    """Hand the terminal to the official `codex login`. KnowQuarry never sees credentials."""
+    executable = shutil.which("codex")
+    if executable is None:
+        return
+    with app.suspend():
+        subprocess.run([executable, "login"], check=False)
+
+
+@dataclass
+class Probes:
+    """Side effects the UI depends on, replaceable in tests."""
+
+    checks: Callable = services.environment_checks
+    models: Callable = codex.list_models
+    sign_in: Callable = codex_sign_in
+
+
+def profile_focus(name):
+    try:
+        return json.loads((PACKAGE / "profiles" / f"{name}.yaml").read_text())["focus"]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def plural(count, word):
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def describe(cfg):
+    model = f" · {cfg.model}" if cfg.model else ""
+    language = {v: k for k, v in LANGUAGES}.get(
+        cfg.output_language, cfg.output_language
+    )
+    return "\n".join(
+        [
+            f"Workspace        {cfg.workspace}",
+            f"AI engine        {ENGINES[cfg.runtime]}{model}",
+            f"Learning profile {cfg.profile}",
+            f"Output language  {language}",
+            f"Timeout          {cfg.timeout_seconds} s per analysis",
+        ]
+    )
+
+
+def disclosure(cfg, login=None):
+    if cfg.runtime == "codex":
+        text = (
+            "Analyses you start will send that transcript to OpenAI through your ChatGPT "
+            "account. You'll be asked before each one. Nothing is billed per call."
+        )
+        if login != "chatgpt":
+            text += (
+                "\n\n! Codex isn't signed in with ChatGPT yet. Analyses won't run until "
+                "you sign in with `codex login`. They never fall back to an API key."
+            )
+        return text
+    if cfg.runtime == "claude-code":
+        return (
+            "Analyses you start will send that transcript to Anthropic, billed to your "
+            "API key. You'll be asked before each one, with a budget."
+        )
+    return "Preview mode stays on this computer. No transcript leaves it."
+
+
+class ConfirmReplace(ModalScreen[bool]):
+    """Never overwrite an existing configuration without an explicit yes."""
+
+    def __init__(self, before, after):
+        super().__init__()
+        self.before, self.after = before, after
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("Replace the existing configuration?", classes="title")
+            yield Static(self.before, id="before")
+            yield Label("with")
+            yield Static(self.after, id="after")
+            with Horizontal(classes="buttons"):
+                yield Button("Keep existing", id="keep")
+                yield Button("Replace", id="replace", variant="warning")
+
+    @on(Button.Pressed)
+    def choose(self, event):
+        self.dismiss(event.button.id == "replace")
+
+
+class SetupScreen(Screen):
+    BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
+    STEPS: ClassVar = [
+        "environment",
+        "workspace",
+        "engine",
+        "model",
+        "profile",
+        "language",
+        "review",
+    ]
+
+    def __init__(self, existing=None, notice=""):
+        super().__init__()
+        self.existing = existing
+        self.notice = notice
+        self.found = {"installed": False, "login": "unavailable"}
+        self.models = None
+        self.step = 0
+
+    def compose(self) -> ComposeResult:
+        e = self.existing
+        workspace = str(e.workspace if e else config.default_workspace())
+        yield Header()
+        with ContentSwitcher(initial="environment", id="steps"):
+            with VerticalScroll(id="environment"):
+                yield Label("Welcome to KnowQuarry", classes="title")
+                yield Static(self.notice, id="notice")
+                yield Static("Checking this computer…", id="checks")
+            with VerticalScroll(id="workspace"):
+                yield Label(
+                    "Where should your knowledge workspace live?", classes="title"
+                )
+                yield Static(
+                    "Transcripts and learning notes are stored here as plain files.",
+                )
+                yield Input(workspace, id="workspace-path")
+                yield Static("", id="workspace-state")
+                yield Checkbox(
+                    "Use this folder even though it already contains other files",
+                    id="workspace-confirm",
+                )
+            with VerticalScroll(id="engine"):
+                yield Label(
+                    "Which AI engine should analyse transcripts?", classes="title"
+                )
+                with RadioSet(id="engine-choice"):
+                    for key, label in ENGINES.items():
+                        yield RadioButton(label, id=f"engine-{key}")
+                yield Static("", id="engine-status")
+                yield Button("Sign in with ChatGPT (codex login)", id="sign-in")
+            with VerticalScroll(id="model"):
+                yield Label("Which model?", classes="title")
+                yield Static("", id="model-help")
+                yield Select([], id="model-choice", prompt="Choose a model")
+                yield Input(e.model if e and e.model else "", id="model-name")
+            with VerticalScroll(id="profile"):
+                yield Label("What kind of learner are you?", classes="title")
+                with RadioSet(id="profile-choice"):
+                    for name in config.PROFILES:
+                        yield RadioButton(
+                            name,
+                            id=f"profile-{name}",
+                            value=(e.profile if e else "general") == name,
+                        )
+                for name in config.PROFILES:
+                    yield Static(f"{name}: {profile_focus(name)}", classes="hint")
+            with VerticalScroll(id="language"):
+                yield Label(
+                    "Which language should notes be written in?", classes="title"
+                )
+                current = e.output_language if e else "source"
+                options = list(LANGUAGES)
+                if current not in {v: k for k, v in options}:
+                    options.append((current, current))
+                yield Select(
+                    options, id="language-choice", value=current, allow_blank=False
+                )
+            with VerticalScroll(id="review"):
+                yield Label("Review", classes="title")
+                yield Static("", id="summary")
+                yield Static("", id="disclosure")
+        yield Static("", id="error")
+        with Horizontal(classes="buttons"):
+            yield Button("Back", id="back")
+            yield Button("Next", id="next", variant="primary", disabled=True)
+            yield Button("Save and continue", id="save", variant="success")
+        yield Footer()
+
+    def on_mount(self):
+        self.query_one("#workspace-confirm").display = False
+        self.query_one("#save").display = False
+        self.query_one("#back").disabled = self.existing is None
+        self.load_checks()
+
+    @work(thread=True, exclusive=True, group="checks")
+    def load_checks(self):
+        checks, found = self.app.probes.checks()
+        models = self.app.probes.models() if found["installed"] else None
+        self.app.call_from_thread(self.show_checks, checks, found, models)
+
+    def show_checks(self, checks, found, models):
+        self.found, self.models = found, models
+        lines = []
+        for check in checks:
+            lines.append(f"{ICONS[check.status]} {check.name}: {check.detail}")
+            if check.hint and check.status != "ok":
+                lines.append(f"    {check.hint}")
+        lines.append("")
+        lines.append("Nothing is installed or changed until you save at the end.")
+        self.query_one("#checks", Static).update("\n".join(lines))
+        self.query_one("#next").disabled = False
+        self.update_engine(initial=True)
+        self.update_models()
+
+    # Workspace
+
+    @on(Input.Changed, "#workspace-path")
+    def workspace_changed(self, _event=None):
+        summary = services.workspace_summary(self.workspace_path())
+        text = {
+            "absent": "This folder doesn't exist yet. It will be created when you save.",
+            "empty": "This folder is empty and will be used as is.",
+            "knowquarry": f"Existing KnowQuarry workspace: {summary.sources} sources, "
+            f"{len(summary.notes)} recent notes. It will be used as is; nothing is moved or deleted.",
+            "other": "This folder already contains other files. KnowQuarry adds its own folders and changes nothing else.",
+            "unusable": "This path can't be used: it must be an absolute folder path, not a file or a link.",
+        }[summary.state]
+        self.query_one("#workspace-state", Static).update(text)
+        self.query_one("#workspace-confirm").display = summary.state == "other"
+
+    def workspace_path(self):
+        return Path(self.query_one("#workspace-path", Input).value.strip()).expanduser()
+
+    # Engine
+
+    def update_engine(self, initial=False):
+        login = self.found.get("login")
+        codex_button = self.query_one("#engine-codex", RadioButton)
+        codex_button.disabled = not self.found.get("installed")
+        if initial:
+            preferred = self.existing.runtime if self.existing else None
+            if preferred is None:
+                preferred = "codex" if login == "chatgpt" else "mock"
+            if preferred == "codex" and codex_button.disabled:
+                preferred = "mock"
+            self.query_one(f"#engine-{preferred}", RadioButton).value = True
+        status = {
+            "chatgpt": "Codex is signed in with ChatGPT.",
+            "api_key": "Codex is signed in with an API key. KnowQuarry needs a ChatGPT sign-in for this engine and never bills an API key silently.",
+            "signed_out": "Codex isn't signed in.",
+            "unknown": "Couldn't check the Codex sign-in.",
+            "unavailable": "Codex isn't installed, so this option is unavailable.",
+        }[login]
+        if self.engine() == "claude-code":
+            status = (
+                "Claude Code is billed per API call. It reads ANTHROPIC_API_KEY from your "
+                "environment; KnowQuarry never stores the key. Each analysis asks for a budget."
+            )
+        self.query_one("#engine-status", Static).update(status)
+        self.query_one("#sign-in").display = (
+            (self.engine() == "codex" or not codex_button.disabled)
+            and self.found.get("installed")
+            and login != "chatgpt"
+        )
+
+    def engine(self):
+        pressed = self.query_one("#engine-choice", RadioSet).pressed_button
+        return pressed.id.removeprefix("engine-") if pressed else "mock"
+
+    @on(RadioSet.Changed, "#engine-choice")
+    def engine_changed(self, _event):
+        self.update_engine()
+        self.update_models()
+
+    @on(Button.Pressed, "#sign-in")
+    def sign_in(self):
+        self.app.probes.sign_in(self.app)
+        self.query_one("#engine-status", Static).update("Checking the sign-in again…")
+        self.load_checks()
+
+    # Model
+
+    def update_models(self):
+        select = self.query_one("#model-choice", Select)
+        name = self.query_one("#model-name", Input)
+        use_list = self.engine() == "codex" and bool(self.models)
+        select.display, name.display = use_list, not use_list
+        current = self.existing.model if self.existing else None
+        if use_list:
+            select.set_options([(m, m) for m in self.models])
+            for choice in (current, EVALUATED_MODEL):
+                if choice in self.models:
+                    select.value = choice
+                    break
+            help = "Models your Codex installation offers. KnowQuarry's evaluations used gpt-6.2-sol."
+        else:
+            help = "Type the model name exactly as the engine expects it."
+        self.query_one("#model-help", Static).update(help)
+
+    def model(self):
+        select = self.query_one("#model-choice", Select)
+        if select.display:
+            return None if select.value is Select.NULL else select.value
+        return self.query_one("#model-name", Input).value.strip() or None
+
+    # Navigation
+
+    def steps(self):
+        return [s for s in self.STEPS if s != "model" or self.engine() != "mock"]
+
+    def show(self, index):
+        steps = self.steps()
+        self.step = max(0, min(index, len(steps) - 1))
+        name = steps[self.step]
+        self.query_one("#steps", ContentSwitcher).current = name
+        self.query_one("#back").disabled = self.step == 0 and self.existing is None
+        last = name == "review"
+        self.query_one("#next").display = not last
+        self.query_one("#save").display = last
+        self.query_one("#error", Static).update("")
+        if name == "workspace":
+            self.workspace_changed()
+        if last:
+            try:
+                cfg = self.collect()
+            except Failure as exc:
+                self.query_one("#summary", Static).update(str(exc))
+                self.query_one("#save").disabled = True
+                return
+            self.query_one("#save").disabled = False
+            self.query_one("#summary", Static).update(describe(cfg))
+            self.query_one("#disclosure", Static).update(
+                disclosure(cfg, self.found.get("login"))
+            )
+
+    def validate_step(self):
+        name = self.steps()[self.step]
+        if name == "workspace":
+            summary = services.workspace_summary(self.workspace_path())
+            if summary.state == "unusable":
+                return "Choose an absolute folder path."
+            if (
+                summary.state == "other"
+                and not self.query_one("#workspace-confirm", Checkbox).value
+            ):
+                return "Confirm that this folder may be used, or choose another one."
+        if name == "model" and not (
+            self.model() and config.MODEL.fullmatch(self.model())
+        ):
+            return "Choose or type a model name."
+        return ""
+
+    @on(Button.Pressed, "#next")
+    def action_next(self):
+        problem = self.validate_step()
+        if problem:
+            self.query_one("#error", Static).update(problem)
+            return
+        self.show(self.step + 1)
+
+    @on(Button.Pressed, "#back")
+    def action_back(self):
+        if self.step == 0:
+            # Leaving settings unsaved returns to the dashboard; first-run setup stays.
+            if self.existing is not None:
+                self.leave()
+            return
+        self.show(self.step - 1)
+
+    def collect(self):
+        engine = self.engine()
+        language = self.query_one("#language-choice", Select).value
+        profile = self.query_one("#profile-choice", RadioSet).pressed_button
+        return config.Config(
+            workspace=self.workspace_path(),
+            runtime=engine,
+            model=None if engine == "mock" else self.model(),
+            profile=profile.id.removeprefix("profile-") if profile else "general",
+            output_language=language,
+            timeout_seconds=self.existing.timeout_seconds
+            if self.existing
+            else config.DEFAULT_TIMEOUT,
+        )
+
+    @on(Button.Pressed, "#save")
+    @work
+    async def save(self):
+        cfg = self.collect()
+        location = self.app.config_path
+        replace = False
+        if location.exists() or location.is_symlink():
+            before = (
+                describe(self.existing)
+                if self.existing
+                else "An unreadable or outdated configuration file"
+            )
+            replace = await self.app.push_screen_wait(
+                ConfirmReplace(before, describe(cfg))
+            )
+            if not replace:
+                return
+        try:
+            services.prepare_workspace(cfg.workspace)
+            config.save(cfg, location, replace_existing=replace)
+        except (Failure, OSError) as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, Failure)
+                else "Couldn't write the configuration or workspace."
+            )
+            self.query_one("#error", Static).update(message)
+            return
+        self.app.config = cfg
+        self.leave()
+
+    def leave(self):
+        below = self.app.screen_stack[-2] if len(self.app.screen_stack) > 2 else None
+        if isinstance(below, DashboardScreen):
+            self.app.pop_screen()
+            below.action_refresh()
+        elif self.app.config is not None:
+            self.app.switch_screen(DashboardScreen())
+
+
+class DashboardScreen(Screen):
+    BINDINGS: ClassVar = [
+        Binding("s", "setup", "Settings"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("q", "app.quit", "Quit"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Static("", id="settings")
+            yield Static("", id="counts")
+            yield Label("Recent notes", classes="title")
+            yield DataTable(id="notes", cursor_type="row")
+            yield Static(
+                "Import a transcript with `knowquarry import FILE`. Browsing, analysing "
+                "and opening notes from here are coming in a later version.",
+                classes="hint",
+            )
+            yield Static("", id="health")
+        yield Footer()
+
+    def on_mount(self):
+        table = self.query_one("#notes", DataTable)
+        table.add_columns("Title", "Coverage", "Engine", "Updated")
+        self.action_refresh()
+
+    def action_refresh(self):
+        cfg = self.app.config
+        self.query_one("#settings", Static).update(describe(cfg))
+        summary = services.workspace_summary(cfg.workspace)
+        self.query_one("#counts", Static).update(
+            f"{plural(summary.sources, 'source')} · {plural(len(summary.notes), 'recent note')}"
+            if summary.state == "knowquarry"
+            else "No sources yet."
+        )
+        table = self.query_one("#notes", DataTable)
+        table.clear()
+        for note in summary.notes:
+            table.add_row(
+                note.title,
+                note.coverage,
+                note.runtime,
+                note.modified.strftime("%Y-%m-%d"),
+            )
+        self.query_one("#health", Static).update("Checking this computer…")
+        self.load_checks()
+
+    @work(thread=True, exclusive=True, group="checks")
+    def load_checks(self):
+        checks, _ = self.app.probes.checks()
+        attention = [
+            c
+            for c in checks
+            if c.status in ("warning", "missing") and "optional" not in c.name
+        ]
+        text = (
+            "Everything needed is in place."
+            if not attention
+            else "\n".join(
+                f"{ICONS[c.status]} {c.name}: {c.detail}. {c.hint}" for c in attention
+            )
+        )
+        self.app.call_from_thread(self.query_one("#health", Static).update, text)
+
+    def action_setup(self):
+        self.app.push_screen(SetupScreen(self.app.config))
+
+
+class KnowQuarryApp(App):
+    TITLE = "KnowQuarry"
+    CSS = """
+    .title { text-style: bold; margin: 1 0; }
+    .hint { color: $text-muted; margin: 1 0 0 0; }
+    .buttons { height: auto; margin: 1 0; }
+    .buttons Button { margin-right: 2; }
+    #error { color: $error; height: auto; }
+    #steps { height: 1fr; }
+    DashboardScreen VerticalScroll { padding: 1 2; }
+    #disclosure { margin: 1 0 0 0; }
+    #counts, #health { margin: 1 0 0 0; }
+    #steps > * { padding: 0 2; }
+    DashboardScreen DataTable { height: auto; max-height: 14; }
+    ConfirmReplace { align: center middle; }
+    #dialog { width: 80; height: auto; border: thick $warning; padding: 1 2; background: $surface; }
+    """
+
+    def __init__(self, start="auto", config_path=None, probes=None):
+        super().__init__()
+        self.start = start
+        self.config_path = config_path or config.path()
+        self.probes = probes or Probes()
+        self.config = None
+
+    def on_mount(self):
+        notice = ""
+        try:
+            self.config = config.load(self.config_path)
+        except config.ConfigError as exc:
+            notice = f"Your configuration couldn't be read ({exc}). Setup will offer to replace it."
+        if self.config is None or self.start == "setup":
+            self.push_screen(SetupScreen(self.config, notice))
+        else:
+            self.push_screen(DashboardScreen())
+
+
+def run(start="auto"):
+    KnowQuarryApp(start).run()
+    return 0
