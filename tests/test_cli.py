@@ -228,6 +228,40 @@ def test_full_note(cli, tmp_path):
     assert "unreviewed" in (Path(out["directory"]) / "learning-notes.md").read_text()
 
 
+def test_attribution_kinds(cli, tmp_path):
+    p = tmp_path / "x.txt"
+    p.write_text("The example uses rain.")
+    key = cli("import", p)["source_id"]
+
+    def candidate(kind):
+        items = [
+            {
+                "section": "Walkthrough",
+                "kind": "source_claim",
+                "text": "The example uses rain.",
+                "refs": ["s0001"],
+                "span": ["s0001", "s0001"],
+            },
+            {
+                "section": "Concepts",
+                "kind": kind,
+                "text": "Rain is liquid precipitation.",
+                "refs": ["s0001"],
+            },
+        ]
+        f = tmp_path / f"{kind}.json"
+        f.write_text(
+            json.dumps({"schema_version": 1, "source_id": key, "items": items})
+        )
+        return f
+
+    for kind, label in (("background", "Background"), ("assumption", "Assumption")):
+        out = cli("analyze", key, "--candidate", candidate(kind))
+        note = (Path(out["directory"]) / "learning-notes.md").read_text()
+        assert f"**{label}** · Rain is liquid precipitation." in note
+    cli("analyze", key, "--candidate", candidate("opinion"), error="Invalid item")
+
+
 def test_metadata_integrity(cli, tmp_path):
     p = tmp_path / "a.txt"
     p.write_text("Intro")

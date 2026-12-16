@@ -96,7 +96,7 @@ Versioned YAML: name, domain, expertise, background, interests, output_language,
 9. Prerequisites and terminology.
 10. Knowledge checks and final takeaways; recommended source sections.
 
-Correct clear ASR errors only in an explicitly derived note or correction log; retain original wording and segment ID for uncertain changes. Missing slide/code details are unknown, not invented. External fact-checking is opt-in and out of default V1; label claims as unverified when appropriate.
+Distinguish source claims, explanations, background knowledge from outside the source, inferences and unverified assumptions. When captions are automated, acknowledge possible transcription errors in names and specialised terms. Correct clear ASR errors only in an explicitly derived note or correction log; retain original wording and segment ID for uncertain changes. Missing slide/code details are unknown, not invented. External fact-checking is opt-in and out of default V1; label claims as unverified when appropriate.
 
 ## Weekly digest
 Local calendar week (ISO week, configured timezone) with published-date membership, generated-at time and coverage. List discovered, completed, partial, missing captions, deferred and failed items. Each recommendation links to note/source and explains why. Distinguish patterns among processed sources from broader real-world trends. Regeneration after late completion updates same week with revision metadata. Empty weeks are valid.
