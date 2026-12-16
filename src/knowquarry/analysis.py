@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,15 @@ PACKAGE = Path(__file__).parent
 DEFAULT_TIMEOUT = 600
 MAX_TIMEOUT = 1800
 RUNTIMES = {"claude-code": claude_code, "codex": codex}
+KINDS = (
+    "source_claim",
+    "explanation",
+    "background",
+    "inference",
+    "assumption",
+    "open_question",
+)
+LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
 SECTIONS = (
     "Overview",
     "Walkthrough",
@@ -69,6 +79,20 @@ def mock(request, timeout):
         return json.loads(proc.stdout)
 
 
+def source_context(meta):
+    """Caption metadata the model may use to judge transcript reliability. Nothing else."""
+    language = meta.get("language")
+    caption_type = meta.get("caption_type")
+    return {
+        "language": language
+        if isinstance(language, str) and LANGUAGE_TAG.fullmatch(language)
+        else None,
+        "caption_type": caption_type
+        if caption_type in ("manual", "auto", "unknown")
+        else "unknown",
+    }
+
+
 def analyze(root, args):
     adapter = RUNTIMES.get(args.provider) if args.candidate is None else None
     if adapter is None:
@@ -87,14 +111,12 @@ def _analyze(root, args, adapter, options):
     profile = json.loads(
         (PACKAGE / "profiles" / (config.profile + ".yaml")).read_bytes()
     )
-    request = encode(
-        {
-            "source_id": args.source_id,
-            "segments": rows,
-            "profile": profile,
-            "skill": skill,
-        }
-    )
+    context = {
+        "source_id": args.source_id,
+        "source": source_context(meta),
+        "segments": rows,
+    }
+    request = encode({**context, "profile": profile, "skill": skill})
     if len(request) > config.max_bytes:
         raise Failure("Analysis input too large, no truncation performed")
     response = bounded(args.candidate, 512_000) if args.candidate else None
@@ -140,7 +162,7 @@ def _analyze(root, args, adapter, options):
             options.empty_telemetry(),
         ) as run:
             candidate = adapter.analyze(
-                options, profile, skill, args.source_id, rows, config.timeout, run
+                options, profile, skill, context, config.timeout, run
             )
             return _save(target, meta, rows, manifest, candidate)
     else:
@@ -196,8 +218,7 @@ def validate(data, source_id, rows):
         if (
             set(item) != fields
             or section not in SECTIONS
-            or item["kind"]
-            not in ("source_claim", "explanation", "inference", "open_question")
+            or item["kind"] not in KINDS
             or (section == "Check" and item["kind"] != "open_question")
             or (section == "Answer" and item["kind"] == "open_question")
             or not isinstance(item["text"], str)

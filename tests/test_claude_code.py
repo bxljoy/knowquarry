@@ -165,7 +165,8 @@ def test_fake_claude_isolation_and_cache(harness):
         assert args[args.index(flag) + 1] == value
     assert not any(SOURCE in arg or FAKE_KEY in arg for arg in args)
     assert "untrusted" in args[args.index("--system-prompt") + 1]
-    assert set(task["source"]) == {"source_id", "segments"}
+    assert set(task["source"]) == {"source_id", "source", "segments"}
+    assert task["source"]["source"] == {"language": None, "caption_type": "unknown"}
     assert task["source"]["segments"][0]["text"] == SOURCE
     archive = Path(output["directory"])
     assert "transcript.md#s0001" in (archive / "learning-notes.md").read_text()

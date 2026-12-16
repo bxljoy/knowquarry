@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "run": "run-001",
+  "purpose": "Baseline for Learning Quality Iteration 001. Do not overwrite.",
+  "date": "2026-12-16",
+  "source": {
+    "source_id": "local:53b4edc2855a224c807e6e2cdff85aef316919ad5e99a481b3aef7257d958789",
+    "raw_sha256": "53b4edc2855a224c807e6e2cdff85aef316919ad5e99a481b3aef7257d958789",
+    "segments_sha256": "fc0fb121778c36e5bbcb80fcd86bbaeb86c291fa4bd1e28c926baf5b52b894cf",
+    "segment_count": 94,
+    "caption_type": "auto",
+    "language": "en"
+  },
+  "profile": {
+    "name": "ai-engineering",
+    "version": 1,
+    "profile_sha256": "67a413656496012585ab410b9a46a1c68c911ea3e8268e165b068f64da72a4cf"
+  },
+  "skill": {
+    "skill_sha256": "52cf0ca23b288e2098d776f70bf15f22ba8010628a8f7d6a0b2de61ad5efd5ae",
+    "note": "SHA-256 of SKILL.md and contract.md joined with a newline, as recorded in the analysis manifest. The model received only the source ID and segments, with no caption metadata."
+  },
+  "runtime": {
+    "provider": "codex",
+    "runtime_version": "codex-cli 0.169.0",
+    "auth_mode": "chatgpt",
+    "billing": "chatgpt_plan",
+    "requested_model": "gpt-6.2-sol",
+    "resolved_model": null,
+    "timeout_seconds": 600,
+    "attempts": 1,
+    "knowquarry_commit": "15f1192"
+  },
+  "outcome": {
+    "state": "published",
+    "exit_code": 0,
+    "local_wall_ms": 55999,
+    "turns": 1,
+    "usage": {
+      "input_tokens": 30852,
+      "cached_input_tokens": 0,
+      "output_tokens": 2551,
+      "reasoning_output_tokens": 0
+    },
+    "cost_usd": null
+  },
+  "artifacts": {
+    "analysis_key": "e10af94465941ad0501fb7f15881f674dd2a946533a7f3de605584a5525f7263",
+    "analysis_sha256": "04a906ef95b8a44725303a564ee9beebed0c213bb82bb12d1a06285df04da836",
+    "note_sha256": "fe781c650427130766818fd9668635275fa5fa6ce82bda7fd8ec8d174f412bcf",
+    "private_copies": [
+      "~/KnowledgeBase/KnowQuarry/analyses/53b4edc2…/e10af944…/",
+      "~/KnowledgeBase/KnowQuarry/.knowquarry/codex/run-dc2ndusq/run.json",
+      "private/v1-codex/run-001/ (git-ignored snapshot of both)"
+    ]
+  },
+  "rubric": "../rubric.md",
+  "scores": {
+    "segment_coverage": {"covered": 93, "total": 94, "uncovered": ["s0027"], "label": "partial"},
+    "concepts": {
+      "score": 7,
+      "of": 8,
+      "judgments": {
+        "A1": {"covered": true, "unit": "Walkthrough 1"},
+        "A2": {"covered": false, "reason": "Names the interacting components and the autonomy trade, but not that their combined effect cannot be reasoned about statically."},
+        "A3": {"covered": true, "unit": "Walkthrough 2"},
+        "A4": {"covered": true, "unit": "Walkthrough 3"},
+        "A5": {"covered": true, "unit": "Walkthrough 4"},
+        "A6": {"covered": true, "unit": "Walkthrough 5"},
+        "A7": {"covered": true, "unit": "Walkthrough 6; Mechanism"},
+        "A8": {"covered": true, "unit": "Walkthrough 7"}
+      }
+    },
+    "source_claims": {
+      "supported": 7,
+      "mixed": 1,
+      "unsupported": 0,
+      "review": {"Walkthrough 5": "Adds a specific form for the human-review output that s0058–s0060 do not state."}
+    },
+    "citation_validity": {"occurrences": 121, "resolved": 121, "distinct": 67},
+    "citation_faithfulness_items": {
+      "supported": 14,
+      "partial": 2,
+      "unsupported": 0,
+      "review": {
+        "Walkthrough 5": "Cited segments do not support the added form of the review output.",
+        "Concepts": "Definitions go beyond the source; s0024–s0025 and s0054–s0055 only locate the terms."
+      },
+      "note": "Item-level judgement by the evaluator, not per citation occurrence."
+    },
+    "output_words": 1035,
+    "items": {"total": 16, "source_claim": 8, "explanation": 5, "inference": 2, "open_question": 1}
+  },
+  "comparison_reference": {
+    "phase2_guide": {"concepts": 8, "source_claims_supported": 8, "words": 626, "citation_occurrences": 66, "distinct_citations": 42, "segment_coverage": "94/94"}
+  },
+  "evaluator": "Claude (author of this report), with variant identities visible. No independent reviewer, no human learning test."
+}

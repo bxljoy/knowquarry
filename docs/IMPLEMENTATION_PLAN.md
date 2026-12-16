@@ -30,6 +30,8 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Provide versioned learning profiles and a reference checklist for the two approved development sources.
 - [x] Compare plain summary A with single-pass skill B and document measured coverage, length and limits. [Pilot](../evals/phase2/report.md)
 - [x] Select the single-pass skill for study guides and retain A as the baseline. [ADR 0003](adr/0003-evaluation.md)
+- [x] Learning Quality Iteration 001: preserve the first live Codex run as a baseline, add attribution kinds, caption metadata, causal and worked-explanation instructions, and a common rubric. [Iteration 001](../evals/v1-codex/README.md)
+- [ ] **Iteration 001 gate:** run the second live evaluation after explicit approval and score both runs with the common rubric.
 - [ ] **Deferred:** implement versioned chunk manifests and test long-input coverage before promising full-source processing beyond the current input limit.
 - [ ] **V1 gate:** freeze held-out annotations and run independent human review and learning checks.
 - [ ] **Conditional:** evaluate evidence-first C only if a measured single-pass failure justifies another model stage.

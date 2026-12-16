@@ -19,7 +19,7 @@ ChatGPT mode is for runs you start yourself. OpenAI recommends API keys for prog
 
 - The CLI requires `--provider codex`, explicit `--allow-remote` and `--model`. `--max-budget-usd` is rejected.
 - Each task gets its own temporary working, home and temp directories. The child sees a minimal environment: the system PATH plus the executable's own directory, so an npm-installed launcher can find Node.
-- The prompt argument carries the trusted instructions, skill and profile. The archived source ID and segments travel on stdin, which Codex appends as a `<stdin>` block.
+- The prompt argument carries the trusted instructions, skill and profile. The request context travels on stdin, which Codex appends as a `<stdin>` block. It holds the source ID, the caption metadata (`language`, `caption_type`) and the segments. Title and origin are not sent.
 - Flags: `exec --json --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules --sandbox read-only --cd <tmp> --output-schema <tmp> --output-last-message <tmp>`. `--ignore-user-config` keeps your own `config.toml`, MCP servers and profiles out of the run.
 - **Tool use.** Codex has no flag that disables tools. The read-only sandbox is designed to block writes and network access for commands, but the model could still read local files. The adapter rejects any run whose event stream shows a command execution, file change, web search or MCP call (`tool_use_detected`), and publishes nothing. This guard runs after the fact. It is weaker than Claude Code's `--tools ""`.
 - **Schema.** The output schema lists every field as required, as strict structured output expects. Walkthrough `span` is nullable, and a null span is removed before the note validator runs.

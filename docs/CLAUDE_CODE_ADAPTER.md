@@ -13,8 +13,9 @@ published through the existing note validation and archive code.
   only in a user directory may fail to start.
 - Each task has separate temporary working, home and temp directories. The
   subprocess receives a small environment. The API key is passed in the
-  environment rather than in command arguments. Archived source ID and segments
-  travel via stdin. The bundled skill and profile go into the system prompt.
+  environment rather than in command arguments. The request context
+  travels via stdin: source ID, caption metadata (`language`, `caption_type`)
+  and segments. Title and origin are not sent. The bundled skill and profile go into the system prompt.
 - The adapter requests bare mode, empty built-in tools, strict empty MCP
   configuration, an additional MCP tool deny pattern, no permission prompts,
   no slash commands and no session persistence. These controls narrow what the

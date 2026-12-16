@@ -169,8 +169,7 @@ def analyze(
     options: Options,
     profile: dict,
     skill: str,
-    source_id: str,
-    rows: list,
+    context: dict,
     timeout: float,
     record: RunDiagnostics,
 ):
@@ -192,7 +191,8 @@ def analyze(
         + "\n\nLearning profile\n"
         + json.dumps(profile, ensure_ascii=False)
     )
-    payload = encode({"source_id": source_id, "segments": rows})
+    # The request context: source ID, caption metadata and segments. Untrusted evidence.
+    payload = encode(context)
     with task_directory("knowquarry-claude-") as root:
         environment = {
             "HOME": str(root / "home"),
