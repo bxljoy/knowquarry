@@ -135,7 +135,7 @@ def test_local_candidate(cli, tmp_path):
 def test_doctor_and_runtime_policy(cli, tmp_path):
     result = cli("doctor")
     assert result["workspace_writable"] and result["default_runtime"] == "mock"
-    assert result["paid_calls"] == "disabled"
+    assert result["paid_calls"] == "explicit_opt_in"
     cli("analyze", "local:" + "0" * 64, "--provider", "claude-code", error="disabled")
 
 

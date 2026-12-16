@@ -1,0 +1,85 @@
+# Claude Code adapter review
+
+The V1 adapter adds an opt-in single-source analysis path. The default CLI and
+weekly queue continue to use the offline mock. A successful response is
+published through the existing note validation and archive code.
+
+## Request boundary
+
+- The CLI requires `--provider claude-code`, explicit `--allow-remote`, a model,
+  and a positive finite `--max-budget-usd`. An uncached request uses the native
+  `claude` executable on PATH and `ANTHROPIC_API_KEY` from the process environment.
+  The child sees the system PATH, so an npm launcher that needs Node installed
+  only in a user directory may fail to start.
+- Each task has separate temporary working, home and temp directories. The
+  subprocess receives a small environment. The API key is passed in the
+  environment rather than in command arguments. Archived source ID and segments
+  travel via stdin. The bundled skill and profile go into the system prompt.
+- The adapter requests bare mode, empty built-in tools, strict empty MCP
+  configuration, an additional MCP tool deny pattern, no permission prompts,
+  no slash commands and no session persistence. These controls narrow what the
+  host is asked to do. Managed settings can still apply and the subprocess
+  inherits ordinary filesystem and network access. This adapter does not provide
+  a kernel sandbox or prove tool denial on a live installation.
+- The wall-time limit covers local subprocess execution. The adapter limits
+  stdout to 1,000,000 bytes and kills the subprocess group on timeout or output
+  overflow. That stops local processes. Remote work already started may incur
+  charges. The budget flag is a provider-side control. Check actual behavior on
+  the first live run and treat the configured budget as a planning limit.
+
+## Run evidence and failure diagnostics
+
+Each uncached attempt creates `.knowquarry/claude-code/run-*/run.json` inside the
+private workspace. Match its analysis key to the note directory. The record
+includes the requested model and budget, local wall time, process status and,
+where Claude reports them, elapsed time, API time, token counts, model IDs and
+a cost estimate. A failed or rejected candidate can still have billable usage.
+Unavailable metrics remain null. Cached notes create no new run record. Model
+aliases can change over time, so use the reported model IDs when comparing runs.
+Claude Code's reported cost is a client-side estimate. [Cost reporting](https://code.claude.com/docs/en/headless)
+
+For failed attempts the same private directory can contain `stderr.txt`, with
+up to 8,192 bytes and exact matches of the API key redacted. A longer stream is
+drained and marked truncated. The terminal prints the fixed failure message
+and diagnostic path. Treat the excerpt as private because provider output can
+contain transcript text or other context. Inspect it locally before quoting
+anything in an issue.
+
+The raw result envelope is discarded. Only the structured candidate reaches the
+note validator, which checks citations and coverage before publication.
+The workspace lock prevents overlapping calls and covers cache lookup through
+publication. A human must still verify that the citations support the claims.
+
+[Claude Code noninteractive docs](https://code.claude.com/docs/en/headless) · [Claude Code CLI flags](https://code.claude.com/docs/en/cli-reference)
+
+## Offline evidence
+
+The fake executable is the only Claude candidate available on PATH in these
+tests. It checks where transcript data arrives and emits structured results on
+stdout. Coverage includes temporary workspace teardown, stripping inherited
+provider settings and unrelated credentials, denied remote invocation by
+default, duplicate-call prevention, timeout and descendant cleanup, output
+overflow, missing structured output, provider failure, citation rejection, metering on
+failed calls, and redaction of a key across the stderr cutoff.
+A successful fake candidate exercises the same artifact path as a live
+candidate.
+
+Run the suite from the installed wheel environment with
+`python -m pytest -q tests/test_claude_code.py`. The real CLI was inspected
+with `--help` and `--version` only. No live or paid model call was made.
+
+## Review gate before the first live run
+
+Review the flags against the intended Claude Code installation, including any
+managed configuration, and agree on a single authorized source, model and budget
+before sending transcript content. After separate approval, the invocation shape
+is shown below. Supply the API key through a secure environment.
+
+```sh
+knowquarry analyze 'local:YOUR_SOURCE_HASH' --provider claude-code --allow-remote \
+  --model YOUR_APPROVED_MODEL --max-budget-usd YOUR_APPROVED_BUDGET --timeout 120
+```
+
+Confirm actual credential and tool behavior, compare the reported estimate with
+the requested budget and provider billing, and independently review one resulting note. A fake-executable pass
+does not satisfy the V1 live acceptance gate.
