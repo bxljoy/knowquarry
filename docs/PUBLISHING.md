@@ -4,7 +4,8 @@ This procedure is for the approved local-first preview. The release workflow
 builds a source archive and wheel together, installs the wheel in a fresh
 environment, and runs the synthetic weekly demo. The GitHub and PyPI jobs
 download and verify the same checksummed artifact. A pull request exercises
-the build without either publishing job.
+the build without either publishing job. Release builds use the reviewed
+Hatchling 1.33.0 backend through the [release build constraint](../.github/release-build-constraints.txt).
 
 ## Before the tag
 

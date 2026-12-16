@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/release-build-constraints.txt
       - docs/RELEASE_NOTES_0.1.0.md
       - examples/local-week.sh
       - LICENSE
@@ -42,7 +43,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             git merge-base --is-ancestor HEAD origin/main
           fi
-          uv build --python 3.12 --out-dir release/dist
+          uv build --python 3.12 --build-constraints .github/release-build-constraints.txt --out-dir release/dist
           smoke="$RUNNER_TEMP/knowquarry-release-smoke"
           uv venv --python 3.12 "$smoke"
           uv pip install --python "$smoke/bin/python" --no-deps release/dist/knowquarry-0.1.0-py3-none-any.whl
