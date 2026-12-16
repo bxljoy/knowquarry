@@ -2,7 +2,7 @@
 
 KnowQuarry is a local-first CLI for archiving transcripts, checking cited study notes, and building a weekly reading index. It preserves original bytes and uses stable segment IDs to link a note to source evidence.
 
-The proposed **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
+The **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
 ## Get started from source
 
