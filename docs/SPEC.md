@@ -20,7 +20,7 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 | FR-04 | Select preferred manual captions when available, otherwise permitted auto captions; record type/language. Missing captions and download restrictions are explicit statuses. |
 | FR-05 | Preserve original bytes, metadata, hash and normalized segments/Markdown. Deduplicate rolling captions conservatively without changing semantic content. |
 | FR-06 | Generate full-source notes using profile and portable skill; no silent truncation. Label partial coverage and missing visuals. |
-| FR-07 | Support Claude Code and Codex through noninteractive adapters; one isolated task per source. Missing runtime or authorization produces actionable error. |
+| FR-07 | Support Codex and Claude Code through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code uses an explicit API key only. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
 | FR-08 | Persist state, retry transient errors, resume interruptions, prevent overlapping runs, publish files atomically. |
 | FR-09 | Generate weekly digest with counts, topic synthesis, reading priorities, links and failures; no unsupported trend claims. |
 | FR-10 | Reanalyze cached source with selected profile/runtime and preserve version provenance. |
@@ -67,16 +67,19 @@ schedule:
   local_time: '08:00'
   timezone: Europe/Stockholm
 runtime:
-  provider: claude-code
+  provider: codex
+  auth: chatgpt               # codex: chatgpt (default) or api-key; claude-code: api-key only
   max_parallel: 1
-  timeout_seconds: 900
-  max_attempts: 3
+  timeout_seconds: 600        # at most 1800
+  max_tasks_per_run: 30
+  automatic_retries: 0        # model runs are not retried unless configured
+  max_budget_usd: null        # required for Claude Code API runs only
 output:
   directory: ~/KnowledgeBase/KnowQuarry
   language: zh-CN
   weekly_digest: true
 ```
-These are proposed defaults, not user-approved limits. Keep scheduler opt-in. Pending items beyond limits remain queued. If provider usage is unavailable, do not claim a hard token or currency cap; enforce local call/time limits.
+These are proposed defaults, not user-approved limits. Keep scheduler opt-in. Pending items beyond limits remain queued. If provider usage is unavailable, do not claim a hard token or currency cap; enforce local call/time limits. Subscription runs take no USD budget and never report an API price estimate as their cost. Treat a usage or rate limit as a distinct, non-retried failure.
 
 ## Learning profile
 Versioned YAML: name, domain, expertise, background, interests, output_language, analysis_focus, preserve_original_terminology, explain_prerequisites, examples, knowledge_checks. Supply general and AI-engineering examples and one nontechnical sample. The general profile defaults to intermediate readers, source language, and no specific project. Optional user context is explicit, never automatically harvested from other repositories.
@@ -103,7 +106,8 @@ Local calendar week (ISO week, configured timezone) with published-date membersh
 - Bounded timeouts, retry/backoff, run locking and safe subprocess invocation; errors redact credentials.
 - macOS first; portable core tested on Linux; Windows scheduler not promised.
 - Local-only ingestion where permitted; external model calls require configured provider consent.
+- Subscription login is for user-initiated runs. Unattended scheduled runs use an API-key mode unless the provider's terms allow otherwise.
 - No account/billing, hosted service, web UI, vector DB, RAG, graph, MCP, podcast/RSS/PDF, audio transcription or slide capture in V1.
 
 ## Release acceptance
-A clean macOS install processes a permitted sample and local fixture, produces grounded notes in two domains, supports both runtimes after explicit configuration, repeats a weekly run without duplicate work, recovers from interrupted analysis, and produces a digest with truthful coverage. Offline CI covers deterministic paths and mock runtime; actual provider runs documented separately. Meet evaluation release gates in EVAL_STRATEGY. No unlicensed source corpus in public repo.
+A clean macOS install processes a permitted sample and local fixture, produces grounded notes in two domains, supports Codex with ChatGPT login and Claude Code with an API key after explicit configuration, repeats a weekly run without duplicate work, recovers from interrupted analysis, and produces a digest with truthful coverage. Offline CI covers deterministic paths and mock runtime; actual provider runs documented separately. Meet evaluation release gates in EVAL_STRATEGY. No unlicensed source corpus in public repo.

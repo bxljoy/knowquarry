@@ -1,0 +1,33 @@
+# ADR 0005 · Authenticate model runtimes through their official CLIs only
+
+Accepted by the maintainer on 2026-12-16
+
+## Decision
+
+KnowQuarry supports these runtime modes. Authentication does not need to match across providers.
+
+| Mode | Status | Spending control |
+|---|---|---|
+| Codex CLI with the user's own ChatGPT login (`--provider codex`) | Preferred default for user-initiated analysis | Plan limits. No USD budget |
+| Codex CLI with an explicit `CODEX_API_KEY` (`--auth api-key --allow-paid-api`) | Optional | No CLI cost cap. Set a spend limit in the OpenAI project |
+| Claude Code with an explicit `ANTHROPIC_API_KEY` (`--provider claude-code`) | Retained unchanged | Required `--max-budget-usd` |
+| Claude subscription login through KnowQuarry | Out of scope | None |
+| Third-party OAuth proxies or credential reuse | Out of scope | None |
+
+KnowQuarry never reads, copies, exports or manages OAuth credentials. It never impersonates a native client and never bypasses a provider's subscription rules. For ChatGPT mode it passes only the `CODEX_HOME` path to the official CLI.
+
+## Rationale
+
+Subscription login avoids per-token API charges for personal analysis, but only where the provider officially supports it. OpenAI documents that `codex exec` reuses the saved CLI login. Claude Code in `--bare` mode reads only `ANTHROPIC_API_KEY`. Removing `--bare` to allow a Claude subscription would weaken the isolation reviewed in PR #11, and the policy for third-party harnesses is ambiguous. The account risk is not worth it.
+
+## Consequences
+
+- **No silent paid fallback.** ChatGPT mode strips `OPENAI_API_KEY` and `CODEX_API_KEY` from the child environment. It fails closed unless `codex login status` reports a ChatGPT login, and it sets `forced_login_method="chatgpt"`. On Plus and Pro, OpenAI may let eligible requests spend ChatGPT credits the user already holds after the plan limit. KnowQuarry cannot see or disable this. The user controls it in their ChatGPT account.
+- **Limits are separate from billing.** Every remote run has a wall-time timeout: default 600 s, maximum 1,800 s. At most one remote task runs per workspace. Model runs are not retried automatically. A usage or rate limit fails with `quota_exhausted`. USD budgets remain mandatory only for Claude Code API runs.
+- **Truthful usage.** Run records store provider, login mode, billing class, CLI version, durations and the token usage the CLI reports. Subscription runs record `cost_usd: null`. KnowQuarry never turns token counts into an API price estimate.
+- **User-initiated versus unattended.** OpenAI recommends API keys for programmatic and CI/CD workflows. It allows ChatGPT-managed login only on trusted private infrastructure, never for public repositories. ChatGPT mode is therefore for runs the user starts. A future scheduler must use an API-key mode or document why the user's own machine counts as trusted private infrastructure.
+- **Weaker tool isolation for Codex.** Codex has no flag that disables tools. The adapter uses `--sandbox read-only` and rejects any run whose event stream shows a command, file change, web search or MCP call. See the [Codex adapter review](../CODEX_ADAPTER.md).
+- **Standalone skill.** The learning skill stays usable interactively inside Claude Code or Codex, without KnowQuarry managing authentication or invoking either CLI. See [skill setup](../SKILL_SETUP.md).
+- **Build for today.** Only the single-source `analyze` path uses remote runtimes in this change. Weekly `run` with model runtimes comes in a later change, with tasks per run, no automatic retries and a stop on quota exhaustion.
+
+Sources: [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

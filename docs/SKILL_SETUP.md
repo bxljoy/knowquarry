@@ -2,6 +2,8 @@
 
 The [deep-learning skill](../skills/deep-learning/SKILL.md) and its [structured output contract](../skills/deep-learning/contract.md) can be used without the weekly queue. From the repository root, copy the whole directory into one supported skill location.
 
+Interactive use inside Claude Code or Codex runs under that tool's own login. KnowQuarry does not invoke the tool or manage its authentication. See [ADR 0005](adr/0005-runtime-authentication.md).
+
 | Scope | Codex | Claude Code |
 |---|---|---|
 | This repository | .agents/skills/deep-learning | .claude/skills/deep-learning |

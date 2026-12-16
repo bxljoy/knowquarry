@@ -137,6 +137,18 @@ def test_doctor_and_runtime_policy(cli, tmp_path):
     assert result["workspace_writable"] and result["default_runtime"] == "mock"
     assert result["paid_calls"] == "explicit_opt_in"
     cli("analyze", "local:" + "0" * 64, "--provider", "claude-code", error="disabled")
+    cli("analyze", "local:" + "0" * 64, "--provider", "codex", error="disabled")
+    for flags in (["--auth", "chatgpt"], ["--allow-paid-api"], ["--allow-remote"]):
+        cli("analyze", "local:" + "0" * 64, *flags, error="require --provider")
+    cli(
+        "analyze",
+        "local:" + "0" * 64,
+        "--provider",
+        "claude-code",
+        "--auth",
+        "api-key",
+        error="apply only to --provider codex",
+    )
 
 
 def test_failure_boundaries(cli, tmp_path):
@@ -146,6 +158,8 @@ def test_failure_boundaries(cli, tmp_path):
     key = result["source_id"]
     cli("analyze", "../../escape", error="Invalid source ID")
     cli("analyze", key, "--timeout", "0.000001", error="Runtime timeout")
+    cli("analyze", key, "--timeout", "1801", error="Invalid profile or timeout")
+    cli("run", "--timeout", "1801", error="Invalid profile or timeout")
     assert not (tmp_path / "archive" / "analyses").exists()
     raw = Path(result["directory"]) / "original.txt"
     raw.chmod(0o600)

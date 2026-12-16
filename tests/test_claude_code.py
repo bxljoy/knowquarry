@@ -254,7 +254,7 @@ def test_remote_guards_fail_before_start(harness, monkeypatch):
     assert result.returncode == 2 and "[consent_required]" in result.stderr
     result = cli("analyze", source_id, "--provider", "claude-code", "--allow-remote")
     assert result.returncode == 2 and "[invalid_options]" in result.stderr
-    with (workspace / ".claude-code.lock").open("a") as lock:
+    with (workspace / ".runtime.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = remote_call(cli, source_id)
         assert result.returncode == 2 and "[busy]" in result.stderr

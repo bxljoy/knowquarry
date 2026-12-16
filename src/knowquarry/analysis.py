@@ -5,7 +5,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import claude_code
+from . import claude_code, codex, runtime
 from .archive import (
     Failure,
     bounded,
@@ -17,9 +17,12 @@ from .archive import (
     publish,
     stamp,
 )
-from .claude_diagnostics import record_run
 
 PACKAGE = Path(__file__).parent
+# Execution limits, independent of billing. Model runs are never retried automatically.
+DEFAULT_TIMEOUT = 600
+MAX_TIMEOUT = 1800
+RUNTIMES = {"claude-code": claude_code, "codex": codex}
 SECTIONS = (
     "Overview",
     "Walkthrough",
@@ -42,7 +45,7 @@ class Settings:
     def __post_init__(self):
         if (
             self.profile not in ("general", "ai-engineering")
-            or not 0 < self.timeout <= 120
+            or not 0 < self.timeout <= MAX_TIMEOUT
         ):
             raise Failure("Invalid profile or timeout")
 
@@ -67,18 +70,15 @@ def mock(request, timeout):
 
 
 def analyze(root, args):
-    remote = (
-        claude_code.ClaudeOptions.from_args(args)
-        if args.provider == "claude-code"
-        else None
-    )
-    if remote:
-        with claude_code.exclusive_run(root):
-            return _analyze(root, args, remote)
-    return _analyze(root, args, None)
+    adapter = RUNTIMES.get(args.provider) if args.candidate is None else None
+    if adapter is None:
+        return _analyze(root, args, None, None)
+    options = adapter.Options.from_args(args)
+    with runtime.exclusive_run(root, adapter.LABEL):
+        return _analyze(root, args, adapter, options)
 
 
-def _analyze(root, args, remote):
+def _analyze(root, args, adapter, options):
     config = Settings(args.profile, args.timeout)
     meta, rows = load(root, args.source_id)
     skill = "\n".join(
@@ -98,10 +98,10 @@ def _analyze(root, args, remote):
     if len(request) > config.max_bytes:
         raise Failure("Analysis input too large, no truncation performed")
     response = bounded(args.candidate, 512_000) if args.candidate else None
-    runtime = "local candidate" if response is not None else args.provider
+    runtime_name = "local candidate" if response is not None else args.provider
     key = meta["raw_sha256"]
     manifest = {
-        "runtime": runtime,
+        "runtime": runtime_name,
         "source_id": args.source_id,
         "profile": profile,
         "skill_sha256": digest(skill.encode()),
@@ -115,12 +115,14 @@ def _analyze(root, args, remote):
         else None,
         "metadata_sha256": digest(encode(meta)),
     }
-    if remote:
+    if adapter:
+        details = options.details()
         manifest.update(
             {
-                "model": remote.model,
-                "max_budget_usd": remote.budget_usd,
-                "worker_sha256": digest(Path(claude_code.__file__).read_bytes()),
+                "model": options.model,
+                "auth_mode": details["auth_mode"],
+                "max_budget_usd": details["requested_budget_usd"],
+                "worker_sha256": digest(Path(adapter.__file__).read_bytes()),
             }
         )
     target = inside(root, "analyses", key, digest(encode(manifest)))
@@ -128,12 +130,17 @@ def _analyze(root, args, remote):
         candidate = json.loads(response)
     elif target.exists():
         candidate = json.loads(bounded(inside(target, "analysis.json")))
-    elif remote:
-        with record_run(
-            root, target.name, args.source_id, remote.model, remote.budget_usd
+    elif adapter:
+        with runtime.record_run(
+            root,
+            args.provider,
+            target.name,
+            args.source_id,
+            options.details(),
+            options.empty_telemetry(),
         ) as run:
-            candidate = claude_code.analyze(
-                remote, profile, skill, args.source_id, rows, config.timeout, run
+            candidate = adapter.analyze(
+                options, profile, skill, args.source_id, rows, config.timeout, run
             )
             return _save(target, meta, rows, manifest, candidate)
     else:
@@ -142,9 +149,11 @@ def _analyze(root, args, remote):
 
 
 def _save(target, meta, rows, manifest, candidate):
-    runtime = manifest["runtime"]
+    runtime_name = manifest["runtime"]
     report = validate(candidate, meta["source_id"], rows)
-    note = render(meta, rows, candidate, report, runtime, manifest["profile"]["name"])
+    note = render(
+        meta, rows, candidate, report, runtime_name, manifest["profile"]["name"]
+    )
     publish(
         target,
         {
@@ -157,7 +166,7 @@ def _save(target, meta, rows, manifest, candidate):
     return {
         "directory": str(target),
         "coverage": report["coverage"],
-        "runtime": runtime,
+        "runtime": runtime_name,
     }
 
 

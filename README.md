@@ -33,7 +33,7 @@ The last command returns a directory containing learning-notes.md, analysis.json
 - Supply optional `--title`, `--origin`, `--language` and `--caption-type auto|manual|unknown`. Origin is descriptive only. Titles never determine paths. A repeat import with conflicting metadata fails. The ID is local: plus the original SHA-256. Files are read-only by convention, published by directory rename and verified on reuse. Hashes detect accidental changes, with no protection against a malicious local user replacing all files.
 - Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel. The mock reads the request on stdin and returns up to three excerpts. It never uses an external model.
 - To validate an existing structured draft use `knowquarry analyze "$id" --profile general --candidate /path/to/candidate.json` in the same workspace. Change the profile to match the draft. Check items use open_question. An answer must use another kind. The profile records the intended audience. The validator cannot establish which instructions an external author actually followed.
-- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 10 seconds, configurable up to 120 with `--timeout`. The default mock runs offline. The Claude Code adapter requires explicit consent, model and budget flags on a single-source analysis.
+- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. The default mock runs offline. Remote analysis is opt-in and single-source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget, and `--provider claude-code` needs an Anthropic API key and `--max-budget-usd`. Both need `--allow-remote` and `--model`. Failed model runs are not retried automatically.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
 
 ## Local weekly workflow
@@ -50,7 +50,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-The V1 [Claude Code adapter review](docs/CLAUDE_CODE_ADAPTER.md) describes the opt-in single-source path and its offline verification.
+The V1 [Codex adapter review](docs/CODEX_ADAPTER.md) and [Claude Code adapter review](docs/CLAUDE_CODE_ADAPTER.md) describe the opt-in single-source paths and their offline verification. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
 
 See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 
