@@ -25,6 +25,7 @@ from textual.widgets import (
 
 from . import services
 from .archive import Failure
+from .queue_ui import QueueScreen
 
 
 def source_label(title):
@@ -229,6 +230,7 @@ class LibraryScreen(Screen):
                 yield Button("Back", id="library-back")
                 yield Button("Import", id="library-import")
                 yield Button("Open note", id="library-open")
+                yield Button("Queue", id="library-queue")
             with Horizontal(classes="buttons"):
                 yield Button("Run offline preview", id="library-preview")
                 if self.config.runtime != "mock":
@@ -292,7 +294,7 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
-        for action in ("back", "import"):
+        for action in ("back", "import", "queue"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-preview", Button).disabled = (
             self.busy or source is None
@@ -309,6 +311,11 @@ class LibraryScreen(Screen):
     def action_back(self):
         if not self.busy:
             self.dismiss()
+
+    @on(Button.Pressed, "#library-queue")
+    def open_queue(self):
+        if not self.busy:
+            self.app.push_screen(QueueScreen(self.config.workspace))
 
     @on(Button.Pressed, "#library-import")
     def choose_import(self):
