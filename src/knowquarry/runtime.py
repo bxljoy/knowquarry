@@ -1,0 +1,288 @@
+"""Shared boundary for remote model runtimes: process, lock and private run records."""
+
+import fcntl
+import math
+import os
+import re
+import selectors
+import signal
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from time import monotonic
+
+from .archive import Failure, encode, inside
+
+OUTPUT_LIMIT = 1_000_000
+STDERR_LIMIT = 8192
+VERSION_TIMEOUT = 30
+MODEL_IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}")
+VERSION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}")
+
+
+class ErrorCode(StrEnum):
+    CONSENT_REQUIRED = "consent_required"
+    INVALID_OPTIONS = "invalid_options"
+    EXECUTABLE_MISSING = "executable_missing"
+    CREDENTIALS_MISSING = "credentials_missing"
+    AUTH_MISMATCH = "auth_mismatch"
+    BUSY = "busy"
+    START_FAILED = "start_failed"
+    TIMEOUT = "timeout"
+    OUTPUT_LIMIT = "output_limit"
+    PROCESS_FAILED = "process_failed"
+    INVALID_RESPONSE = "invalid_response"
+    PROVIDER_ERROR = "provider_error"
+    QUOTA_EXHAUSTED = "quota_exhausted"
+    TOOL_USE_DETECTED = "tool_use_detected"
+
+
+class RuntimeFailure(Failure):
+    def __init__(self, label: str, code: ErrorCode, message: str):
+        self.code = code
+        super().__init__(f"{label} [{code}] {message}")
+
+
+def number(value):
+    if type(value) is int and value >= 0:
+        return value
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def counts(data, fields):
+    if not isinstance(data, dict):
+        return None
+    return {
+        name: data[name]
+        for name in fields
+        if type(data.get(name)) is int and data[name] >= 0
+    }
+
+
+def model_identifier(value, secret=""):
+    return (
+        isinstance(value, str)
+        and MODEL_IDENTIFIER.fullmatch(value) is not None
+        and not (secret and secret in value)
+    )
+
+
+def redact(raw: bytes, secret: bytes, limit: int) -> tuple[bytes, bool]:
+    """Keep at most `limit` bytes, replacing exact secret matches, even across the cutoff."""
+    end = min(len(raw), limit)
+    if not secret:
+        return bytes(raw[:end]), len(raw) > limit
+    offset = 0
+    redacted = bytearray()
+    while (match := raw.find(secret, offset)) != -1 and match < end:
+        redacted.extend(raw[offset:match])
+        redacted.extend(b"[REDACTED]")
+        offset = match + len(secret)
+    redacted.extend(raw[offset:end])
+    return bytes(redacted[:limit]), len(raw) > limit or len(redacted) > limit
+
+
+@dataclass
+class RunDiagnostics:
+    telemetry: dict | None = None
+    stderr: bytes = b""
+    stderr_truncated: bool = False
+    exit_code: int | None = None
+    runtime_version: str | None = None
+
+    def capture_stderr(self, raw, secret, total):
+        self.stderr, truncated = redact(raw, secret, STDERR_LIMIT)
+        self.stderr_truncated = truncated or total > STDERR_LIMIT
+
+
+@contextmanager
+def exclusive_run(root, label):
+    # Keep cache lookup, the remote invocation and publication under one workspace lock,
+    # so at most one remote task runs per workspace.
+    with inside(root, ".runtime.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeFailure(
+                label,
+                ErrorCode.BUSY,
+                "Another remote task is active in this workspace.",
+            ) from None
+        yield
+
+
+@contextmanager
+def task_directory(prefix):
+    """A private per-task root with empty work, home and tmp directories."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as task:
+        root = Path(task).resolve()
+        for directory in ("work", "home", "tmp"):
+            (root / directory).mkdir(mode=0o700)
+        yield root
+
+
+def _remaining(deadline: float) -> float:
+    return max(0.0, deadline - monotonic())
+
+
+def _read(process, timeout, secret, record, label):
+    deadline = monotonic() + timeout
+    output = bytearray()
+    stderr = bytearray()
+    stderr_total = 0
+    # Retain enough lookahead to recognize a secret cut off by STDERR_LIMIT.
+    stderr_buffer_limit = STDERR_LIMIT + max(len(secret) - 1, 0)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            selector.register(process.stderr, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = _remaining(deadline)
+                ready = selector.select(remaining) if remaining else []
+                if not ready:
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+                for descriptor, _ in ready:
+                    chunk = os.read(descriptor.fd, 65_536)
+                    if not chunk:
+                        selector.unregister(descriptor.fd)
+                    elif descriptor.fileobj is process.stderr:
+                        stderr_total += len(chunk)
+                        room = stderr_buffer_limit - len(stderr)
+                        stderr.extend(chunk[:room])
+                    else:
+                        output.extend(chunk)
+                        if len(output) > OUTPUT_LIMIT:
+                            raise RuntimeFailure(
+                                label,
+                                ErrorCode.OUTPUT_LIMIT,
+                                "Response exceeded the local byte limit.",
+                            )
+        record.exit_code = process.wait(timeout=_remaining(deadline))
+        return bytes(output)
+    finally:
+        record.capture_stderr(stderr, secret, stderr_total)
+
+
+def run_process(
+    label: str,
+    argv: list[str],
+    payload: bytes,
+    timeout: float,
+    environment: dict,
+    cwd: Path,
+    secret: bytes,
+    record: RunDiagnostics,
+) -> bytes:
+    """Run one bounded task: stdin payload, capped stdout, redacted stderr, group kill."""
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(payload)
+        stdin.seek(0)
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                env=environment,
+                start_new_session=True,
+            )
+        except OSError:
+            raise RuntimeFailure(
+                label, ErrorCode.START_FAILED, "Could not start the executable."
+            ) from None
+        with process:
+            finished = False
+            try:
+                result = _read(process, timeout, secret, record, label)
+                finished = True
+                return result
+            except subprocess.TimeoutExpired:
+                raise RuntimeFailure(
+                    label, ErrorCode.TIMEOUT, "Runtime timeout."
+                ) from None
+            finally:
+                # A child may retain stdout even if its parent has already exited.
+                if not finished and process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
+def runtime_version(argv, environment, cwd):
+    """Best-effort `--version` text; None when unavailable or unexpected."""
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            timeout=VERSION_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    line = result.stdout[:200].decode(errors="replace").strip().splitlines()
+    if result.returncode or not line or not VERSION_TEXT.fullmatch(line[0].strip()):
+        return None
+    return line[0].strip()
+
+
+@contextmanager
+def record_run(root, provider, analysis_key, source_id, details, empty_telemetry):
+    """Write a private run.json for every uncached remote attempt, whatever its outcome."""
+    parent = inside(root, ".knowquarry", provider)
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
+
+    def write_record(state, **extra):
+        draft = directory / "run.tmp"
+        draft.write_bytes(
+            encode(
+                {
+                    "provider": provider,
+                    "source_id": source_id,
+                    "analysis_key": analysis_key,
+                    "started_at": started_at,
+                    "state": state,
+                    **details,
+                    **extra,
+                }
+            )
+        )
+        os.replace(draft, directory / "run.json")
+
+    started_at = datetime.now(UTC).isoformat()
+    started = monotonic()
+    record = RunDiagnostics()
+    write_record("started")
+    state = "interrupted"
+    try:
+        yield record
+        state = "published"
+    except Failure as exc:
+        state = getattr(exc, "code", "rejected")
+        raise Failure(
+            f"{exc} Private diagnostics: {directory.relative_to(root)}"
+        ) from None
+    finally:
+        if state != "published" and record.stderr:
+            (directory / "stderr.txt").write_bytes(record.stderr)
+        write_record(
+            state,
+            local_wall_ms=round((monotonic() - started) * 1000),
+            exit_code=record.exit_code,
+            runtime_version=record.runtime_version,
+            telemetry=record.telemetry
+            if record.telemetry is not None
+            else empty_telemetry,
+            stderr_truncated=record.stderr_truncated,
+        )

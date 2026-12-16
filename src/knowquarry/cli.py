@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import weekly
-from .analysis import analyze
+from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
 
@@ -47,20 +47,37 @@ def main():
     note = commands.add_parser("analyze")
     note.add_argument("source_id")
     note.add_argument("--profile", default="general")
-    note.add_argument("--timeout", type=float, default=10)
+    note.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help="Seconds, at most 1800",
+    )
     runtime = note.add_mutually_exclusive_group()
     runtime.add_argument("--candidate", type=Path)
-    runtime.add_argument("--provider", choices=["mock", "claude-code"], default="mock")
+    runtime.add_argument(
+        "--provider", choices=["mock", "codex", "claude-code"], default="mock"
+    )
     note.add_argument(
         "--allow-remote",
         action="store_true",
-        help="Consent to send this transcript to Anthropic",
+        help="Consent to send this transcript to the provider",
+    )
+    note.add_argument("--model", help="Explicit model for the authorized request")
+    note.add_argument(
+        "--auth",
+        choices=["chatgpt", "api-key"],
+        help="Codex login mode. Default chatgpt: your own `codex login`",
     )
     note.add_argument(
-        "--model", help="Explicit Claude model for the authorized request"
+        "--allow-paid-api",
+        action="store_true",
+        help="Confirm a Codex API-key run billed at API rates",
     )
     note.add_argument(
-        "--max-budget-usd", type=float, help="Positive API budget passed to Claude Code"
+        "--max-budget-usd",
+        type=float,
+        help="Claude Code only: positive API budget passed to the CLI",
     )
     note.set_defaults(run=analyze)
     catalog = commands.add_parser(
@@ -78,7 +95,9 @@ def main():
         "run", help="Process dated local jobs with the mock runtime"
     )
     run.add_argument("--limit", type=int, default=30)
-    run.add_argument("--timeout", type=float, default=10)
+    run.add_argument(
+        "--timeout", type=float, default=DEFAULT_TIMEOUT, help="Seconds, at most 1800"
+    )
     run.set_defaults(run=weekly.run)
     digest = commands.add_parser("digest", help="Render one local publication week")
     digest.set_defaults(run=weekly.digest_week)
@@ -88,16 +107,18 @@ def main():
             "--timezone", default="UTC", help="Timezone for the current date"
         )
     args = parser.parse_args()
-    if (
-        args.run is analyze
-        and args.provider != "claude-code"
-        and (
+    if args.run is analyze:
+        remote = args.provider in ("codex", "claude-code") and args.candidate is None
+        if not remote and (
             args.allow_remote
             or args.model is not None
             or args.max_budget_usd is not None
-        )
-    ):
-        parser.error("Remote options require --provider claude-code")
+            or args.auth is not None
+            or args.allow_paid_api
+        ):
+            parser.error("Remote options require --provider codex or claude-code")
+        if args.provider != "codex" and (args.auth is not None or args.allow_paid_api):
+            parser.error("--auth and --allow-paid-api apply only to --provider codex")
     os.umask(0o077)
     try:
         if args.workspace.is_symlink():

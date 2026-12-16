@@ -1,6 +1,6 @@
 # Claude Code adapter review
 
-The V1 adapter adds an opt-in single-source analysis path. The default CLI and
+The V1 adapter adds an opt-in single-source analysis path. It uses an Anthropic API key only. Claude subscription login is out of scope ([ADR 0005](adr/0005-runtime-authentication.md)), so `--bare` stays. The default CLI and
 weekly queue continue to use the offline mock. A successful response is
 published through the existing note validation and archive code.
 
@@ -47,7 +47,7 @@ anything in an issue.
 
 The raw result envelope is discarded. Only the structured candidate reaches the
 note validator, which checks citations and coverage before publication.
-The workspace lock prevents overlapping calls and covers cache lookup through
+The workspace lock, `.runtime.lock`, shared with the Codex adapter, prevents overlapping calls and covers cache lookup through
 publication. A human must still verify that the citations support the claims.
 
 [Claude Code noninteractive docs](https://code.claude.com/docs/en/headless) · [Claude Code CLI flags](https://code.claude.com/docs/en/cli-reference)
@@ -77,7 +77,7 @@ is shown below. Supply the API key through a secure environment.
 
 ```sh
 knowquarry analyze 'local:YOUR_SOURCE_HASH' --provider claude-code --allow-remote \
-  --model YOUR_APPROVED_MODEL --max-budget-usd YOUR_APPROVED_BUDGET --timeout 120
+  --model YOUR_APPROVED_MODEL --max-budget-usd YOUR_APPROVED_BUDGET --timeout 600
 ```
 
 Confirm actual credential and tool behavior, compare the reported estimate with

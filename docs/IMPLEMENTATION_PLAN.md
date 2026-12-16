@@ -20,7 +20,9 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Provide a portable learning skill, structured note contract and general and AI profiles.
 - [x] Exercise mock and locally authored notes with deterministic rendering, citation validation, timeouts, partial coverage and regression fixtures. [Phase 1 evidence](PHASE_1.md)
 - [x] Implement the V1 Claude Code adapter and test its subprocess and validation boundaries with a fake executable. [Adapter review](CLAUDE_CODE_ADAPTER.md)
-- [ ] **V1 gate:** review actual Claude Code isolation and validate one real source end to end with permission.
+- [x] Decide runtime authentication: Codex with ChatGPT login preferred, Claude Code API-key only. [ADR 0005](adr/0005-runtime-authentication.md)
+- [x] Implement the V1 Codex adapter with ChatGPT and explicit API-key modes, tested offline with a fake executable. [Adapter review](CODEX_ADAPTER.md)
+- [ ] **V1 gate:** validate one real source end to end with a Codex ChatGPT-login run, after explicit approval, and compare it with the Phase 2 study guide.
 - [ ] **Deferred:** add online `ingest` only if a permitted acquisition path becomes available.
 
 ## Phase 2 — learning quality before automation · offline pilot approved
@@ -37,8 +39,8 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Add a versioned SQLite queue, stable source IDs, catalog rediscovery, unresolved dates, locking and bounded retry.
 - [x] Implement `run`, `status`, `retry` and `digest` with repeat-run, late-arrival and interruption recovery tests. Current job identity is source plus profile. [Phase 3 evidence](PHASE_3.md)
 - [x] Render a deterministic ISO-week index with note links, outcome counts and empty-week handling.
-- [ ] **V1:** add the Codex adapter and shared conformance tests after the Claude Code adapter.
-- [ ] **V1:** run a permitted live pilot and record cost and usage where available.
+- [ ] **V1:** run weekly `run` with model runtimes: tasks per run, no automatic model retries, stop on quota exhaustion.
+- [ ] **V1:** run a permitted live pilot and record usage, and cost only where the provider bills per call.
 - [ ] **Deferred:** implement opt-in macOS scheduler, removal and missed-run recovery. Require macOS CI when scheduler work starts.
 - [ ] **Deferred:** revisit remote subscriptions, discovery overlap and pagination if permitted. Add queue-driven versioned reanalysis and a richer digest when reviewed notes justify them.
 
