@@ -1,6 +1,8 @@
-"""Browse one local workspace and run single-source offline previews."""
+"""Browse one workspace and analyze one transcript at a time."""
 
+import math
 from pathlib import Path
+from time import monotonic
 from typing import ClassVar
 
 from rich.text import Text
@@ -23,6 +25,14 @@ from textual.widgets import (
 
 from . import services
 from .archive import Failure
+
+
+def source_label(title):
+    # Keep a transcript title from injecting lines into the consent summary.
+    label = " ".join("".join(c if c.isprintable() else " " for c in title).split())
+    if len(label) > 120:
+        return label[:119] + "…"
+    return label or "Untitled transcript"
 
 
 class ImportScreen(ModalScreen[str | None]):
@@ -111,6 +121,86 @@ class ImportScreen(ModalScreen[str | None]):
             self.dismiss(source_id)
 
 
+class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
+    BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    ConfirmAnalysis { align: center middle; }
+    ConfirmAnalysis > Vertical { width: 90%; max-width: 80; height: auto; max-height: 90%; border: round $warning; padding: 0 1; background: $surface; }
+    ConfirmAnalysis VerticalScroll { height: auto; }
+    ConfirmAnalysis #consent-error { color: $error; }
+    """
+
+    def __init__(self, source, config):
+        super().__init__()
+        self.source = source
+        self.config = config
+
+    def compose(self) -> ComposeResult:
+        claude = self.config.runtime == "claude-code"
+        provider = "Anthropic via Claude Code" if claude else "OpenAI via Codex"
+        billing = (
+            "This run is billed to your Anthropic API key. KnowQuarry passes the budget to Claude Code; it does not enforce a separate spending cap."
+            if claude
+            else "This run uses your ChatGPT login and plan limits, not API-key billing. If eligible, your account may use ChatGPT credits."
+        )
+        with Vertical():
+            yield Label("Send this transcript for analysis?", classes="title")
+            with VerticalScroll():
+                yield Static(
+                    f"Transcript: {source_label(self.source.title)}\n"
+                    f"Archive ID: {self.source.source_id[6:18]}\n"
+                    f"Provider: {provider}\nModel: {self.config.model}\n"
+                    f"Profile: {self.config.profile}\n"
+                    f"Output language: {self.config.output_language}\n\n"
+                    f"Transcript text and caption metadata will be sent. {billing}",
+                    id="consent-details",
+                    markup=False,
+                )
+                if claude:
+                    yield Label("Budget for this run (USD)")
+                    yield Input(
+                        placeholder="Enter a positive amount", id="analysis-budget"
+                    )
+                yield Static("", id="consent-error", markup=False)
+            with Horizontal(classes="buttons"):
+                yield Button("Cancel", id="consent-cancel")
+                yield Button("Send transcript", id="consent-send", variant="warning")
+
+    def on_mount(self):
+        self.query_one("#consent-cancel", Button).focus()
+
+    @on(Button.Pressed, "#consent-cancel")
+    def action_cancel(self):
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#consent-send")
+    def confirm(self):
+        cfg = self.config
+        budget = None
+        if cfg.runtime == "claude-code":
+            try:
+                budget = float(self.query_one("#analysis-budget", Input).value)
+            except ValueError:
+                budget = 0
+            if not math.isfinite(budget) or budget <= 0:
+                self.query_one("#consent-error", Static).update(
+                    "Enter a positive, finite budget in USD."
+                )
+                return
+        self.dismiss(
+            services.AnalysisRequest(
+                source_id=self.source.source_id,
+                profile=cfg.profile,
+                timeout=cfg.timeout_seconds,
+                provider=cfg.runtime,
+                model=cfg.model,
+                output_language=cfg.output_language,
+                max_budget_usd=budget,
+                allow_remote=True,
+            )
+        )
+
+
 class LibraryScreen(Screen):
     BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
     DEFAULT_CSS = """
@@ -123,8 +213,8 @@ class LibraryScreen(Screen):
         super().__init__()
         self.config = config
         self.sources = []
-        self.previews = {}
-        self.busy = False
+        self.results = {}
+        self.running = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -138,10 +228,13 @@ class LibraryScreen(Screen):
             with Horizontal(classes="buttons"):
                 yield Button("Back", id="library-back")
                 yield Button("Import", id="library-import")
-                yield Button(
-                    "Run offline preview", id="library-preview", variant="primary"
-                )
                 yield Button("Open note", id="library-open")
+            with Horizontal(classes="buttons"):
+                yield Button("Run offline preview", id="library-preview")
+                if self.config.runtime != "mock":
+                    yield Button(
+                        "Analyze with AI", id="library-analyze", variant="primary"
+                    )
         yield Footer()
 
     def on_mount(self):
@@ -149,6 +242,11 @@ class LibraryScreen(Screen):
             "Title", "Language", "Captions", "Note"
         )
         self.refresh_sources()
+        self.progress = self.set_interval(1, self.show_progress, pause=True)
+
+    @property
+    def busy(self):
+        return self.running is not None
 
     def status(self, text):
         self.query_one("#library-status", Static).update(text)
@@ -171,13 +269,8 @@ class LibraryScreen(Screen):
                 else "No transcripts yet. Import a local file to get started."
             )
         for index, source in enumerate(self.sources):
-            if source.source_id in self.previews:
-                _, coverage = self.previews[source.source_id]
-                note = f"{coverage} · mock"
-            elif source.note:
-                note = f"{source.note.coverage} · {source.note.runtime}"
-            else:
-                note = "—"
+            result = self.note_for(source)
+            note = f"{result.coverage} · {result.runtime}" if result else "—"
             table.add_row(
                 Text(source.title),
                 Text(source.language),
@@ -194,9 +287,7 @@ class LibraryScreen(Screen):
         return self.sources[row] if 0 <= row < len(self.sources) else None
 
     def note_for(self, source):
-        if source.source_id in self.previews:
-            return self.previews[source.source_id][0]
-        return source.note.path if source.note else None
+        return self.results.get(source.source_id, source.note)
 
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
@@ -206,6 +297,10 @@ class LibraryScreen(Screen):
         self.query_one("#library-preview", Button).disabled = (
             self.busy or source is None
         )
+        if self.config.runtime != "mock":
+            self.query_one("#library-analyze", Button).disabled = (
+                self.busy or source is None
+            )
         self.query_one("#library-open", Button).disabled = (
             self.busy or source is None or self.note_for(source) is None
         )
@@ -229,48 +324,83 @@ class LibraryScreen(Screen):
     def start_preview(self):
         source = self.selection()
         if source is not None and not self.busy:
-            self.busy = True
-            self.update_buttons()
-            self.status(f"Running offline preview for {source.title}…")
-            self.run_preview(source.source_id)
+            self.start_analysis(
+                services.AnalysisRequest(
+                    source_id=source.source_id,
+                    profile=self.config.profile,
+                    timeout=self.config.timeout_seconds,
+                )
+            )
+
+    @on(Button.Pressed, "#library-analyze")
+    def ask_consent(self):
+        source = self.selection()
+        if source is not None and not self.busy:
+            self.app.push_screen(
+                ConfirmAnalysis(source, self.config), self.after_consent
+            )
+
+    def after_consent(self, request):
+        if request is None:
+            self.status("Analysis canceled. No transcript was sent.")
+        else:
+            self.start_analysis(request)
+
+    def start_analysis(self, request):
+        if self.busy:
+            return
+        source = next(
+            source for source in self.sources if source.source_id == request.source_id
+        )
+        action = {
+            "mock": "offline preview",
+            "codex": "Codex analysis",
+            "claude-code": "Claude Code analysis",
+        }[request.provider]
+        self.running = (
+            monotonic(),
+            f"Running {action} for {source_label(source.title)}",
+        )
+        self.update_buttons()
+        self.show_progress()
+        self.progress.resume()
+        self.run_analysis(request)
+
+    def show_progress(self):
+        if self.running is not None:
+            started, message = self.running
+            self.status(f"{message}… {int(monotonic() - started)} s elapsed")
 
     @work(thread=True)
-    def run_preview(self, source_id):
-        request = services.PreviewRequest(
-            source_id, self.config.profile, self.config.timeout_seconds
-        )
+    def run_analysis(self, request):
         try:
-            outcome = services.preview_source(self.config.workspace, request)
+            outcome = services.analyze_source(self.config.workspace, request)
         except Failure as exc:
-            self.app.call_from_thread(self.preview_finished, source_id, None, str(exc))
+            outcome, message = None, str(exc)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-            self.app.call_from_thread(
-                self.preview_finished,
-                source_id,
-                None,
-                "Invalid data or inaccessible workspace.",
-            )
+            outcome, message = None, "Invalid data or inaccessible workspace."
         else:
-            self.app.call_from_thread(
-                self.preview_finished,
-                source_id,
-                outcome,
-                "Offline preview ready. Choose Open note to read it.",
-            )
+            result = "Offline preview" if request.provider == "mock" else "Study note"
+            message = f"{result} ready. Choose Open note to read it."
+        self.app.call_from_thread(
+            self.analysis_finished, request.source_id, outcome, message
+        )
 
-    def preview_finished(self, source_id, outcome, message):
-        self.busy = False
+    def analysis_finished(self, source_id, outcome, message):
+        self.progress.pause()
+        self.running = None
         if outcome is not None:
-            self.previews[source_id] = outcome
+            self.results[source_id] = outcome
         self.refresh_sources(source_id)
         self.status(message)
 
     @on(Button.Pressed, "#library-open")
     def open_note(self):
         source = self.selection()
-        path = self.note_for(source) if source else None
-        if self.busy or path is None:
+        note = self.note_for(source) if source else None
+        if self.busy or note is None:
             return
+        path = note.path
         try:
             services.open_note(self.config.workspace, path)
         except Failure as exc:
