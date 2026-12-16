@@ -513,3 +513,33 @@ def test_open_note_uses_system_opener_only_for_a_local_archive_path(
     with pytest.raises(Failure, match="Unsafe workspace path"):
         services.open_note(workspace, note)
     assert len(calls) == 1
+
+
+def test_markup_like_paths_and_text_render_literally(tmp_path):
+    # A workspace path is user data: "[/]" or "[bold]" must not crash or restyle the UI.
+    workspace = tmp_path / "notes [/] [bold]x"
+    existing_workspace(workspace)
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    fake, _ = probes()
+
+    async def dashboard(app, pilot):
+        assert isinstance(app.screen, DashboardScreen)
+        assert "notes [/] [bold]x" in text(app, "#settings")
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), dashboard))
+
+    async def review(app, pilot):
+        while app.screen.query_one("#steps").current != "review":
+            await next_step(app, pilot)
+        assert "notes [/] [bold]x" in text(app, "#summary")
+        await pilot.click("#save")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmReplace)
+        assert "notes [/] [bold]x" in str(
+            app.screen.query_one("#before", Static).render()
+        )
+
+    asyncio.run(
+        drive(KnowQuarryApp("setup", config_path=location, probes=fake), review)
+    )
