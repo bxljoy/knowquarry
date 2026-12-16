@@ -20,9 +20,10 @@ from textual.widgets import (
     Static,
 )
 
-from knowquarry import codex, config, services
+from knowquarry import claude_code, codex, config, services
 from knowquarry.archive import Failure
-from knowquarry.library_ui import ImportScreen, LibraryScreen
+from knowquarry.library_ui import ConfirmAnalysis, ImportScreen, LibraryScreen
+from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
 from knowquarry.ui import (
     ConfirmReplace,
@@ -56,8 +57,8 @@ def probes(login="chatgpt", installed=True, models=("gpt-6.2-sol", "other-model"
     ), calls
 
 
-async def drive(app, steps):
-    async with app.run_test(size=(120, 50)) as pilot:
+async def drive(app, steps, size=(120, 50)):
+    async with app.run_test(size=size) as pilot:
         await pilot.pause()
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -390,14 +391,14 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
     fake, _ = probes()
     opened = []
     started, release = Event(), Event()
-    run_preview = services.preview_source
+    run_preview = services.analyze_source
 
     def wait_then_preview(root, request):
         started.set()
         assert release.wait(5)
         return run_preview(root, request)
 
-    monkeypatch.setattr(services, "preview_source", wait_then_preview)
+    monkeypatch.setattr(services, "analyze_source", wait_then_preview)
     monkeypatch.setattr(
         services, "open_note", lambda root, path: opened.append((root, path))
     )
@@ -473,7 +474,7 @@ def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkey
     def fail_preview(_root, _request):
         raise Failure("Runtime timeout")
 
-    monkeypatch.setattr(services, "preview_source", fail_preview)
+    monkeypatch.setattr(services, "analyze_source", fail_preview)
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
@@ -543,3 +544,153 @@ def test_markup_like_paths_and_text_render_literally(tmp_path):
     asyncio.run(
         drive(KnowQuarryApp("setup", config_path=location, probes=fake), review)
     )
+
+
+def study_library(tmp_path, provider):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(
+        config.Config(
+            workspace=workspace,
+            runtime=provider,
+            model="test-model",
+            profile="ai-engineering",
+            output_language="zh-CN",
+        ),
+        location,
+    )
+    for title in ("Another transcript", "Selected [/] transcript"):
+        source = tmp_path / f"{title.replace('/', '_')}.txt"
+        source.write_text(title)
+        services.import_file(workspace, services.ImportRequest(source, title=title))
+    fake, _ = probes()
+    return KnowQuarryApp(config_path=location, probes=fake), workspace
+
+
+def test_library_codex_consent_runs_selected_source_once_and_opens_note(
+    tmp_path, monkeypatch
+):
+    app, workspace = study_library(tmp_path, "codex")
+    source_id = services.list_sources(workspace)[1].source_id
+    calls, opened = [], []
+    started, release = Event(), Event()
+
+    def fake_run(options, profile, _skill, context, timeout, _record):
+        calls.append((options, profile, context, timeout))
+        started.set()
+        assert release.wait(5)
+        return {
+            "schema_version": 1,
+            "source_id": context["source_id"],
+            "items": [
+                {
+                    "section": "Overview",
+                    "kind": "explanation",
+                    "text": "Study note",
+                    "refs": ["s0001"],
+                }
+            ],
+        }
+
+    monkeypatch.setattr(codex, "analyze", fake_run)
+    monkeypatch.setattr(services, "open_note", lambda _root, path: opened.append(path))
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        table = app.screen.query_one("#sources", DataTable)
+        table.move_cursor(row=1)
+        await pilot.click("#library-analyze")
+        assert isinstance(app.screen, ConfirmAnalysis)
+        details = text(app, "#consent-details")
+        assert all(
+            value in details
+            for value in (
+                "Selected [/] transcript",
+                "OpenAI via Codex",
+                "test-model",
+                "ChatGPT",
+                "zh-CN",
+            )
+        )
+        assert not calls and not (workspace / ".knowquarry").exists()
+        assert app.screen.focused.id == "consent-cancel"
+        await pilot.press("escape")
+        assert "No transcript was sent" in text(app, "#library-status")
+        assert not calls and not (workspace / ".knowquarry").exists()
+        await pilot.pause(0.25)
+        await pilot.click("#library-analyze")
+        await pilot.click("#consent-send")
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert "Running Codex analysis" in text(app, "#library-status")
+            assert "elapsed" in text(app, "#library-status")
+            assert app.screen.query_one("#library-analyze", Button).disabled
+            assert app.screen.query_one("#library-preview", Button).disabled
+            await pilot.press("ctrl+q")
+            assert isinstance(app.screen, LibraryScreen)
+        finally:
+            release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Study note ready" in text(app, "#library-status")
+        assert str(table.get_row_at(1)[-1]) == "partial · codex"
+        await pilot.click("#library-open")
+        assert len(opened) == 1
+
+    asyncio.run(drive(app, steps, size=(80, 24)))
+    ((options, profile, context, timeout),) = calls
+    assert options.auth_mode == "chatgpt" and options.model == "test-model"
+    assert profile["name"] == "ai-engineering" and profile["output_language"] == "zh-CN"
+    assert context["source_id"] == source_id and timeout == 600
+    assert context["segments"][0]["text"] == "Selected [/] transcript"
+    (note,) = opened
+    manifest = json.loads((note.parent / "manifest.json").read_bytes())
+    assert manifest["profile"]["output_language"] == "zh-CN"
+    assert manifest["source_id"] == source_id
+    assert manifest["runtime"] == "codex"
+
+
+def test_library_claude_requires_budget_and_shows_failure_without_retry(
+    tmp_path, monkeypatch
+):
+    app, workspace = study_library(tmp_path, "claude-code")
+    calls = []
+
+    def fake_run(options, _profile, _skill, _context, _timeout, _record):
+        calls.append(options)
+        raise claude_code.failure(ErrorCode.TIMEOUT, "Runtime timeout.")
+
+    monkeypatch.setattr(claude_code, "analyze", fake_run)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-analyze")
+        details = text(app, "#consent-details")
+        assert "Anthropic via Claude Code" in details and "billed" in details
+        budget = app.screen.query_one("#analysis-budget", Input)
+        for value in ("", "nan", "inf", "-1"):
+            budget.value = value
+            await pilot.click("#consent-send")
+            assert "positive, finite" in text(app, "#consent-error")
+            assert not calls and not (workspace / ".knowquarry").exists()
+            await pilot.pause(0.25)
+        await pilot.click("#consent-cancel")
+        assert not calls
+        await pilot.pause(0.25)
+        await pilot.click("#library-analyze")
+        budget = app.screen.query_one("#analysis-budget", Input)
+        assert budget.value == ""
+        budget.value = "0.25"
+        await pilot.click("#consent-send")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        status = text(app, "#library-status")
+        assert "Runtime timeout" in status and "Private diagnostics" in status
+        assert not app.screen.query_one("#library-analyze", Button).disabled
+        assert app.screen.query_one("#library-open", Button).disabled
+
+    asyncio.run(drive(app, steps))
+    (options,) = calls
+    assert options.budget_usd == 0.25 and options.model == "test-model"
+    assert not (workspace / "analyses").exists()

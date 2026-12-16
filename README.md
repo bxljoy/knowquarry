@@ -18,7 +18,9 @@ In a terminal, `knowquarry` opens a short setup wizard the first time. It checks
 - **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials. **Claude Code** reads `ANTHROPIC_API_KEY` from your environment only.
 - **No UI in scripts.** Without a terminal, or with `CI` or `KNOWQUARRY_NO_UI` set, plain `knowquarry` prints help and exits with status 2. Every subcommand works as before.
 
-To try the Library from a source install, choose **Open transcript Library** on the dashboard. Import an authorized local transcript using the file picker or an absolute path, select its row, and choose **Run offline preview**. Choose **Open note** to hand the Markdown file to your system’s file opener. The preview always uses the extractive mock, even if Settings names a remote engine. For model-backed analysis, use the explicit CLI options below.
+To try the Library from a source install, choose **Open transcript Library** on the dashboard. Import an authorized local transcript using the file picker or an absolute path, select its row, and choose **Run offline preview**. Choose **Open note** to hand the Markdown file to your system’s file opener. The preview always uses the extractive mock, even if Settings names a remote engine.
+
+With Codex or Claude Code configured, **Analyze with AI** uses the saved model, profile, and output language for the selected transcript. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Codex uses ChatGPT login; Claude Code requires an explicit USD budget for each run. Canceling the prompt sends nothing, and failures are not retried automatically.
 
 ## Get started from source
 

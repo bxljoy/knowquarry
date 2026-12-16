@@ -111,6 +111,11 @@ def _analyze(root, args, adapter, options):
     profile = json.loads(
         (PACKAGE / "profiles" / (config.profile + ".yaml")).read_bytes()
     )
+    output_language = getattr(args, "output_language", "source")
+    if output_language != "source":
+        if not LANGUAGE_TAG.fullmatch(output_language):
+            raise Failure("Invalid output language")
+        profile["output_language"] = output_language
     context = {
         "source_id": args.source_id,
         "source": source_context(meta),

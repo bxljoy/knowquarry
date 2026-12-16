@@ -58,12 +58,25 @@ class ImportRequest:
 
 
 @dataclass(frozen=True)
-class PreviewRequest:
+class AnalysisRequest:
     source_id: str
     profile: str
     timeout: float
-    provider: str = field(default="mock", init=False)
+    provider: str = "mock"
+    model: str | None = None
+    output_language: str = "source"
+    max_budget_usd: float | None = None
+    allow_remote: bool = False
     candidate: None = field(default=None, init=False)
+    auth: None = field(default=None, init=False)  # Interactive Codex uses ChatGPT only.
+    allow_paid_api: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class PublishedNote:
+    path: Path
+    coverage: str
+    runtime: str
 
 
 @dataclass(frozen=True)
@@ -217,10 +230,13 @@ def import_file(workspace, request: ImportRequest):
     return ingest(workspace_root(workspace), request)["source_id"]
 
 
-def preview_source(workspace, request: PreviewRequest):
-    root = workspace_root(workspace)
-    outcome = analyze(root, request)
-    return Path(outcome["directory"]) / "learning-notes.md", outcome["coverage"]
+def analyze_source(workspace, request: AnalysisRequest):
+    outcome = analyze(workspace_root(workspace), request)
+    return PublishedNote(
+        Path(outcome["directory"]) / "learning-notes.md",
+        outcome["coverage"],
+        outcome["runtime"],
+    )
 
 
 def open_note(workspace, path):

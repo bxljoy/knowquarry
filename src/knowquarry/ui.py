@@ -581,6 +581,12 @@ class KnowQuarryApp(App):
         self.probes = probes or Probes()
         self.config = None
 
+    async def action_quit(self):
+        if isinstance(self.screen, LibraryScreen) and self.screen.busy:
+            self.notify("Wait for the current analysis to finish before quitting.")
+            return
+        await super().action_quit()
+
     def on_mount(self):
         notice = ""
         try:

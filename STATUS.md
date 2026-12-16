@@ -1,4 +1,4 @@
-# Usability · M0 and M1 merged; M2 local slice
+# Usability · M2 single-source Library
 
 **Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
 
@@ -6,7 +6,7 @@ M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0
 
 M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls. The next release needs the release workflow's version and smoke install updated.
 
-The first M2 slice adds the local Library: import from a file picker, run an offline preview for one selected transcript, and open the resulting Markdown note. Model-backed analysis from the Library (including consent and progress), the queue UI, and batch handling are still open. This slice does not change the CLI or the weekly queue.
+The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It also supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Fake adapters cover the interactive path without provider calls. The queue UI and batch handling remain open; the CLI and weekly queue behavior are unchanged.
 
 # Phase 4 · merged
 
