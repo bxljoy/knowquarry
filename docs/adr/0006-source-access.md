@@ -23,7 +23,7 @@ Channel subscriptions and incremental discovery are core requirements. Getting t
    - YouTube caption download through OAuth;
    - cookie extraction, proxy rotation, or any access-control bypass.
 
-   `doctor` stops recommending `yt-dlp`, and the wizard doesn't show it.
+   The setup wizard neither checks for nor suggests `yt-dlp`. `doctor` keeps its existing PATH report for backward compatibility.
 7. **Storage.** Discovered metadata is minimal and is refreshed on each scan. The retention rule follows the exact Developer Policies clause, verified before M3.
 8. **Onboarding and local learning never depend on discovery or acquisition.**
 
