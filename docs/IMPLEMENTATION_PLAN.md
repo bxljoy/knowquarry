@@ -5,47 +5,50 @@ Audience: human maintainer working with Claude Code or Codex. Read SPEC, DESIGN_
 ## Working agreement
 At each phase: inspect repository and existing decisions; propose minimal changes; implement; run relevant tests; show evidence and unresolved issues; update ADRs and status; stop at gate for human review. No external download, paid run, credential access, schedule install, Git push or publishing without appropriate user authorization. No broad permission bypass. Do not fabricate test output, benchmarks, source content or provider features. Use small commits when requested, not automatically push. Record upstream versions and commands. Explain key design choices to maintainer, who wants to learn the engineering rather than handwrite all code.
 
-## Phase 0 — validate upstream and scope
-- [ ] Create research sandbox and inventory versions, licenses, and required access; verify actual CLI flags and skill install paths from official docs/local help.
-- [ ] Run provider comparison on approved inputs and offline fixtures per COMPETITIVE_RESEARCH.
-- [ ] Inspect competing workflows and select reference baseline; record which claims are verified vs documented only.
-- [ ] Confirm macOS prerequisites (Python, uv, yt-dlp, applicable JS runtime/EJS, chosen agent runtime).
-- [ ] Decide direct yt-dlp vs upstream normalizer; record ADR, license notices and source policy.
-Gate: reproducible ingestion or working local-import fallback, evidence-based provider choice. If access prohibited/unavailable, do not bypass; continue local-only.
+## Phase 0 — validate upstream and scope · approved
 
-## Phase 1 — one source, one note
-- [ ] Bootstrap minimal package, typed config, CLI `doctor`, `import`, `ingest`, `analyze`; pytest/Ruff and offline CI.
-- [ ] Implement local transcript import first, then approved YouTube provider; archive raw bytes, segments, metadata, normalized Markdown and hashes.
-- [ ] Write portable `skills/deep-learning/SKILL.md`, reference analysis contract and output template; default general profile, explicit AI profile.
-- [ ] Implement first runtime adapter (Claude Code proposed), isolated task workspace and typed failures; verify actual sandbox capabilities.
-- [ ] Generate structured notes with citations and deterministic rendering; implement schema/segment validation, timeout and partial coverage.
-- [ ] Add fixture tests: overlapping captions, repeated legitimate words, malformed timestamps, Unicode, missing metadata, injection and path traversal.
-Gate: one authorized video or local transcript produces complete, readable notes with traceable references and no raw mutation; manual review confirms useful explanations. Demo nontechnical input without changing core code.
+- [x] Inventory pinned upstreams, licenses, tested CLI flags, skill paths and macOS prerequisites. [Upstream evidence](../research/upstreams.md)
+- [x] Compare providers on synthetic fixtures and approved publisher inputs. Document access boundaries and competing workflows. [Comparison](../research/README.md)
+- [x] Choose the local fallback and record the acquisition and licensing decision. [ADR 0001](adr/0001-phase-0.md)
 
-## Phase 2 — learning quality before automation
-- [ ] Implement profile schema and examples; chunk manifest for long sources, coverage tests and partial result semantics.
-- [ ] Create small reference-annotated dataset; record rights and holdout split.
-- [ ] Run summary baseline A and skill B; document metrics and human reading/knowledge check results.
-- [ ] Implement evidence-first C only as a bounded experiment; evaluate with same inputs/settings and report latency/usage.
-- [ ] Decide production analysis strategy using ADR; improve failure cases, not arbitrary complexity.
-Gate: deterministic checks pass and EVAL_STRATEGY quality targets reviewed; select simplest satisfactory approach. No unsupported performance claims.
+Open for later work: permitted direct YouTube acquisition. Local import met the Phase 0 fallback gate.
 
-## Phase 3 — durable weekly workflow
-- [ ] Add SQLite migrations, subscriptions, source IDs, queue, stage states, hashes, run locking and retry leases.
-- [ ] Implement discovery with overlapping windows, verified dates, pagination/boundary tracking, persistent backlog and explicit unknowns. Simulate pinned, duplicate, reordered, delayed and missing-date items.
-- [ ] Implement `run`, `status`, `retry`, versioned reanalysis, limits, atomic publication/reconciliation and recovery tests (including crash after publish before DB commit).
-- [ ] Add Codex adapter and shared conformance tests; verify actual supported permission settings and provider auth separately.
-- [ ] Add digest skill and ISO-week digest, coverage/failure report, recommendation reasons and links. Handle empty week and late completion.
-- [ ] Implement opt-in macOS scheduler, removal and missed-run recovery. Test with user authorization; no unattended secrets or bypass flags.
-Gate: multi-channel mock weekly run plus permitted live pilot; repeated runs do not duplicate published artifacts; interrupted run resumes; both runtimes demonstrated or explicitly blocked; deferred/failed items visible. If live provider unavailable, report release blocker rather than mark complete.
+## Phase 1 — one source, one note · local slice approved
 
-## Phase 4 — open-source release and portfolio
-- [ ] Package CLI and standalone skills; confirm clean installation/uninstallation; write README with quick start, configuration and security/privacy limits.
-- [ ] Add MIT license if owner approves; verify name availability separately; document notices and source rights. Exclude raw third-party transcripts, private logs, tokens, state and personal configuration via ignore rules; inspect staged files.
-- [ ] Publish architecture diagram, ADRs, reproducible eval instructions and real benchmark report. Include negative results and limitations. Use synthetic demo or permissioned example.
-- [ ] Run lint, type checks if adopted, unit/integration tests and clean install smoke test. CI requires no network/model credentials by default.
-- [ ] Document manual installation of scheduler and standalone skill, compatibility matrix and troubleshooting.
-Gate: release checklist in SPEC satisfied, quality metrics documented, no outstanding critical security or data-loss issues. Public release only after maintainer review.
+- [x] Bootstrap package, typed settings, `doctor`, `import`, `analyze`, pytest, Ruff and offline CI.
+- [x] Archive local originals, segments, metadata, normalized Markdown and hashes.
+- [x] Provide a portable learning skill, structured note contract and general and AI profiles.
+- [x] Exercise mock and locally authored notes with deterministic rendering, citation validation, timeouts, partial coverage and regression fixtures. [Phase 1 evidence](PHASE_1.md)
+- [ ] **V1 priority:** implement the Claude Code adapter, prove unattended isolation and validate one real source end to end with permission.
+- [ ] **Deferred:** add online `ingest` only if a permitted acquisition path becomes available.
+
+## Phase 2 — learning quality before automation · offline pilot approved
+
+- [x] Provide versioned learning profiles and a reference checklist for the two approved development sources.
+- [x] Compare plain summary A with single-pass skill B and document measured coverage, length and limits. [Pilot](../evals/phase2/report.md)
+- [x] Select the single-pass skill for study guides and retain A as the baseline. [ADR 0003](adr/0003-evaluation.md)
+- [ ] **Deferred:** implement versioned chunk manifests and test long-input coverage before promising full-source processing beyond the current input limit.
+- [ ] **V1 gate:** freeze held-out annotations and run independent human review and learning checks.
+- [ ] **Conditional:** evaluate evidence-first C only if a measured single-pass failure justifies another model stage.
+
+## Phase 3 — durable weekly workflow · local slice approved
+
+- [x] Add a versioned SQLite queue, stable source IDs, catalog rediscovery, unresolved dates, locking and bounded retry.
+- [x] Implement `run`, `status`, `retry` and `digest` with repeat-run, late-arrival and interruption recovery tests. Current job identity is source plus profile. [Phase 3 evidence](PHASE_3.md)
+- [x] Render a deterministic ISO-week index with note links, outcome counts and empty-week handling.
+- [ ] **V1:** add the Codex adapter and shared conformance tests after the Claude Code adapter.
+- [ ] **V1:** run a permitted live pilot and record cost and usage where available.
+- [ ] **Deferred:** implement opt-in macOS scheduler, removal and missed-run recovery. Require macOS CI when scheduler work starts.
+- [ ] **Deferred:** revisit remote subscriptions, discovery overlap and pagination if permitted. Add queue-driven versioned reanalysis and a richer digest when reviewed notes justify them.
+
+## Phase 4 — open-source release and portfolio · 0.1.0 preview prep
+
+- [x] Package the CLI and skill, verify clean install and uninstall, and document quick start, compatibility and source handling.
+- [x] Add the MIT license and confirm notices and private-data exclusions. PyPI resolution was checked separately. Name assignment awaits the first upload.
+- [x] Document the architecture, ADRs, synthetic demo and evaluation replay, including negative results. Run lint, unit/integration tests and Linux and macOS CI. [Release review](RELEASE_REVIEW.md)
+- [x] Prepare the release workflow and separate trusted-publishing approval for the approved preview scope. [Publishing procedure](PUBLISHING.md)
+- [ ] **Release gate:** merge release prep, configure the pending PyPI publisher, then separately authorize the tag and publisher approval.
+- [ ] **V1 gate:** satisfy full [release acceptance](SPEC.md#release-acceptance), including runtime and human quality checks. Document scheduler installation when that feature ships.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.

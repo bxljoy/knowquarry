@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "knowquarry"
 version = "0.1.0"
-description = "Local transcript archives and cited study-note validation"
+description = "Early local-first preview for transcript archives and cited study notes, with a mock runtime"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
