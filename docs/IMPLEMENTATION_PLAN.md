@@ -19,7 +19,8 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Archive local originals, segments, metadata, normalized Markdown and hashes.
 - [x] Provide a portable learning skill, structured note contract and general and AI profiles.
 - [x] Exercise mock and locally authored notes with deterministic rendering, citation validation, timeouts, partial coverage and regression fixtures. [Phase 1 evidence](PHASE_1.md)
-- [ ] **V1 priority:** implement the Claude Code adapter, prove unattended isolation and validate one real source end to end with permission.
+- [x] Implement the V1 Claude Code adapter and test its subprocess and validation boundaries with a fake executable. [Adapter review](CLAUDE_CODE_ADAPTER.md)
+- [ ] **V1 gate:** review actual Claude Code isolation and validate one real source end to end with permission.
 - [ ] **Deferred:** add online `ingest` only if a permitted acquisition path becomes available.
 
 ## Phase 2 — learning quality before automation · offline pilot approved

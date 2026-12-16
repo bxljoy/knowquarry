@@ -5,6 +5,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import claude_code
 from .archive import (
     Failure,
     bounded,
@@ -65,8 +66,18 @@ def mock(request, timeout):
 
 
 def analyze(root, args):
-    if args.provider != "mock":
-        raise Failure("Remote runtime disabled pending isolation review and consent")
+    remote = (
+        claude_code.ClaudeOptions.from_args(args)
+        if args.provider == "claude-code"
+        else None
+    )
+    if remote:
+        with claude_code.exclusive_run(root):
+            return _analyze(root, args, remote)
+    return _analyze(root, args, None)
+
+
+def _analyze(root, args, remote):
     config = Settings(args.profile, args.timeout)
     meta, rows = load(root, args.source_id)
     skill = "\n".join(
@@ -86,7 +97,7 @@ def analyze(root, args):
     if len(request) > config.max_bytes:
         raise Failure("Analysis input too large, no truncation performed")
     response = bounded(args.candidate, 512_000) if args.candidate else None
-    runtime = "local candidate" if response is not None else "mock"
+    runtime = "local candidate" if response is not None else args.provider
     key = meta["raw_sha256"]
     manifest = {
         "runtime": runtime,
@@ -103,11 +114,23 @@ def analyze(root, args):
         else None,
         "metadata_sha256": digest(encode(meta)),
     }
+    if remote:
+        manifest.update(
+            {
+                "model": remote.model,
+                "max_budget_usd": remote.budget_usd,
+                "worker_sha256": digest(Path(claude_code.__file__).read_bytes()),
+            }
+        )
     target = inside(root, "analyses", key, digest(encode(manifest)))
     if response is not None:
         candidate = json.loads(response)
     elif target.exists():
         candidate = json.loads(bounded(inside(target, "analysis.json")))
+    elif remote:
+        candidate = claude_code.analyze(
+            remote, profile, skill, args.source_id, rows, config.timeout
+        )
     else:
         candidate = mock(request, config.timeout)
     report = validate(candidate, args.source_id, rows)

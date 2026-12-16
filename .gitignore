@@ -13,3 +13,5 @@ analyses/
 
 .weekly.lock
 digests/
+
+.claude-code.lock

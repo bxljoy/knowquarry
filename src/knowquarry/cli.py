@@ -20,7 +20,7 @@ def doctor(root, args):
         "python": platform.python_version(),
         "workspace_writable": True,
         "default_runtime": "mock",
-        "paid_calls": "disabled",
+        "paid_calls": "explicit_opt_in",
         "optional_on_path": {
             cmd: shutil.which(cmd) is not None
             for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
@@ -51,6 +51,17 @@ def main():
     runtime = note.add_mutually_exclusive_group()
     runtime.add_argument("--candidate", type=Path)
     runtime.add_argument("--provider", choices=["mock", "claude-code"], default="mock")
+    note.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Consent to send this transcript to Anthropic",
+    )
+    note.add_argument(
+        "--model", help="Explicit Claude model for the authorized request"
+    )
+    note.add_argument(
+        "--max-budget-usd", type=float, help="Positive API budget passed to Claude Code"
+    )
     note.set_defaults(run=analyze)
     catalog = commands.add_parser(
         "discover", help="Queue sources from a local JSON catalog"
@@ -77,6 +88,16 @@ def main():
             "--timezone", default="UTC", help="Timezone for the current date"
         )
     args = parser.parse_args()
+    if (
+        args.run is analyze
+        and args.provider != "claude-code"
+        and (
+            args.allow_remote
+            or args.model is not None
+            or args.max_budget_usd is not None
+        )
+    ):
+        parser.error("Remote options require --provider claude-code")
     os.umask(0o077)
     try:
         if args.workspace.is_symlink():
