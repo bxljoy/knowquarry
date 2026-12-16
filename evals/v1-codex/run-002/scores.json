@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "run": "run-002",
+  "iteration": "Learning Quality Iteration 001",
+  "date": "2026-12-16",
+  "source": {
+    "source_id": "local:53b4edc2855a224c807e6e2cdff85aef316919ad5e99a481b3aef7257d958789",
+    "segments_sha256": "fc0fb121778c36e5bbcb80fcd86bbaeb86c291fa4bd1e28c926baf5b52b894cf",
+    "caption_type": "auto",
+    "language": "en"
+  },
+  "profile": {"name": "ai-engineering", "version": 1, "profile_sha256": "67a413656496012585ab410b9a46a1c68c911ea3e8268e165b068f64da72a4cf"},
+  "skill": {"skill_sha256": "ce99a304dfefac4370cfd9e309acf986edf2d98d36ed22bb7d4884b137286020", "contract": "v1 revision 2", "context": "source_id, source {language, caption_type}, segments"},
+  "runtime": {
+    "provider": "codex",
+    "runtime_version": "codex-cli 0.169.0",
+    "auth_mode": "chatgpt",
+    "billing": "chatgpt_plan",
+    "requested_model": "gpt-6.2-sol",
+    "resolved_model": null,
+    "timeout_seconds": 600,
+    "attempts": 1,
+    "knowquarry_commit": "5451d72"
+  },
+  "outcome": {
+    "state": "published",
+    "exit_code": 0,
+    "local_wall_ms": 83668,
+    "turns": 1,
+    "usage": {"input_tokens": 31494, "cached_input_tokens": 0, "output_tokens": 3791, "reasoning_output_tokens": 0},
+    "cost_usd": null
+  },
+  "artifacts": {
+    "analysis_key": "c1b3861c06599f5cc4d9011f8ab19e6884c5a87d071e956786e2fbb9bd1d691f",
+    "analysis_sha256": "ea4848e9b200bd4a440897ca2ea477b5110432f504c14720172f3a5a6e70a23e",
+    "note_sha256": "2e394977509eed9ced26fc0b0ea1d3ce4e3c0c960756f73e628764b328d89aeb",
+    "private_copies": [
+      "~/KnowledgeBase/KnowQuarry/analyses/53b4edc2…/c1b3861c…/",
+      "~/KnowledgeBase/KnowQuarry/.knowquarry/codex/run-x4ripayv/run.json",
+      "private/v1-codex/run-002/ (git-ignored snapshot of both)"
+    ]
+  },
+  "common_rubric": {
+    "segment_coverage": {"covered": 94, "total": 94, "uncovered": [], "label": "complete"},
+    "concepts": {
+      "score": 8,
+      "of": 8,
+      "judgments": {
+        "A1": {"covered": true, "unit": "Walkthrough 2"},
+        "A2": {"covered": true, "unit": "Walkthrough 3", "reason": "Contrasts reading code with predicting the combined effect of interacting agent components, and ties it to the autonomy trade."},
+        "A3": {"covered": true, "unit": "Walkthrough 4"},
+        "A4": {"covered": true, "unit": "Walkthrough 5"},
+        "A5": {"covered": true, "unit": "Walkthrough 6"},
+        "A6": {"covered": true, "unit": "Walkthrough 8"},
+        "A7": {"covered": true, "unit": "Walkthrough 10; Mechanism 1"},
+        "A8": {"covered": true, "unit": "Walkthrough 11"}
+      }
+    },
+    "source_claims": {"supported": 12, "mixed": 0, "unsupported": 0, "review": {}},
+    "citation_validity": {"occurrences": 170, "resolved": 170, "distinct": 86},
+    "citation_faithfulness_items": {
+      "supported": 23,
+      "partial": 1,
+      "unsupported": 0,
+      "review": {
+        "Concepts 1": "Labelled explanation, but its rationale for treating model, harness and task as one unit is the author's own. The cited s0065 states the framing, not the reason."
+      },
+      "note": "Item-level judgement by the evaluator, not per citation occurrence."
+    },
+    "output_words": 1604,
+    "items": {"total": 24, "source_claim": 12, "explanation": 5, "inference": 5, "background": 1, "open_question": 1}
+  },
+  "additional_measures": {
+    "attribution": {
+      "background_items": 1,
+      "assumption_items": 0,
+      "borderline_mislabels": ["Concepts 1 (rationale beyond the source labelled explanation)"]
+    },
+    "caption_caveat": {"present": true, "unit": "Limits 2", "invented_corrections": false},
+    "learning_objectives": {"present": true, "unit": "Overview"},
+    "worked_explanation": {
+      "present": true,
+      "units": ["Mechanism 1", "Trade-offs 1", "Application"],
+      "elements": {
+        "problem_or_observation": true,
+        "mechanism": true,
+        "reasoning_chain": true,
+        "concrete_example": "hypothetical, labelled as such; the source gives no run-level detail",
+        "limitations": "partial within Mechanism 1; stated in Trade-offs 1 and Limits",
+        "practical_implications": true
+      }
+    }
+  },
+  "run_001_additional_measures": {
+    "attribution": {"background_items": "kind not available", "borderline_mislabels": ["Concepts (definitions beyond the source labelled explanation)"]},
+    "caption_caveat": {"present": false},
+    "learning_objectives": {"present": "partial: states what to learn, not what the reader can do"},
+    "worked_explanation": {"present": "partial: mechanism and reasoning in Mechanism, example only in Application"}
+  },
+  "evaluator": "Claude, which also wrote the Iteration 001 changes, with variant identities visible. No independent reviewer, no human learning test."
+}
