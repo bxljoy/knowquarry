@@ -168,8 +168,11 @@ class Options:
         ]
 
 
-def check_chatgpt_login(executable, environment, cwd):
-    """Fail closed unless the official CLI reports a ChatGPT login. Output is never stored."""
+def login_state(executable, environment, cwd):
+    """Classify `codex login status` as chatgpt, api_key, signed_out or unknown.
+
+    Only the classification leaves this function. The CLI's output is never stored.
+    """
     try:
         result = subprocess.run(
             [executable, "login", "status"],
@@ -181,18 +184,96 @@ def check_chatgpt_login(executable, environment, cwd):
             timeout=LOGIN_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired):
-        raise failure(
-            ErrorCode.AUTH_MISMATCH, "Could not check the Codex login."
-        ) from None
+        return "unknown"
     text = (
         (result.stdout[:4000] + result.stderr[:4000]).decode(errors="replace").lower()
     )
-    if result.returncode or "chatgpt" not in text or "api key" in text:
+    if "api key" in text:
+        return "api_key"
+    if result.returncode == 0 and "chatgpt" in text:
+        return "chatgpt"
+    if result.returncode or "not logged in" in text:
+        return "signed_out"
+    return "unknown"
+
+
+def check_chatgpt_login(executable, environment, cwd):
+    """Fail closed unless the official CLI reports a ChatGPT login."""
+    state = login_state(executable, environment, cwd)
+    if state == "unknown":
+        raise failure(ErrorCode.AUTH_MISMATCH, "Could not check the Codex login.")
+    if state != "chatgpt":
         raise failure(
             ErrorCode.AUTH_MISMATCH,
             "Codex is not signed in with ChatGPT. Run `codex login` and choose ChatGPT. "
             "KnowQuarry never switches this mode to an API key.",
         )
+
+
+def environment_for(executable, home):
+    """The minimal environment Codex runs with: its own directory on PATH, the
+    user's CODEX_HOME path (never opened by KnowQuarry) and no API keys."""
+    return {
+        "HOME": str(home / "home"),
+        "TMPDIR": str(home / "tmp"),
+        # Keep the executable's own directory on PATH: npm installs launch Codex through node.
+        "PATH": os.pathsep.join([os.path.dirname(executable), os.defpath]),
+        "CODEX_HOME": os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"),
+        "NO_COLOR": "1",
+    }
+
+
+def list_models():
+    """Model slugs from `codex debug models`, or None. A debug command, so best-effort only."""
+    executable = shutil.which("codex")
+    if executable is None:
+        return None
+    executable = os.path.abspath(executable)
+    with task_directory("knowquarry-codex-") as root:
+        try:
+            result = subprocess.run(
+                [executable, "debug", "models"],
+                capture_output=True,
+                check=False,
+                cwd=root / "work",
+                env=environment_for(executable, root),
+                stdin=subprocess.DEVNULL,
+                timeout=LOGIN_TIMEOUT,
+            )
+            data = (
+                json.loads(result.stdout[:RESULT_LIMIT])
+                if not result.returncode
+                else None
+            )
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+    entries = data.get("models") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return None
+    slugs = [
+        entry["slug"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("slug"), str)
+        and model_identifier(entry["slug"])
+    ]
+    return sorted(set(slugs)) or None
+
+
+def detect():
+    """Read-only status for setup: installed, version and login state."""
+    executable = shutil.which("codex")
+    if executable is None:
+        return {"installed": False, "version": None, "login": "unavailable"}
+    executable = os.path.abspath(executable)
+    with task_directory("knowquarry-codex-") as root:
+        environment = environment_for(executable, root)
+        work = root / "work"
+        return {
+            "installed": True,
+            "version": runtime_version([executable, "--version"], environment, work),
+            "login": login_state(executable, environment, work),
+        }
 
 
 def parse_events(raw, secret):
@@ -249,8 +330,6 @@ def analyze(
                 ErrorCode.CREDENTIALS_MISSING,
                 "Set CODEX_API_KEY for the approved paid API run.",
             )
-    # Keep the executable's own directory on PATH: npm installs launch Codex through node.
-    search_path = os.pathsep.join([os.path.dirname(executable), os.defpath])
     executable = os.path.abspath(executable)
     prompt = (
         RULES
@@ -267,13 +346,7 @@ def analyze(
         else:
             codex_home = str(root / "codex-home")
             Path(codex_home).mkdir(mode=0o700)
-        environment = {
-            "HOME": str(root / "home"),
-            "TMPDIR": str(root / "tmp"),
-            "PATH": search_path,
-            "CODEX_HOME": codex_home,
-            "NO_COLOR": "1",
-        }
+        environment = {**environment_for(executable, root), "CODEX_HOME": codex_home}
         work = root / "work"
         record.runtime_version = runtime_version(
             [executable, "--version"], environment, work

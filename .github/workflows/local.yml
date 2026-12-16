@@ -21,6 +21,8 @@ jobs:
           uv run --no-sync python -m pytest -q
       - name: Replay synthetic weekly workflow
         run: uv run --no-sync sh examples/local-week.sh
+      - name: Install the wheel cleanly and check bundled files and launch rules
+        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.12
 
   compatibility:
     name: Compatibility (ubuntu-latest, Python 3.11)
@@ -36,6 +38,8 @@ jobs:
         run: |
           uv sync --locked --no-editable --python 3.11
           uv run --no-sync python -m pytest -q
+      - name: Install the wheel cleanly on the oldest supported Python
+        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.11
 
   # macOS runners are often unavailable for 15+ minutes. Run this job on PRs
   # and tags only: merged commits already passed it on their PR, so a push to
@@ -56,15 +60,5 @@ jobs:
           uv sync --locked --no-editable --python 3.12
           uv run --no-sync python -m pytest -q
       # Release acceptance starts from a clean macOS install (docs/SPEC.md).
-      # uv build makes the wheel from the sdist, so files missing from the
-      # sdist include list fail here.
       - name: Build, install and replay the demo from a clean environment
-        run: |
-          out="$RUNNER_TEMP/smoke"
-          uv build -o "$out/dist"
-          uv venv --python 3.12 "$out/venv"
-          uv pip install --python "$out/venv/bin/python" --no-deps "$out"/dist/*.whl
-          cd "$out"
-          PATH="$out/venv/bin:$PATH" sh "$GITHUB_WORKSPACE/examples/local-week.sh"
-          uv pip uninstall --python "$out/venv/bin/python" knowquarry
-          test ! -e "$out/venv/bin/knowquarry"
+        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.12

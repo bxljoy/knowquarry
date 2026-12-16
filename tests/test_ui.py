@@ -1,0 +1,363 @@
+"""Headless tests of the setup wizard and dashboard. No terminal, network or model."""
+
+import asyncio
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+from textual.widgets import Checkbox, DataTable, Input, RadioButton, Select, Static
+
+from knowquarry import codex, config, services
+from knowquarry.services import Check
+from knowquarry.ui import (
+    ConfirmReplace,
+    DashboardScreen,
+    KnowQuarryApp,
+    Probes,
+    SetupScreen,
+)
+
+
+def probes(login="chatgpt", installed=True, models=("gpt-6.2-sol", "other-model")):
+    calls = []
+
+    def checks():
+        found = {"installed": installed, "version": "codex-cli 0.0.0", "login": login}
+        signed_in = login == "chatgpt"
+        return [
+            Check("Python", "ok", "3.12"),
+            Check(
+                "Codex sign-in",
+                "ok" if signed_in else "warning",
+                "Signed in with ChatGPT" if signed_in else "Not signed in",
+            ),
+        ], found
+
+    def sign_in(_app):
+        calls.append("sign_in")
+
+    return Probes(
+        checks=checks, models=lambda: list(models) or None, sign_in=sign_in
+    ), calls
+
+
+async def drive(app, steps):
+    async with app.run_test(size=(120, 50)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await steps(app, pilot)
+
+
+def text(app, selector):
+    return str(app.screen.query_one(selector, Static).render())
+
+
+async def next_step(app, pilot):
+    await pilot.click("#next")
+    # Textual ignores repeat presses during a button's 0.2 s press animation.
+    await pilot.pause(0.25)
+
+
+def test_first_run_wizard_writes_config_and_opens_dashboard(tmp_path):
+    location = tmp_path / "cfg" / "config.toml"
+    workspace = tmp_path / "ws"
+    fake, _ = probes()
+
+    async def steps(app, pilot):
+        assert isinstance(app.screen, SetupScreen)
+        assert "Python" in text(app, "#checks")
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(workspace)
+        await pilot.pause()
+        assert "doesn't exist yet" in text(app, "#workspace-state")
+        await next_step(app, pilot)
+        # Codex signed in with ChatGPT is preselected.
+        assert app.screen.query_one("#engine-codex", RadioButton).value
+        await next_step(app, pilot)
+        assert app.screen.query_one("#model-choice", Select).value == "gpt-6.2-sol"
+        await next_step(app, pilot)
+        await next_step(app, pilot)
+        app.screen.query_one("#language-choice", Select).value = "zh-CN"
+        await next_step(app, pilot)
+        assert "OpenAI" in text(app, "#disclosure")
+        assert (
+            not workspace.exists() and not location.exists()
+        )  # Nothing written before Save.
+        await pilot.click("#save")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    saved = config.load(location)
+    assert saved == config.Config(
+        workspace=workspace,
+        runtime="codex",
+        model="gpt-6.2-sol",
+        output_language="zh-CN",
+    )
+    assert workspace.is_dir() and stat.S_IMODE(workspace.stat().st_mode) == 0o700
+
+
+def test_without_codex_defaults_to_preview_and_skips_model(tmp_path):
+    location = tmp_path / "config.toml"
+    fake, _ = probes(installed=False, login="unavailable")
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
+        await next_step(app, pilot)
+        assert app.screen.query_one("#engine-codex", RadioButton).disabled
+        assert app.screen.query_one("#engine-mock", RadioButton).value
+        await next_step(app, pilot)
+        assert app.screen.query_one("#steps").current == "profile"
+        await next_step(app, pilot)
+        await next_step(app, pilot)
+        assert "stays on this computer" in text(app, "#disclosure")
+        await pilot.click("#save")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    assert config.load(location).runtime == "mock"
+
+
+def test_signed_out_codex_offers_official_sign_in(tmp_path):
+    fake, calls = probes(login="signed_out")
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
+        await next_step(app, pilot)
+        assert app.screen.query_one("#engine-mock", RadioButton).value
+        assert app.screen.query_one("#sign-in").display
+        await pilot.click("#sign-in")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=tmp_path / "c.toml", probes=fake), steps)
+    )
+    assert calls == ["sign_in"]
+
+
+def test_foreign_folder_needs_confirmation(tmp_path):
+    folder = tmp_path / "Documents"
+    folder.mkdir()
+    (folder / "taxes.pdf").write_text("private")
+    fake, _ = probes()
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(folder)
+        await pilot.pause()
+        await next_step(app, pilot)
+        assert "Confirm" in text(app, "#error")
+        assert app.screen.query_one("#steps").current == "workspace"
+        app.screen.query_one("#workspace-confirm", Checkbox).value = True
+        await next_step(app, pilot)
+        assert app.screen.query_one("#steps").current == "engine"
+
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=tmp_path / "c.toml", probes=fake), steps)
+    )
+    assert [p.name for p in folder.iterdir()] == ["taxes.pdf"]
+
+
+def existing_workspace(root):
+    key = "a" * 64
+    source = root / "sources" / "local" / key
+    source.mkdir(parents=True)
+    (source / "metadata.json").write_text(json.dumps({"title": "A recorded talk"}))
+    note = root / "analyses" / key / ("b" * 64)
+    note.mkdir(parents=True)
+    (note / "learning-notes.md").write_text("# Notes\n")
+    (note / "validation.json").write_text(json.dumps({"coverage": "complete"}))
+    (note / "manifest.json").write_text(json.dumps({"runtime": "codex"}))
+
+
+def test_existing_config_opens_dashboard_with_notes(tmp_path):
+    workspace = tmp_path / "ws"
+    existing_workspace(workspace)
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    fake, _ = probes(login="signed_out")
+
+    async def steps(app, pilot):
+        assert isinstance(app.screen, DashboardScreen)
+        assert "1 source · 1 recent note" in text(app, "#counts")
+        table = app.screen.query_one("#notes", DataTable)
+        assert table.row_count == 1 and table.get_row_at(0)[:3] == [
+            "A recorded talk",
+            "complete",
+            "codex",
+        ]
+        assert "Not signed in" in text(app, "#health")
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+
+
+def test_workspace_below_a_symlinked_folder_lists_notes(tmp_path):
+    real = tmp_path / "real"
+    existing_workspace(real / "ws")
+    (tmp_path / "alias").symlink_to(real)
+    summary = services.workspace_summary(tmp_path / "alias" / "ws")
+    assert summary.state == "knowquarry" and summary.sources == 1
+    assert [n.title for n in summary.notes] == ["A recorded talk"]
+    # The workspace itself being a link stays unusable.
+    (tmp_path / "linked-ws").symlink_to(real / "ws")
+    assert services.workspace_summary(tmp_path / "linked-ws").state == "unusable"
+
+
+def test_review_warns_when_codex_is_not_signed_in(tmp_path):
+    fake, _ = probes(login="signed_out")
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
+        await next_step(app, pilot)
+        app.screen.query_one("#engine-codex", RadioButton).value = True
+        await pilot.pause()
+        while app.screen.query_one("#steps").current != "review":
+            await next_step(app, pilot)
+        assert "isn't signed in" in text(app, "#disclosure")
+        assert "never fall back" in text(app, "#disclosure")
+
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=tmp_path / "c.toml", probes=fake), steps)
+    )
+
+
+def test_replacing_config_requires_confirmation(tmp_path):
+    workspace = tmp_path / "ws"
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    original = location.read_bytes()
+    fake, _ = probes()
+
+    async def go_to_review(app, pilot):
+        app.screen.query_one("#profile-ai-engineering", RadioButton).value = True
+        while app.screen.query_one("#steps").current != "review":
+            await next_step(app, pilot)
+        await pilot.click("#save")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmReplace)
+
+    async def keep(app, pilot):
+        await go_to_review(app, pilot)
+        await pilot.click("#keep")
+        await pilot.pause()
+        assert isinstance(app.screen, SetupScreen)
+
+    asyncio.run(drive(KnowQuarryApp("setup", config_path=location, probes=fake), keep))
+    assert location.read_bytes() == original
+
+    async def replace(app, pilot):
+        await go_to_review(app, pilot)
+        await pilot.click("#replace")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(
+        drive(KnowQuarryApp("setup", config_path=location, probes=fake), replace)
+    )
+    assert config.load(location).profile == "ai-engineering"
+
+
+def test_invalid_config_starts_setup_with_notice(tmp_path):
+    location = tmp_path / "config.toml"
+    location.write_text("version = 9\n")
+    fake, _ = probes()
+
+    async def steps(app, pilot):
+        assert isinstance(app.screen, SetupScreen)
+        assert "couldn't be read" in text(app, "#notice")
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    assert location.read_text() == "version = 9\n"
+
+
+def fake_codex(
+    tmp_path,
+    status_code,
+    status_text,
+    models='{"models":[{"slug":"m-1"},{"slug":"bad slug"}]}',
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "codex"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        f"  'login status') echo '{status_text}'; exit {status_code};;\n"
+        f"  'debug models') echo '{models}';;\n"
+        "  *) echo 'codex-cli 9.9.9';;\n"
+        "esac\n"
+    )
+    script.chmod(0o755)
+    return bin_dir
+
+
+def test_codex_detection_classifies_login_without_storing_output(tmp_path, monkeypatch):
+    cases = [
+        (0, "Logged in using ChatGPT", "chatgpt"),
+        (0, "Logged in using an API key - sk-proj-***", "api_key"),
+        (1, "Not logged in", "signed_out"),
+    ]
+    for index, (code, message, expected) in enumerate(cases):
+        root = tmp_path / str(index)
+        root.mkdir()
+        monkeypatch.setenv(
+            "PATH", f"{fake_codex(root, code, message)}{os.pathsep}/usr/bin:/bin"
+        )
+        found = codex.detect()
+        assert found == {
+            "installed": True,
+            "version": "codex-cli 9.9.9",
+            "login": expected,
+        }
+        assert "sk-proj" not in repr(found)
+    assert codex.list_models() == ["m-1"]
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert codex.detect() == {
+        "installed": False,
+        "version": None,
+        "login": "unavailable",
+    }
+
+
+def test_codex_detection_strips_api_keys(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    out = tmp_path / "env.txt"
+    script = bin_dir / "codex"
+    script.write_text(f"#!/bin/sh\nenv > {out}\necho 'Logged in using ChatGPT'\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin:/bin")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
+    monkeypatch.setenv("CODEX_API_KEY", "sk-should-not-leak")
+    assert codex.detect()["login"] == "chatgpt"
+    assert "sk-should-not-leak" not in out.read_text()
+
+
+def test_doctor_output_is_backward_compatible(tmp_path):
+    result = subprocess.run(
+        ["knowquarry", "--workspace", str(tmp_path / "ws"), "doctor"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert set(json.loads(result.stdout)) == {
+        "python",
+        "workspace_writable",
+        "default_runtime",
+        "paid_calls",
+        "optional_on_path",
+    }
+    assert Path(tmp_path / "ws").is_dir()

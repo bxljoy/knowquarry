@@ -4,6 +4,20 @@ KnowQuarry is a local-first CLI for archiving transcripts, checking cited study 
 
 The **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
+## Install and start
+
+```sh
+uv tool install knowquarry
+knowquarry
+```
+
+In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
+
+- **Configuration** lives in `~/.config/knowquarry/config.toml`, or under `$XDG_CONFIG_HOME`, separately from your workspace. The wizard writes it, so you never need to edit it. It never holds API keys or passwords, and it is never replaced without your confirmation.
+- **Saved settings never authorize sending a transcript or a paid run.** Choosing Codex in the wizard doesn't change `knowquarry analyze`, which still defaults to the offline mock and still needs `--allow-remote`. Subcommands only use the configured workspace, when `--workspace` is omitted.
+- **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials. **Claude Code** reads `ANTHROPIC_API_KEY` from your environment only.
+- **No UI in scripts.** Without a terminal, or with `CI` or `KNOWQUARRY_NO_UI` set, plain `knowquarry` prints help and exits with status 2. Every subcommand works as before.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).
@@ -17,7 +31,7 @@ sh examples/local-week.sh
 
 The demo uses a temporary workspace and prints its index path. Its first run produces a partial extractive preview. The second run reuses the result and leaves the digest unchanged.
 
-To import your own authorized transcript, run the following and use the returned ID. The default workspace is ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before the subcommand to choose a different location.
+To import your own authorized transcript, run the following and use the returned ID. The workspace is the one you configured, or ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before the subcommand to choose a different location.
 
 ```sh
 knowquarry doctor

@@ -1,8 +1,10 @@
-# Usability · M0 in review
+# Usability · M0 and M1 in review
 
 **Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
 
-M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery (YouTube Data API, user-supplied key) from acquisition (local and creator-provided transcripts). KnowQuarry won't run YouTube downloaders. M1, onboarding and configuration, comes next.
+M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery (YouTube Data API, user-supplied key) from acquisition (local and creator-provided transcripts). KnowQuarry won't run YouTube downloaders.
+
+M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls. The next release needs the release workflow's version and smoke install updated.
 
 # Phase 4 · merged
 
