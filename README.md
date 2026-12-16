@@ -4,12 +4,13 @@ KnowQuarry is a local-first CLI for archiving transcripts, checking cited study 
 
 The **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
-## Install and start
+## Install, upgrade, and pin a version
 
-```sh
-uv tool install knowquarry
-knowquarry
-```
+On macOS or Linux with Python 3.11 or newer, install the latest [PyPI release](https://pypi.org/project/knowquarry/) with `uv tool install knowquarry`. Upgrade with `uv tool upgrade knowquarry`. To pin a version, use `uv tool install 'knowquarry==0.1.0'` (use a fresh install, or uninstall the existing tool first). In an activated Python virtual environment, the equivalents are `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, and `python -m pip install 'knowquarry==0.1.0'`.
+
+Check the install with `knowquarry doctor`. See the [changelog](CHANGELOG.md) for what each version includes and the [maintainer guide](docs/PUBLISHING.md) for how releases are validated and published.
+
+## Interactive mode (source checkout)
 
 In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
 
