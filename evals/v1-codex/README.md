@@ -5,7 +5,7 @@ Live Codex runs on the AI Engineer development source, all scored with one [comm
 | Run | Skill | Status |
 |---|---|---|
 | [run-001](run-001/report.md) | `52cf0ca2…` (pre-iteration) | Baseline, 2026-12-16. [Metadata and scores](run-001/baseline.json). Do not overwrite |
-| run-002 | Iteration 001 | Planned, awaiting explicit approval |
+| [run-002](run-002/report.md) | `ce99a304…` (Iteration 001) | Completed 2026-12-16. [Scores](run-002/scores.json): 8/8 concepts, 12/12 supported claims, complete coverage, 55% longer |
 
 Generated notes and run records stay in the private workspace and in the git-ignored `private/v1-codex/`. Only reports, scores and hashes are committed.
 
