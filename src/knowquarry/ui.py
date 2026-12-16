@@ -59,6 +59,13 @@ ENGINES = {
 ICONS = {"ok": "✓", "warning": "!", "missing": "✗", "info": "·"}
 
 
+class Plain(Static):
+    """Static text without markup. Paths, titles and check output are data, never markup."""
+
+    def __init__(self, content="", **kwargs):
+        super().__init__(content, markup=False, **kwargs)
+
+
 def codex_sign_in(app):
     """Hand the terminal to the official `codex login`. KnowQuarry never sees credentials."""
     executable = shutil.which("codex")
@@ -134,9 +141,9 @@ class ConfirmReplace(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label("Replace the existing configuration?", classes="title")
-            yield Static(self.before, id="before")
+            yield Plain(self.before, id="before")
             yield Label("with")
-            yield Static(self.after, id="after")
+            yield Plain(self.after, id="after")
             with Horizontal(classes="buttons"):
                 yield Button("Keep existing", id="keep")
                 yield Button("Replace", id="replace", variant="warning")
@@ -173,17 +180,17 @@ class SetupScreen(Screen):
         with ContentSwitcher(initial="environment", id="steps"):
             with VerticalScroll(id="environment"):
                 yield Label("Welcome to KnowQuarry", classes="title")
-                yield Static(self.notice, id="notice")
-                yield Static("Checking this computer…", id="checks")
+                yield Plain(self.notice, id="notice")
+                yield Plain("Checking this computer…", id="checks")
             with VerticalScroll(id="workspace"):
                 yield Label(
                     "Where should your knowledge workspace live?", classes="title"
                 )
-                yield Static(
+                yield Plain(
                     "Transcripts and learning notes are stored here as plain files.",
                 )
                 yield Input(workspace, id="workspace-path")
-                yield Static("", id="workspace-state")
+                yield Plain("", id="workspace-state")
                 yield Checkbox(
                     "Use this folder even though it already contains other files",
                     id="workspace-confirm",
@@ -195,11 +202,11 @@ class SetupScreen(Screen):
                 with RadioSet(id="engine-choice"):
                     for key, label in ENGINES.items():
                         yield RadioButton(label, id=f"engine-{key}")
-                yield Static("", id="engine-status")
+                yield Plain("", id="engine-status")
                 yield Button("Sign in with ChatGPT (codex login)", id="sign-in")
             with VerticalScroll(id="model"):
                 yield Label("Which model?", classes="title")
-                yield Static("", id="model-help")
+                yield Plain("", id="model-help")
                 yield Select([], id="model-choice", prompt="Choose a model")
                 yield Input(e.model if e and e.model else "", id="model-name")
             with VerticalScroll(id="profile"):
@@ -212,7 +219,7 @@ class SetupScreen(Screen):
                             value=(e.profile if e else "general") == name,
                         )
                 for name in config.PROFILES:
-                    yield Static(f"{name}: {profile_focus(name)}", classes="hint")
+                    yield Plain(f"{name}: {profile_focus(name)}", classes="hint")
             with VerticalScroll(id="language"):
                 yield Label(
                     "Which language should notes be written in?", classes="title"
@@ -226,9 +233,9 @@ class SetupScreen(Screen):
                 )
             with VerticalScroll(id="review"):
                 yield Label("Review", classes="title")
-                yield Static("", id="summary")
-                yield Static("", id="disclosure")
-        yield Static("", id="error")
+                yield Plain("", id="summary")
+                yield Plain("", id="disclosure")
+        yield Plain("", id="error")
         with Horizontal(classes="buttons"):
             yield Button("Back", id="back")
             yield Button("Next", id="next", variant="primary", disabled=True)
@@ -482,14 +489,14 @@ class DashboardScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll():
-            yield Static("", id="settings")
-            yield Static("", id="counts")
+            yield Plain("", id="settings")
+            yield Plain("", id="counts")
             yield Label("Recent notes", classes="title")
             yield DataTable(id="notes", cursor_type="row")
             yield Button(
                 "Open transcript Library", id="dashboard-library", variant="primary"
             )
-            yield Static("", id="health")
+            yield Plain("", id="health")
         yield Footer()
 
     def on_mount(self):
