@@ -1,64 +1,50 @@
 name: Local transcript checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_call:
+    inputs:
+      bundle-id:
+        description: ID of the sealed bundle to test without rebuilding
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
   offline:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: ./.github/actions/check-package
         with:
-          version: "0.13.9"
-      - name: Install locked test tools and package
-        run: uv sync --locked --no-editable --python 3.12
-      - name: Run local checks without provider credentials
-        run: |
-          uv run --no-sync ruff format --check src tests
-          uv run --no-sync ruff check src tests
-          uv run --no-sync python -m pytest -q
-      - name: Replay synthetic weekly workflow
-        run: uv run --no-sync sh examples/local-week.sh
-      - name: Install the wheel cleanly and check bundled files and launch rules
-        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.12
+          python: '3.12'
+          lint: 'true'
+          bundle-id: ${{ inputs.bundle-id }}
 
   compatibility:
     name: Compatibility (ubuntu-latest, Python 3.11)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: ./.github/actions/check-package
         with:
-          version: "0.13.9"
-      - name: Install package and run tests
-        run: |
-          uv sync --locked --no-editable --python 3.11
-          uv run --no-sync python -m pytest -q
-      - name: Install the wheel cleanly on the oldest supported Python
-        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.11
+          python: '3.11'
+          bundle-id: ${{ inputs.bundle-id }}
 
-  # macOS runners are often unavailable for 15+ minutes. Run this job on PRs
-  # and tags only: merged commits already passed it on their PR, so a push to
-  # a branch would only repeat it.
   macos:
     name: Compatibility (macos-latest, Python 3.12)
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    # Don't duplicate PR runs on ordinary branch pushes.
+    if: github.event_name == 'pull_request' || inputs.bundle-id != '' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: ./.github/actions/check-package
         with:
-          version: "0.13.9"
-      - name: Install package and run tests
-        run: |
-          uv sync --locked --no-editable --python 3.12
-          uv run --no-sync python -m pytest -q
-      # Release acceptance starts from a clean macOS install (docs/SPEC.md).
-      - name: Build, install and replay the demo from a clean environment
-        run: .github/scripts/clean-install.sh "$RUNNER_TEMP/clean" 3.12
+          python: '3.12'
+          bundle-id: ${{ inputs.bundle-id }}

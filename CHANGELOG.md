@@ -1,0 +1,16 @@
+# Changelog
+
+KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vMAJOR.MINOR.PATCH`; the package version is declared in `pyproject.toml`.
+
+## Unreleased
+
+- Add opt-in single-source analysis through Codex (ChatGPT login or explicit API-key mode) and Claude Code (API key and a per-run budget).
+- Add a terminal setup wizard, settings, dashboard, and a transcript Library that imports local files, runs offline previews or explicitly consented AI analysis, and opens archived notes.
+- Include caption metadata and distinguish background knowledge and assumptions in the learning-note contract.
+- Validate and attest release artifacts before publishing them from an explicitly published GitHub Release.
+
+## [0.1.0] — 2026-12-16
+
+Initial local-first preview. Archive authorized local transcripts, preserve raw bytes and stable segment IDs, generate deterministic mock previews, and validate citations in structured study notes. A manual SQLite-backed weekly queue produces a reading index. The wheel includes the standalone learning skill and profiles.
+
+[0.1.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.1.0

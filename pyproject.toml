@@ -30,6 +30,6 @@ dev = ["pytest==9.2.0", "ruff==0.17.7"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "/LICENSE", "/README.md", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
+  "/CHANGELOG.md", "/LICENSE", "/README.md", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
   "/profiles", "/skills/deep-learning", "/src/knowquarry", "/uv.lock",
 ]
