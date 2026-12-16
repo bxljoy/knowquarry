@@ -6,7 +6,8 @@ Status: proposed V1, 2026-12-15. Tagline: From information to understanding.
 An open-source local-first agent-powered knowledge pipeline for continuous learning. Primary user is an experienced software engineer following AI talks; the product must equally support history, economics, design or other domains through profiles. Personal learning and portfolio evidence are the goals; commercialization is explicitly excluded.
 
 ## User journeys
-- Import a local transcript or a permitted YouTube video; obtain raw material, normalized Markdown and deep learning notes with citations.
+- Install with `uv tool install knowquarry`, run `knowquarry`, complete a short setup wizard, and land on a dashboard. No adapters, login modes, source IDs, configuration files or flags need to be understood to start. See the [interactive experience](UX_PROPOSAL.md).
+- Import a local transcript, or attach a lawfully obtained transcript to a discovered YouTube video; obtain raw material, normalized Markdown and deep learning notes with citations.
 - Subscribe to several channels; schedule weekly discovery; process eligible new videos without duplicates; review failures and resume.
 - Read a weekly index to prioritize learning; open individual notes; locate original source segments; reanalyze with a different profile or model without altering raw input.
 - Install an analysis skill independently and use it with an existing local transcript, without subscriptions or scheduler.
@@ -14,10 +15,10 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 ## Functional requirements
 | ID | Requirement / acceptance |
 |---|---|
-| FR-01 | CLI initializes validated local configuration and reports missing dependencies. No credentials in configuration examples. |
-| FR-02 | Accept local TXT/MD/VTT/SRT and permitted YouTube single-video URLs. Missing timecodes must remain null. Never fabricate them. |
-| FR-03 | Manage channel subscriptions; enumerate eligible videos in a configurable interval using verified dates, stable IDs and overlap. Unknown dates remain unresolved. |
-| FR-04 | Select preferred manual captions when available, otherwise permitted auto captions; record type/language. Missing captions and download restrictions are explicit statuses. |
+| FR-01 | `knowquarry` without arguments opens a setup wizard on first launch and a dashboard after that, in interactive terminals only. Non-interactive use never starts a UI, and all subcommands stay backward compatible. Validated configuration lives in `~/.config/knowquarry/config.toml`, separate from the workspace, managed by the UI and never overwritten without confirmation. It never contains credentials, and saved preferences never authorize sending data or paid execution. The wizard reports missing dependencies but never installs them. |
+| FR-02 | Accept local TXT/MD/VTT/SRT/JSON and transcripts attached to discovered videos. YouTube content is acquired only through methods supported in [ADR 0006](adr/0006-source-access.md). Missing timecodes must remain null. Never fabricate them. |
+| FR-03 | Manage channel subscriptions; discover eligible videos incrementally using verified dates, stable IDs, overlap and missed-scan recovery. Discovery is separate from acquisition: a video without a transcript is `awaiting_acquisition`, not failed. Unknown dates remain unresolved. |
+| FR-04 | Record caption type and language for every transcript. Missing transcripts and acquisition restrictions are explicit statuses. |
 | FR-05 | Preserve original bytes, metadata, hash and normalized segments/Markdown. Deduplicate rolling captions conservatively without changing semantic content. |
 | FR-06 | Generate full-source notes using profile and portable skill; no silent truncation. Label partial coverage and missing visuals. |
 | FR-07 | Support Codex and Claude Code through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code uses an explicit API key only. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
@@ -27,7 +28,9 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 | FR-11 | Validate schemas, source references and completeness; retain quality reports and distinguish unreviewed from evaluated results. |
 | FR-12 | Provide documented standalone skill installation, examples, CI and reproducible evaluation commands. |
 
-## Proposed CLI (not implemented)
+## Proposed CLI (partly implemented)
+
+Implemented: `doctor`, `import`, `analyze`, `discover` (local catalog), `status`, `retry`, `run`, `digest`. `setup` and the no-argument interactive entry arrive in M1. The remainder follows the [UX roadmap](UX_PROPOSAL.md#phased-plan).
 ```
 knowquarry init
 knowquarry doctor
@@ -45,9 +48,11 @@ knowquarry schedule install
 knowquarry schedule remove
 knowquarry eval run --dataset PATH
 ```
-Default commands should be safe to repeat. `run --days` explicitly backfills a window; scheduled run uses the persisted discovery watermark with overlap. Require explicit `--force` or equivalent to create a fresh analysis of identical inputs. `doctor` checks installed versions, JS runtime/EJS requirements where applicable, filesystem and agent availability without exposing tokens.
+Default commands should be safe to repeat. `run --days` explicitly backfills a window; scheduled run uses the persisted discovery watermark with overlap. Require explicit `--force` or equivalent to create a fresh analysis of identical inputs. `doctor` checks installed versions, filesystem and agent availability without exposing tokens.
 
 ## Example configuration
+
+The actual file is TOML at `~/.config/knowquarry/config.toml`, written by the setup wizard. The fields below are the proposed long-term shape; M1 implements the workspace, runtime, model, profile and output language.
 ```yaml
 version: 1
 channels:

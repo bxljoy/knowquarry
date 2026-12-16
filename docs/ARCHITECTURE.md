@@ -85,8 +85,8 @@ Estimate input size conservatively using runtime capability and reserve output h
 
 ## Persistence and file layout
 ```
+~/.config/knowquarry/config.toml   # application configuration, outside the workspace
 <workspace>/
-  config.yaml
   state.sqlite3
   sources/youtube/<video-id>/<raw-hash>/
     metadata.json

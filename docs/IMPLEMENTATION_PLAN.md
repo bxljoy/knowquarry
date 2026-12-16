@@ -44,7 +44,8 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [ ] **V1:** run weekly `run` with model runtimes: tasks per run, no automatic model retries, stop on quota exhaustion.
 - [ ] **V1:** run a permitted live pilot and record usage, and cost only where the provider bills per call.
 - [ ] **Deferred:** implement opt-in macOS scheduler, removal and missed-run recovery. Require macOS CI when scheduler work starts.
-- [ ] **Deferred:** revisit remote subscriptions, discovery overlap and pagination if permitted. Add queue-driven versioned reanalysis and a richer digest when reviewed notes justify them.
+- [ ] **Moved to Usability M3:** remote subscriptions, discovery overlap and pagination.
+- [ ] **Deferred:** add queue-driven versioned reanalysis and a richer digest when reviewed notes justify them.
 
 ## Phase 4 — open-source release and portfolio · 0.1.0 preview prep
 
@@ -54,6 +55,17 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Prepare the release workflow and separate trusted-publishing approval for the approved preview scope. [Publishing procedure](PUBLISHING.md)
 - [ ] **Release gate:** merge release prep, configure the pending PyPI publisher, then separately authorize the tag and publisher approval.
 - [ ] **V1 gate:** satisfy full [release acceptance](SPEC.md#release-acceptance), including runtime and human quality checks. Document scheduler installation when that feature ships.
+
+## Usability — interactive experience · approved 2026-12-16
+
+See the [interactive experience](UX_PROPOSAL.md). Collection may be scheduled; model execution is always user-initiated.
+
+- [x] **M0:** source access research and [ADR 0006](adr/0006-source-access.md): discovery separate from acquisition.
+- [ ] **M1:** setup wizard, `config.toml`, environment detection and a minimal dashboard. Offline UI tests and clean-wheel install tests.
+- [ ] **M2:** source library, file picker, analysis consent, progress and note access.
+- [ ] **M3:** subscriptions, incremental discovery and permitted acquisition.
+- [ ] **M4:** user-initiated batch analysis and weekly digests in the UI.
+- [ ] **M5:** optional collection-only scheduler.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.

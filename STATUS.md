@@ -1,3 +1,9 @@
+# Usability · M0 in review
+
+**Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
+
+M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery (YouTube Data API, user-supplied key) from acquisition (local and creator-provided transcripts). KnowQuarry won't run YouTube downloaders. M1, onboarding and configuration, comes next.
+
 # Phase 4 · merged
 
 **0.1.0 local-first preview merged.** [PR #6](https://github.com/bxljoy/knowquarry/pull/6) was merged into `main` on 2026-12-15 (a8a2045). The [release review](docs/RELEASE_REVIEW.md) records package checks, compatibility and the outstanding V1 gates. The maintainer approved the preview release scope on 2026-12-15. GitHub Releases and PyPI are the chosen destinations. [Publishing prep](docs/PUBLISHING.md) is in review. Tagging and PyPI approval remain separate steps.
