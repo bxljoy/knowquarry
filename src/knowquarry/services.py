@@ -8,12 +8,15 @@ import os
 import platform
 import re
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import codex
-from .archive import Failure, bounded, inside
+from .analysis import analyze
+from .archive import Failure, bounded, digest, ingest, inside
 
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKERS = ("sources", "analyses", "weekly.sqlite3", "digests")
@@ -34,6 +37,33 @@ class Note:
     coverage: str
     runtime: str
     modified: datetime
+
+
+@dataclass(frozen=True)
+class Source:
+    source_id: str
+    title: str
+    language: str
+    caption_type: str
+    note: Note | None
+
+
+@dataclass(frozen=True)
+class ImportRequest:
+    path: Path
+    title: str | None = None
+    origin: str | None = None
+    language: str | None = None
+    caption_type: str = "unknown"
+
+
+@dataclass(frozen=True)
+class PreviewRequest:
+    source_id: str
+    profile: str
+    timeout: float
+    provider: str = field(default="mock", init=False)
+    candidate: None = field(default=None, init=False)
 
 
 @dataclass(frozen=True)
@@ -102,7 +132,7 @@ def recent_notes(root, limit=10):
     if analyses.is_symlink() or not analyses.is_dir():
         return notes
     for source in analyses.iterdir():
-        if not HEX.fullmatch(source.name):
+        if not HEX.fullmatch(source.name) or source.is_symlink() or not source.is_dir():
             continue
         try:
             meta = _json(inside(root, "sources", "local", source.name, "metadata.json"))
@@ -131,6 +161,91 @@ def recent_notes(root, limit=10):
                 continue
     notes.sort(key=lambda n: n.modified, reverse=True)
     return notes[:limit]
+
+
+def workspace_root(path):
+    if path.is_symlink():
+        raise Failure("Unsafe workspace path")
+    root = path.resolve()
+    if not root.is_dir():
+        raise Failure("Workspace folder is unavailable. Check Settings.")
+    return root
+
+
+def list_sources(workspace):
+    root = workspace_root(workspace)
+    local = inside(root, "sources", "local")
+    if not local.exists():
+        return []
+    latest = {}
+    for note in recent_notes(root, limit=None):
+        latest.setdefault(note.path.parent.parent.name, note)
+    sources = []
+    for folder in local.iterdir():
+        if not HEX.fullmatch(folder.name):
+            continue
+        source_id = f"local:{folder.name}"
+        try:
+            raw = bounded(inside(local, folder.name, "metadata.json"))
+            checksums = _json(inside(local, folder.name, "checksums.json"))
+            meta = json.loads(raw)
+            if (
+                checksums.get("metadata.json") != digest(raw)
+                or meta.get("source_id") != source_id
+                or not isinstance(meta.get("title"), str)
+            ):
+                continue
+            language = meta.get("language")
+            caption_type = meta.get("caption_type")
+            sources.append(
+                Source(
+                    source_id,
+                    meta["title"],
+                    language if isinstance(language, str) else "—",
+                    caption_type if caption_type in ("manual", "auto") else "unknown",
+                    latest.get(folder.name),
+                )
+            )
+        except (Failure, OSError, ValueError, AttributeError):
+            continue
+    return sorted(
+        sources, key=lambda source: (source.title.casefold(), source.source_id)
+    )
+
+
+def import_file(workspace, request: ImportRequest):
+    return ingest(workspace_root(workspace), request)["source_id"]
+
+
+def preview_source(workspace, request: PreviewRequest):
+    root = workspace_root(workspace)
+    outcome = analyze(root, request)
+    return Path(outcome["directory"]) / "learning-notes.md", outcome["coverage"]
+
+
+def open_note(workspace, path):
+    root = workspace_root(workspace)
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        raise Failure("Note is not in this workspace") from None
+    if (
+        len(parts) != 4
+        or parts[0] != "analyses"
+        or any(not HEX.fullmatch(part) for part in parts[1:3])
+        or parts[3] != "learning-notes.md"
+        or not inside(root, *parts).is_file()
+    ):
+        raise Failure("Archived note is unavailable")
+    opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+    if opener is None:
+        raise Failure("No system file opener found. Open the note path directly.")
+    subprocess.Popen(
+        [opener, str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def workspace_summary(path):

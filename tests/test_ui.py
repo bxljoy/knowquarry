@@ -6,10 +6,23 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from threading import Event
 
-from textual.widgets import Checkbox, DataTable, Input, RadioButton, Select, Static
+import pytest
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    DirectoryTree,
+    Input,
+    RadioButton,
+    Select,
+    Static,
+)
 
 from knowquarry import codex, config, services
+from knowquarry.archive import Failure
+from knowquarry.library_ui import ImportScreen, LibraryScreen
 from knowquarry.services import Check
 from knowquarry.ui import (
     ConfirmReplace,
@@ -191,7 +204,7 @@ def test_existing_config_opens_dashboard_with_notes(tmp_path):
         assert isinstance(app.screen, DashboardScreen)
         assert "1 source · 1 recent note" in text(app, "#counts")
         table = app.screen.query_one("#notes", DataTable)
-        assert table.row_count == 1 and table.get_row_at(0)[:3] == [
+        assert table.row_count == 1 and list(map(str, table.get_row_at(0)[:3])) == [
             "A recorded talk",
             "complete",
             "codex",
@@ -361,3 +374,142 @@ def test_doctor_output_is_backward_compatible(tmp_path):
         "optional_on_path",
     }
     assert Path(tmp_path / "ws").is_dir()
+
+
+def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    # Even saved remote preferences must not turn a preview into a remote call.
+    config.save(
+        config.Config(workspace=workspace, runtime="codex", model="test-model"),
+        location,
+    )
+    archived = tmp_path / "captions.vtt"
+    archived.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nOffline exercise.\n")
+    fake, _ = probes()
+    opened = []
+    started, release = Event(), Event()
+    run_preview = services.preview_source
+
+    def wait_then_preview(root, request):
+        started.set()
+        assert release.wait(5)
+        return run_preview(root, request)
+
+    monkeypatch.setattr(services, "preview_source", wait_then_preview)
+    monkeypatch.setattr(
+        services, "open_note", lambda root, path: opened.append((root, path))
+    )
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        assert isinstance(app.screen, LibraryScreen)
+        assert "No transcripts" in text(app, "#library-status")
+        assert app.screen.query_one("#library-preview", Button).disabled
+        await pilot.click("#library-import")
+        assert isinstance(app.screen, ImportScreen)
+        picker = app.screen.query_one("#file-picker", DirectoryTree)
+        picker.post_message(DirectoryTree.FileSelected(picker.root, archived))
+        await pilot.pause()
+        assert app.screen.query_one("#import-path", Input).value == str(archived)
+        app.screen.query_one("#import-title", Input).value = "[bold] example"
+        app.screen.query_one("#import-language", Input).value = "en"
+        app.screen.query_one("#import-origin", Input).value = "Publisher copy"
+        app.screen.query_one("#import-caption", Select).value = "manual"
+        await pilot.click("#import-confirm")
+        await pilot.pause()
+        assert isinstance(app.screen, LibraryScreen)
+        table = app.screen.query_one("#sources", DataTable)
+        assert [str(cell) for cell in table.get_row_at(0)] == [
+            "[bold] example",
+            "en",
+            "manual",
+            "—",
+        ]
+        await pilot.click("#library-preview")
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            assert "Running offline preview" in text(app, "#library-status")
+            assert app.screen.query_one("#library-preview", Button).disabled
+            await pilot.press("escape")
+            assert isinstance(app.screen, LibraryScreen)
+        finally:
+            release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Offline preview ready" in text(app, "#library-status")
+        assert str(table.get_row_at(0)[-1]) == "partial · mock"
+        await pilot.click("#library-open")
+        assert len(opened) == 1
+        await pilot.press("escape")
+        assert isinstance(app.screen, DashboardScreen)
+        assert "1 source · 1 recent note" in text(app, "#counts")
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    root, note = opened[0]
+    assert root == workspace
+    assert "Extracts only" in note.read_text()
+    assert json.loads((note.parent / "manifest.json").read_bytes())["runtime"] == "mock"
+    assert not (workspace / ".knowquarry").exists()
+    (original,) = workspace.glob("sources/local/*/original.vtt")
+    assert original.read_bytes() == archived.read_bytes()
+    assert (
+        json.loads((original.parent / "metadata.json").read_bytes())["origin"]
+        == "Publisher copy"
+    )
+
+
+def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    source = tmp_path / "existing.txt"
+    source.write_text("Synthetic transcript.")
+    services.import_file(workspace, services.ImportRequest(source))
+    fake, _ = probes()
+
+    def fail_preview(_root, _request):
+        raise Failure("Runtime timeout")
+
+    monkeypatch.setattr(services, "preview_source", fail_preview)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-import")
+        await pilot.click("#import-confirm")
+        assert "absolute path" in text(app, "#import-error")
+        await pilot.press("escape")
+        await pilot.click("#library-preview")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Runtime timeout" in text(app, "#library-status")
+        assert not app.screen.query_one("#library-preview", Button).disabled
+        assert app.screen.query_one("#library-open", Button).disabled
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+
+
+def test_open_note_uses_system_opener_only_for_a_local_archive_path(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "ws"
+    existing_workspace(workspace)
+    (note,) = workspace.glob("analyses/*/*/learning-notes.md")
+    outside = tmp_path / "outside.md"
+    outside.write_text("Not an archived note")
+    calls = []
+    monkeypatch.setattr(services.shutil, "which", lambda program: f"/fake/{program}")
+    monkeypatch.setattr(
+        services.subprocess, "Popen", lambda argv, **_: calls.append(argv)
+    )
+    services.open_note(workspace, note)
+    assert len(calls) == 1 and calls[0][1:] == [str(note)]
+    with pytest.raises(Failure, match="not in this workspace"):
+        services.open_note(workspace, outside)
+    note.unlink()
+    note.symlink_to(outside)
+    with pytest.raises(Failure, match="Unsafe workspace path"):
+        services.open_note(workspace, note)
+    assert len(calls) == 1
