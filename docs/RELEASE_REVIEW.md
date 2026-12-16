@@ -24,7 +24,7 @@ The [synthetic weekly demo](../examples/local-week.sh) exercises discovery, mock
 |---|---|
 | macOS arm64, CPython 3.12.16 | Built wheel and source archive, rebuilt the wheel from the archive, installed, ran the public demo, and uninstalled in an isolated environment. |
 | Ubuntu, CPython 3.12 | Required offline repository CI runs lint, tests and the synthetic demo. |
-| Ubuntu, CPython 3.11 and macOS, CPython 3.12 | Additional CI jobs on every push and PR run the installed CLI test suite. The macOS job also builds the sdist and wheel, installs the wheel into a clean environment, replays the synthetic demo and uninstalls. |
+| Ubuntu, CPython 3.11 and macOS, CPython 3.12 | Additional CI jobs run the installed CLI test suite. The Ubuntu job runs on every push and PR. The macOS job runs on PRs and tags, and also builds the sdist and wheel, installs the wheel into a clean environment, replays the synthetic demo and uninstalls. |
 | Windows | The weekly lock uses POSIX flock. Windows compatibility is outside this preview. |
 
 Hatchling 1.33.0 produced a source archive with 17 members and a wheel with 15 members. Archive inspection checked package metadata, MIT license, skill and profiles. The wheel reconstructed from the source archive was byte-identical to the checkout build. The fresh install required no dependency downloads. The second synthetic run processed zero jobs and kept the same digest revision. Uninstall removed both the executable and package import.

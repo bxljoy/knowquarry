@@ -23,16 +23,8 @@ jobs:
         run: uv run --no-sync sh examples/local-week.sh
 
   compatibility:
-    name: Compatibility (${{ matrix.os }}, Python ${{ matrix.python }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.11"
-          - os: macos-latest
-            python: "3.12"
-    runs-on: ${{ matrix.os }}
+    name: Compatibility (ubuntu-latest, Python 3.11)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,17 +34,35 @@ jobs:
           version: "0.13.9"
       - name: Install package and run tests
         run: |
-          uv sync --locked --no-editable --python "${{ matrix.python }}"
+          uv sync --locked --no-editable --python 3.11
+          uv run --no-sync python -m pytest -q
+
+  # macOS runners are often unavailable for 15+ minutes. Run this job on PRs
+  # and tags only: merged commits already passed it on their PR, so a push to
+  # a branch would only repeat it.
+  macos:
+    name: Compatibility (macos-latest, Python 3.12)
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - name: Install package and run tests
+        run: |
+          uv sync --locked --no-editable --python 3.12
           uv run --no-sync python -m pytest -q
       # Release acceptance starts from a clean macOS install (docs/SPEC.md).
       # uv build makes the wheel from the sdist, so files missing from the
       # sdist include list fail here.
       - name: Build, install and replay the demo from a clean environment
-        if: runner.os == 'macOS'
         run: |
           out="$RUNNER_TEMP/smoke"
           uv build -o "$out/dist"
-          uv venv --python "${{ matrix.python }}" "$out/venv"
+          uv venv --python 3.12 "$out/venv"
           uv pip install --python "$out/venv/bin/python" --no-deps "$out"/dist/*.whl
           cd "$out"
           PATH="$out/venv/bin:$PATH" sh "$GITHUB_WORKSPACE/examples/local-week.sh"
