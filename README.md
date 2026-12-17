@@ -84,8 +84,9 @@ The [Phase 3 walkthrough](docs/PHASE_3.md) provides a self-contained synthetic e
 
 ## Development
 
-Run `uv sync --locked --no-editable --python 3.12` to install the test environment.
-Run `uv run --no-sync python -m pytest -q`, `uv run --no-sync ruff check src tests`
+Run `uv sync --locked --python 3.12` for an editable install: tests then run directly
+against `src/`, with the skill and profiles read from the checkout. CI tests the built
+wheel instead; add `--no-editable` to reproduce that. Run `uv run --no-sync python -m pytest -q`, `uv run --no-sync ruff check src tests`
 and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workflows/local.yml)
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.

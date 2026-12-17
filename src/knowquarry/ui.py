@@ -34,11 +34,10 @@ from textual.widgets import (
     Static,
 )
 
-from . import codex, config, services
+from . import codex, config, resources, services
 from .archive import Failure
 from .library_ui import LibraryScreen
 
-PACKAGE = Path(__file__).parent
 EVALUATED_MODEL = "gpt-6.2-sol"  # The model used in the v1 Codex evaluations.
 LANGUAGES = [
     ("Same as the source", "source"),
@@ -86,7 +85,9 @@ class Probes:
 
 def profile_focus(name):
     try:
-        return json.loads((PACKAGE / "profiles" / f"{name}.yaml").read_text())["focus"]
+        return json.loads((resources.profiles_dir() / f"{name}.yaml").read_text())[
+            "focus"
+        ]
     except (OSError, ValueError, KeyError):
         return ""
 

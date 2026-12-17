@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import claude_code, codex, runtime
+from . import claude_code, codex, resources, runtime
 from .archive import (
     Failure,
     bounded,
@@ -106,10 +106,11 @@ def _analyze(root, args, adapter, options):
     config = Settings(args.profile, args.timeout)
     meta, rows = load(root, args.source_id)
     skill = "\n".join(
-        (PACKAGE / "skill" / name).read_text() for name in ("SKILL.md", "contract.md")
+        (resources.skill_dir() / name).read_text()
+        for name in ("SKILL.md", "contract.md")
     )
     profile = json.loads(
-        (PACKAGE / "profiles" / (config.profile + ".yaml")).read_bytes()
+        (resources.profiles_dir() / (config.profile + ".yaml")).read_bytes()
     )
     output_language = getattr(args, "output_language", "source")
     if output_language != "source":
