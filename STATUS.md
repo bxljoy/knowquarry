@@ -2,11 +2,11 @@
 
 **Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
 
-M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery (YouTube Data API, user-supplied key) from acquisition (local and creator-provided transcripts). KnowQuarry won't run YouTube downloaders.
+M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0006-source-access.md) separate discovery from acquisition. The [2026-12-17 amendment](docs/adr/0006-source-access.md#amendment-2026-12-17-yt-dlp-acquisition-no-data-api) drops the Data API and makes the user's own yt-dlp, invoked for subtitles only, the first YouTube provider ([reassessment](research/yt-dlp-reassessment.md)).
 
 M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls.
 
-The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Its Queue view shows saved offline jobs, attempts and failures, opens their notes, and requeues failed or waiting profiles without starting work. M3 subscriptions remain gated by ADR 0006; model-backed batches remain in M4.
+The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Its Queue view shows saved offline jobs, attempts and failures, opens their notes, and requeues failed or waiting profiles without starting work. M3.1 single-video YouTube subtitle acquisition is in progress; subscriptions follow in M3.2–M3.3; model-backed batches remain in M4.
 
 # Phase 4 · merged
 
