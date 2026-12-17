@@ -252,10 +252,13 @@ class Tooling:
         }
 
 
+DEFAULT_LANGUAGE = "en"
+
+
 @dataclass(frozen=True)
 class Request:
     url: str
-    language: str | None = None
+    language: str | None = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -554,88 +557,106 @@ def _tracks(entries):
     }
 
 
-def _translated(formats):
-    """True if any format URL asks YouTube to machine-translate the track."""
+def _matches(key, wanted):
+    key, wanted = key.lower(), wanted.lower()
+    return key == wanted or key.startswith(wanted + "-") or wanted.startswith(key + "-")
+
+
+def _native_vtt(key, formats):
+    """Use only the actual native VTT rendition, not a translated sibling."""
+    base = key.removesuffix("-orig")
+    if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", base):
+        return []
+    native = []
     for entry in formats:
-        url = entry.get("url") if isinstance(entry, dict) else None
-        if isinstance(url, str) and "tlang" in parse_qs(urlsplit(url).query):
-            return True
-    return False
+        if (
+            not isinstance(entry, dict)
+            or entry.get("ext") != "vtt"
+            or not isinstance(entry.get("url"), str)
+        ):
+            continue
+        try:
+            query = parse_qs(urlsplit(entry["url"]).query, keep_blank_values=True)
+        except ValueError:
+            continue
+        if "tlang" in query or any(
+            not _matches(lang, base) for lang in query.get("lang", [])
+        ):
+            continue
+        native.append(entry)
+    return native
 
 
-def _has_vtt(formats):
-    return any(isinstance(f, dict) and f.get("ext") == "vtt" for f in formats)
+def _native_tracks(info, field):
+    return {
+        key: native
+        for key, entries in _tracks(info.get(field)).items()
+        if (native := _native_vtt(key, entries))
+    }
 
 
-def _name(formats):
-    for entry in formats:
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            return entry["name"][:200]
-    return None
+def archive_matches_language(metadata, wanted):
+    language = metadata.get("language")
+    if not isinstance(language, str) or not language:
+        return False
+    if wanted is None:
+        wanted = (metadata.get("acquisition") or {}).get("original_language")
+    return isinstance(wanted, str) and _matches(language, wanted)
 
 
-def _matches(key, language):
-    key, language = key.lower(), language.lower()
-    return (
-        key == language
-        or key.startswith(language + "-")
-        or ("-" in language and key == language.split("-")[0])
+def _original_language(info, automatic):
+    marked = {
+        key.removesuffix("-orig").lower() for key in automatic if key.endswith("-orig")
+    }
+    native = {key.removesuffix("-orig").lower() for key in automatic}
+    spoken = info.get("language")
+    if (
+        not isinstance(spoken, str)
+        or not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", spoken)
+        or spoken.lower() in ("und", "mul", "zxx")
+    ):
+        spoken = None
+    candidates = marked or native
+    if len(marked) <= 1:
+        if spoken and (
+            not candidates or any(_matches(tag, spoken) for tag in candidates)
+        ):
+            return spoken
+        if not spoken and len(candidates) == 1:
+            return next(iter(candidates))
+    raise AcquisitionError(
+        Code.NO_SUBTITLES,
+        "The original language is unknown or conflicts with the subtitle tracks. Choose an explicit subtitle language.",
     )
 
 
-def choose_track(info, language=None):
-    """A manual track first, then the original-language automatic track.
-
-    Never a machine translation. Without an explicit language, the video's own language
-    is preferred, then English, then the original automatic track.
-    """
-    manual = {k: v for k, v in _tracks(info.get("subtitles")).items() if _has_vtt(v)}
-    automatic = _tracks(info.get("automatic_captions"))
-    originals = {}
-    for key, formats in automatic.items():
-        if _translated(formats) or not _has_vtt(formats):
-            continue
-        base = key.removesuffix("-orig")
-        if key.endswith("-orig") or base not in originals:
-            originals[base] = (key, formats)
-
-    def find(wanted):
-        for key in sorted(manual, key=lambda k: (k.lower() != wanted.lower(), k)):
-            if _matches(key, wanted):
-                return Track(key, key, "manual", _name(manual[key]))
-        for base in sorted(originals, key=lambda k: (k.lower() != wanted.lower(), k)):
-            if _matches(base, wanted):
-                key, formats = originals[base]
-                return Track(key, base, "auto", _name(formats))
-        return None
-
-    if language:
-        track = find(language)
-        if track:
-            return track
-    else:
-        spoken = info.get("language") if isinstance(info.get("language"), str) else None
-        for wanted in filter(None, (spoken, "en")):
-            track = find(wanted)
-            if track:
-                return track
-        if len(originals) == 1:
-            base, (key, formats) = next(iter(originals.items()))
-            return Track(key, base, "auto", _name(formats))
-        if len(manual) == 1:
-            key = next(iter(manual))
-            return Track(key, key, "manual", _name(manual[key]))
-    available = sorted(set(manual) | {f"{base} (automatic)" for base in originals})
-    if not available:
-        raise AcquisitionError(
-            Code.NO_SUBTITLES,
-            "This video has no manual or original-language automatic subtitles.",
+def choose_track(info, language=DEFAULT_LANGUAGE):
+    """Choose native manual, then native automatic, without cross-language fallback."""
+    manual = _native_tracks(info, "subtitles")
+    automatic = _native_tracks(info, "automatic_captions")
+    wanted = language if language is not None else _original_language(info, automatic)
+    for pool, kind in ((manual, "manual"), (automatic, "auto")):
+        ranked = sorted(
+            pool,
+            key=lambda key: (
+                key.removesuffix("-orig").lower() != wanted.lower(),
+                not key.endswith("-orig"),
+                key,
+            ),
         )
-    wanted = f" in {language}" if language else ""
+        for key in ranked:
+            base = key.removesuffix("-orig")
+            if _matches(base, wanted):
+                name = pool[key][0].get("name")
+                return Track(
+                    key, base, kind, name[:200] if isinstance(name, str) else None
+                )
+    available = sorted(
+        set(manual) | {f"{key.removesuffix('-orig')} (automatic)" for key in automatic}
+    )
     raise AcquisitionError(
         Code.NO_SUBTITLES,
-        f"No usable subtitles{wanted}. Available: {', '.join(available)[:300]}. "
-        "Choose one of these languages.",
+        f"No usable native subtitles in {wanted}. Available: {', '.join(available)[:300] or 'none'}.",
     )
 
 
@@ -775,6 +796,8 @@ def download(tooling, info_path, track, work, env, cancel=None, *, collecting=Fa
 
 def subtitle_language(language):
     language = (language or "").strip() or None
+    if language and language.lower() == "original":
+        return None
     if language is not None and not re.fullmatch(
         r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language
     ):
@@ -827,7 +850,7 @@ def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
         env = environment(task / "home")
         work = task / "work"
         collecting = filter_video is not None
-        info, raw_info = extract(tooling, url, work, env, cancel, collecting=collecting)
+        info, _ = extract(tooling, url, work, env, cancel, collecting=collecting)
         if info.get("id") != vid or info.get("_type", "video") != "video":
             raise AcquisitionError(
                 Code.EXTRACTION_FAILED,
@@ -843,29 +866,21 @@ def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
                 Code.NOT_READY,
                 "This live stream is upcoming, ongoing or still processing. Try again later.",
             )
-        if collecting and language is None:
-            # Original-language preference must not silently fall back to another language.
-            spoken = info.get("language")
-            originals = {
-                key.removesuffix("-orig")
-                for key, formats in _tracks(info.get("automatic_captions")).items()
-                if not _translated(formats) and _has_vtt(formats)
-            }
-            language = (
-                spoken
-                if isinstance(spoken, str) and spoken
-                else next(iter(originals))
-                if len(originals) == 1
-                else None
-            )
-            if language is None:
-                raise AcquisitionError(
-                    Code.NO_SUBTITLES,
-                    "The original subtitle language could not be verified.",
-                )
         track = choose_track(info, language)
+        try:
+            original = _original_language(
+                info, _native_tracks(info, "automatic_captions")
+            )
+        except AcquisitionError:
+            original = None
+        field = "subtitles" if track.kind == "manual" else "automatic_captions"
+        native = _native_vtt(track.key, info[field][track.key])
+        info.pop("requested_subtitles", None)
+        info["subtitles"] = {}
+        info["automatic_captions"] = {}
+        info[field] = {track.key: native}
         info_path = task / "info.json"
-        info_path.write_bytes(raw_info)
+        info_path.write_text(json.dumps(info), encoding="utf-8")
         raw = download(
             tooling, info_path, track, work, env, cancel, collecting=collecting
         )
@@ -893,6 +908,7 @@ def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
             "tool": "yt-dlp",
             "tool_version": tooling.version,
             "track": track.key,
+            "original_language": original,
             "track_name": _text(track.name, 200),
             "subtitle_format": "vtt",
             "acquired_at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
@@ -903,6 +919,13 @@ def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
     if folder.exists():
         # Same bytes as an earlier import or acquisition: keep that record unchanged.
         meta, _ = archive.load(root, "local:" + key)
+        if not isinstance(meta.get("language"), str) or not _matches(
+            meta["language"], track.language
+        ):
+            raise AcquisitionError(
+                Code.INVALID_SUBTITLE,
+                "These subtitle bytes already belong to an archive with a different or unknown language. The existing archive was kept unchanged.",
+            )
         return _outcome(folder, meta, already=True)
     try:
         archive.artifacts(raw, {**fields, "source_id": "", "raw_sha256": key})
@@ -942,6 +965,8 @@ def list_uploads(tooling, url, limit, cancel=None):
                 *NO_RETRIES,
                 "--yes-playlist",
                 "--flat-playlist",
+                "--extractor-args",
+                "youtubetab:approximate_date",
                 "--abort-on-error",
                 "--playlist-end",
                 str(limit + 1),
@@ -1016,6 +1041,9 @@ def list_uploads(tooling, url, limit, cancel=None):
                 "duration": item.get("duration"),
                 "live_status": item.get("live_status"),
                 "published_on": _published(item),
+                "approx_timestamp": item.get("timestamp")
+                if type(item.get("timestamp")) is int
+                else None,
             }
             if vid not in entries or kind == "short":
                 entries[vid] = row

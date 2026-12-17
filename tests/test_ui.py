@@ -843,6 +843,8 @@ def make_queue(tmp_path, workspace, rows):
 async def visit_queue(app, pilot):
     await pilot.click("#dashboard-library")
     await pilot.click("#library-more")
+    app.screen.query_one("#library-queue").scroll_visible(immediate=True)
+    await pilot.pause()
     await pilot.click("#library-queue")
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -1523,7 +1525,8 @@ def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
         await pilot.pause(0.25)
         form.query_one("#subscription-url", Input).value = "@Example"
         form.query_one("#subscription-lookback", Select).value = 14
-        form.query_one("#subscription-language", Input).value = "fr"
+        form.query_one("#subtitle-choice", Select).value = "other"
+        form.query_one("#subtitle-other", Input).value = "fr"
         form.query_one("#subscription-min", Input).value = "45"
         form.query_one("#subscription-max", Input).value = "15"
         await pilot.click("#subscription-save")
@@ -1546,7 +1549,7 @@ def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
         }
         await pilot.click("#subscriptions-edit")
         assert app.screen.query_one("#subscription-url", Input).disabled
-        assert app.screen.query_one("#subscription-language", Input).value == "fr"
+        assert app.screen.query_one("#subtitle-other", Input).value == "fr"
         app.screen.query_one("#subscription-enabled", Select).value = False
         await pilot.click("#subscription-save")
         assert app.screen.query_one("#subscriptions-scan", Button).disabled
@@ -1603,7 +1606,7 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
                     "upload_date": now.strftime("%Y%m%d"),
                 }
             )
-            is None
+            == "en"
         )
         return {
             "source_id": services.import_file(
@@ -1633,9 +1636,9 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
         assert "elapsed" in text(app, "#collect-stage") and "%" not in text(
             app, "#collect-stage"
         )
-        assert "Discovered: 2" in text(app, "#collect-summary")
-        assert "Collected: 1" in text(app, "#collect-summary")
-        assert "Candidate checks planned this run: 2" in text(app, "#collect-summary")
+        assert "Entries enumerated this run: 2" in text(app, "#collect-summary")
+        assert "Newly collected: 1" in text(app, "#collect-summary")
+        assert "Verified in-window videos: 1" in text(app, "#collect-summary")
         await pilot.press("escape", "ctrl+q")
         assert isinstance(app.screen, CollectionScreen) and app.screen.busy
         await pilot.click("#collect-cancel")
@@ -1689,7 +1692,7 @@ def test_subscription_collection_selected_channel_reports_rate_limit(
         await pilot.click("#collect-start")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert "Collection stopped" in text(app, "#collect-stage")
+        assert "Collection blocked" in text(app, "#collect-stage")
         assert "rate-limiting" in text(app, "#collect-summary")
         assert "Incomplete scans: 1" in text(app, "#collect-summary")
         await pilot.click("#collect-library")
@@ -1743,3 +1746,64 @@ def test_subscription_missing_tool_offers_setup_without_installing(
         await app.workers.wait_for_complete()
 
     asyncio.run(drive(app, steps))
+
+
+def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path):
+    app, workspace = queue_app(tmp_path)
+    first, second, kept = ["A transcript", "B transcript", "C transcript"]
+    ids = make_queue(
+        tmp_path,
+        workspace,
+        [(title, "general", "2026-12-17") for title in (first, second, kept)],
+    )
+    note = services.analyze_source(
+        workspace, services.AnalysisRequest(ids[first], "general", 10)
+    )
+    kept_note = services.analyze_source(
+        workspace, services.AnalysisRequest(ids[kept], "general", 10)
+    )
+    with weekly.workspace_state(workspace) as db, db:
+        db.execute(
+            "UPDATE jobs SET state='completed', note=? WHERE source_id=?",
+            (str(note.path.relative_to(workspace)), ids[first]),
+        )
+
+    async def menu(app, pilot, action):
+        await pilot.click("#library-more")
+        item = app.screen.query_one(f"#library-{action}")
+        item.scroll_visible(immediate=True)
+        await pilot.pause()
+        assert await pilot.click(item)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await menu(app, pilot, "delete-note")
+        assert note.path.exists()
+        await pilot.click("#library-keep")
+        assert note.path.exists()
+        await menu(app, pilot, "delete-note")
+        await pilot.click("#library-confirm-removal")
+        assert not note.path.exists()
+        assert app.screen.query_one(DataTable).row_count == 3
+        assert not any(
+            job["source_id"] == ids[first] for job in weekly.snapshot(workspace)
+        )
+        await menu(app, pilot, "delete-many")
+        from textual.widgets import SelectionList
+
+        selected = app.screen.query_one(SelectionList)
+        selected.select(ids[first]).select(ids[second])
+        await pilot.pause()
+        await pilot.click("#library-multi-review")
+        assert app.screen.query_one("#library-confirm-removal")
+        await pilot.click("#library-confirm-removal")
+        assert app.screen.query_one(DataTable).row_count == 1
+        assert "Moved to Library Trash" in text(app, "#library-status")
+
+    asyncio.run(drive(app, steps, size=(80, 24)))
+    assert kept_note.path.exists()
+    assert [job["source_id"] for job in weekly.snapshot(workspace)] == [ids[kept]]
+    assert len(list((workspace / ".trash").glob("*/sources/local/*/original.txt"))) == 2
+    assert (
+        len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 1
+    )

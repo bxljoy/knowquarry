@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_code, codex, collection, weekly, youtube
+from . import claude_code, codex, collection, library_data, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 
@@ -48,6 +48,7 @@ class Source:
     language: str
     caption_type: str
     note: Note | None
+    video_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,12 +168,15 @@ def _json(path, limit=512_000):
     return json.loads(bounded(path, limit))
 
 
-def recent_notes(root, limit=10):
+def recent_notes(root, limit=10, *, source_key=None):
     notes = []
     analyses = root / "analyses"
     if analyses.is_symlink() or not analyses.is_dir():
         return notes
-    for source in analyses.iterdir():
+    folders = (
+        analyses.iterdir() if source_key is None else (inside(analyses, source_key),)
+    )
+    for source in folders:
         if not HEX.fullmatch(source.name) or source.is_symlink() or not source.is_dir():
             continue
         try:
@@ -244,6 +248,7 @@ def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
             root,
             url=url,
             expected_channels=expected_channels,
+            reuse_discovery=True,
             authorized=True,
             cancel=cancel,
             progress=progress,
@@ -252,9 +257,7 @@ def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
 
 def read_transcript(workspace, source_id):
     root = workspace_root(workspace)
-    if not source_id.startswith("local:") or not HEX.fullmatch(source_id[6:]):
-        raise Failure("Invalid source ID.")
-    folder = inside(root, "sources", "local", source_id[6:])
+    folder = inside(root, "sources", "local", _source_key(source_id))
     return checked_bundle(folder, "transcript.md")["transcript.md"].decode("utf-8")
 
 
@@ -283,6 +286,8 @@ def list_sources(workspace):
                 continue
             language = meta.get("language")
             caption_type = meta.get("caption_type")
+            video = meta.get("video") or {}
+            vid = video.get("id")
             sources.append(
                 Source(
                     source_id,
@@ -290,6 +295,11 @@ def list_sources(workspace):
                     language if isinstance(language, str) else "—",
                     caption_type if caption_type in ("manual", "auto") else "unknown",
                     latest.get(folder.name),
+                    vid
+                    if video.get("provider") == "youtube"
+                    and isinstance(vid, str)
+                    and youtube.VIDEO_ID.fullmatch(vid)
+                    else None,
                 )
             )
         except (Failure, OSError, ValueError, AttributeError):
@@ -433,6 +443,41 @@ def reveal_note(workspace, path):
         raise Failure("No system file browser found. Copy the path instead.")
     args = ["-R", str(path)] if sys.platform == "darwin" else [str(path.parent)]
     _launch_note_command([*command, *args])
+
+
+def _source_key(source_id):
+    if not source_id.startswith("local:") or not HEX.fullmatch(source_id[6:]):
+        raise Failure("Invalid source ID.")
+    return source_id[6:]
+
+
+def reveal_source(workspace, source_id):
+    directory = inside(
+        workspace_root(workspace), "sources", "local", _source_key(source_id)
+    )
+    command = _note_command("system")
+    if not directory.is_dir() or not command:
+        raise Failure("No source folder or system file browser is available.")
+    _launch_note_command([*command, str(directory)])
+
+
+def remove_sources(workspace, source_ids):
+    ids = tuple(source_ids)
+    for sid in ids:
+        _source_key(sid)
+    return library_data.move_to_trash(workspace_root(workspace), source_ids=ids)
+
+
+def source_notes(workspace, source_id):
+    return recent_notes(
+        workspace_root(workspace), limit=None, source_key=_source_key(source_id)
+    )
+
+
+def remove_note(workspace, path):
+    return library_data.move_to_trash(
+        workspace_root(workspace), note=note_path(workspace, path)
+    )
 
 
 def workspace_summary(path):

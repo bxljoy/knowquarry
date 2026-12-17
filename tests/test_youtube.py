@@ -96,7 +96,10 @@ if "--load-info-json" in argv:
     out = Path(argv[argv.index("--paths") + 1])
     for key in source:
         if pattern.fullmatch(key):
-            (out / f"subtitle.{key}.vtt").write_text(scenario["files"][key], newline="")
+            body = scenario["files"][key]
+            if scenario.get("unique_subtitles"):
+                body = body.rstrip() + " " + info["id"] + "\n"
+            (out / f"subtitle.{key}.vtt").write_text(body, newline="")
     sys.exit(0)
 sys.exit(3)
 """
@@ -111,10 +114,13 @@ def info(subtitles=None, automatic=None, **extra):
     def tracks(keys, query=""):
         return {
             key: [
-                {"ext": "json3", "url": f"https://example.invalid/t?lang={key}{query}"},
+                {
+                    "ext": "json3",
+                    "url": f"https://example.invalid/t?lang={key.removesuffix('-orig')}{query}",
+                },
                 {
                     "ext": "vtt",
-                    "url": f"https://example.invalid/t?lang={key}&fmt=vtt{query}",
+                    "url": f"https://example.invalid/t?lang={key.removesuffix('-orig')}&fmt=vtt{query}",
                     "name": f"{key} name",
                 },
             ]
@@ -223,14 +229,14 @@ def test_track_choice_prefers_manual_then_original_automatic_never_translation()
     assert pick(info(["en-GB"], []), "en").key == "en-GB"
     assert pick(info(["es"], ["en-orig"]), "es-419").key == "es"
     # Without -orig keys, an automatic track is original only if it isn't translated.
-    assert pick(info([], ["ja"], language=None)).key == "ja"
+    assert pick(info([], ["ja"], language=None), None).key == "ja"
     # The video's own language comes before English.
-    assert pick(info(["en", "pt-BR"], [], language="pt")).key == "pt-BR"
+    assert pick(info(["en", "pt-BR"], [], language="pt"), "pt").key == "pt-BR"
     with pytest.raises(youtube.AcquisitionError) as error:
         pick(info([], ["en-orig"]), "fr")  # fr exists only as a translation
     assert error.value.code == Code.NO_SUBTITLES
     assert "en (automatic)" in str(error.value) and "fr," not in str(error.value)
-    with pytest.raises(youtube.AcquisitionError, match="no manual or original"):
+    with pytest.raises(youtube.AcquisitionError, match="No usable native subtitles"):
         pick(info([], []))
 
 
@@ -289,6 +295,7 @@ def test_acquire_archives_original_subtitles_with_provenance(fake, tmp_path):
         "tool": "yt-dlp",
         "tool_version": "2026.12.12",
         "track": "en",
+        "original_language": "en",
         "track_name": "en name",
         "subtitle_format": "vtt",
         "acquired_at": "2026-12-17T09:30:00+00:00",
@@ -599,6 +606,7 @@ def full(vid, **extra):
 
 def discovery(fake, entries, videos=None, **extra):
     listing = {"_type": "playlist", "id": OWNER, "entries": entries}
+    extra.setdefault("unique_subtitles", True)
     return fake(
         listings={CHANNEL: listing, OWNER_URL: listing}, videos=videos or {}, **extra
     )
@@ -647,7 +655,7 @@ def test_channel_collection_filters_and_never_uses_analyzed_queue(tmp_path, fake
     assert result["remaining"] == 2
     assert weekly.snapshot(root) == [] and not (root / "analyses").exists()
     saved = next((root / "sources" / "local").iterdir())
-    assert (saved / "original.vtt").read_bytes() == MANUAL.encode()
+    assert (saved / "original.vtt").read_text().startswith(MANUAL.rstrip())
     requests = [
         argv
         for argv in calls(tool)
@@ -866,9 +874,9 @@ def test_discovery_block_leaves_checkpoint_and_does_not_contact_remaining_channe
     assert len([argv for argv in calls(tool) if "--flat-playlist" in argv]) == 1
 
 
-def test_default_collection_requires_original_language_without_fallback(tmp_path, fake):
+def test_explicit_original_collection_does_not_fall_back(tmp_path, fake):
     root = workspace(tmp_path)
-    collection.subscribe(root, CHANNEL, collection.Preferences())
+    collection.subscribe(root, CHANNEL, collection.Preferences(language=None))
     vid = "video000001"
     original_ar = info(
         ["en"],
@@ -886,3 +894,256 @@ def test_default_collection_requires_original_language_without_fallback(tmp_path
     assert result["completed"] == 1
     (download,) = [argv for argv in calls(tool) if "--load-info-json" in argv]
     assert download[download.index("--sub-langs") + 1] == r"ar\-orig"
+
+
+def test_english_default_ignores_arabic_original_and_translated_native_labels(
+    fake, tmp_path
+):
+    sample = info(["en"], ["en-orig", "ar-orig", "ar"], language="ar")
+    sample["subtitles"]["en"][1]["url"] += "&tlang=en"
+    sample["automatic_captions"]["ar"][1]["url"] = (
+        "https://example.invalid/t?lang=en&tlang=ar"
+    )
+    tool = fake(info=sample, files={"en-orig": ASR, "en": MANUAL, "ar-orig": MANUAL})
+    root = workspace(tmp_path)
+    result = youtube.acquire(root, youtube.Request(VID))
+    assert result["language"] == "en" and result["caption_type"] == "auto"
+    (download,) = [argv for argv in calls(tool) if "--load-info-json" in argv]
+    assert download[download.index("--sub-langs") + 1] == r"en\-orig"
+    with pytest.raises(youtube.AcquisitionError, match="conflicts"):
+        youtube.choose_track(sample, None)
+    del sample["automatic_captions"]["en-orig"]
+    with pytest.raises(
+        youtube.AcquisitionError, match="No usable native subtitles in en"
+    ):
+        youtube.choose_track(sample)
+    assert youtube.choose_track(sample, None).key == "ar-orig"
+
+
+def test_conflicting_track_key_and_url_cannot_supply_requested_language():
+    sample = info(["en"], ["ar-orig"], language="en")
+    sample["subtitles"]["en"][1]["url"] = "https://example.invalid/t?lang=ar"
+    with pytest.raises(
+        youtube.AcquisitionError, match="No usable native subtitles in en"
+    ):
+        youtube.choose_track(sample)
+    with pytest.raises(youtube.AcquisitionError, match="conflicts"):
+        youtube.choose_track(sample, None)
+
+
+def test_collection_reacquires_requested_language_and_recovers_after_deletion(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    vid = "video000001"
+    prefs = collection.Preferences(language=None)
+    collection.subscribe(root, CHANNEL, prefs)
+    metadata = full(
+        vid,
+        language="ar",
+        subtitles=info(["en"])["subtitles"],
+        automatic_captions=info([], ["ar-orig"])["automatic_captions"],
+    )
+    discovery(fake, [flat(vid)], {vid: metadata}, files={"ar-orig": ASR, "en": MANUAL})
+    assert collection.collect(root, authorized=True, now=TODAY)["completed"] == 1
+    [arabic] = services.list_sources(root)
+    assert arabic.language == "ar"
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert result["already_acquired"] == 0 and result["completed"] == 1
+    english = next(
+        source for source in services.list_sources(root) if source.language == "en"
+    )
+    trash = services.remove_sources(root, [english.source_id])
+    assert (
+        trash / "sources" / "local" / english.source_id[6:] / "original.vtt"
+    ).is_file()
+    assert [source.source_id for source in services.list_sources(root)] == [
+        arabic.source_id
+    ]
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert result["completed"] == 1 and result["already_acquired"] == 0
+    assert {s.language for s in services.list_sources(root)} == {"ar", "en"}
+
+
+def test_collection_runs_multiple_batches_after_one_confirmation(
+    tmp_path, fake, monkeypatch
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    monkeypatch.setattr(collection, "BATCH_PAUSE", 0)
+    vids = [f"video{i:06}" for i in range(34)]
+    tool = discovery(
+        fake, [flat(vid) for vid in vids], {vid: full(vid) for vid in vids}
+    )
+    approvals, pauses = [], []
+
+    def progress(stage, counts):
+        if stage == "between_batches":
+            pauses.append((counts["checked"], counts["remaining"]))
+
+    result = collection.collect(
+        root,
+        authorized=True,
+        now=TODAY,
+        progress=progress,
+        confirm=lambda counts: approvals.append(counts["checks_planned"]) or True,
+    )
+    assert approvals == [34] and pauses == [(30, 4)]
+    assert result["completed"] == result["in_window"] == 34
+    assert result["remaining"] == result["unverified"] == 0
+    assert sum("--flat-playlist" in argv for argv in calls(tool)) == 1
+
+
+def test_recent_prefix_and_approximate_dates_cannot_advance_incomplete_coverage(
+    tmp_path, fake, monkeypatch
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
+    discovery(fake, [])
+    collection.collect(root, authorized=True, now=TODAY, discovery_only=True)
+    old_hint, new_hint, unseen = "video000001", "video000002", "video000003"
+    listing = [
+        flat(old_hint, timestamp=1),
+        flat(new_hint, timestamp=100000),
+        flat(unseen),
+    ]
+    tool = discovery(
+        fake,
+        listing,
+        {
+            vid: full(vid, upload_date="20261218")
+            for vid in (old_hint, new_hint, unseen)
+        },
+    )
+    monkeypatch.setattr(collection, "RECENT_SCAN_LIMIT", 2)
+    tomorrow = TODAY.replace(day=18)
+    partial = collection.collect(
+        root, authorized=True, now=tomorrow, limit=1, reuse_discovery=True
+    )
+    assert (
+        partial["incomplete_scans"] == partial["recent_scans"] == 1
+        and partial["completed"] == 1
+    )
+    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-17"
+    assert any(youtube.watch_url(new_hint) in argv for argv in calls(tool))
+    assert not any(youtube.watch_url(old_hint) in argv for argv in calls(tool))
+    before = len([argv for argv in calls(tool) if "--flat-playlist" in argv])
+    resumed = collection.collect(
+        root, authorized=True, now=tomorrow, reuse_discovery=True
+    )
+    assert resumed["cached_scans"] == 1 and resumed["completed"] == 1
+    assert resumed["incomplete_scans"] == 1
+    assert before == len([argv for argv in calls(tool) if "--flat-playlist" in argv])
+    # Missed-day recovery does not trust the potentially unordered recent prefix.
+    full_scan = collection.collect(
+        root, authorized=True, now=TODAY.replace(day=21), reuse_discovery=True
+    )
+    assert full_scan["incomplete_scans"] == 0 and full_scan["completed"] == 1
+    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-21"
+
+
+def test_known_video_recovery_never_lists_channel_or_checks_unrelated_candidates(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    a, b = "video000001", "video000002"
+    collection.subscribe(root, CHANNEL, collection.Preferences(language=None))
+    discovery(fake, [flat(a), flat(b)])
+    collection.collect(root, authorized=True, discovery_only=True, now=TODAY)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    # No listing is available on purpose. The date anchor and verified channel are persisted.
+    tool = fake(videos={a: full(a)})
+    before = len(calls(tool))
+    result = collection.collect(
+        root, url=CHANNEL, authorized=True, allowed_videos=[a], now=TODAY
+    )
+    requests = calls(tool)[before:]
+    assert result["targeted_scans"] == 1 and result["completed"] == 1
+    assert result["outside_authorized_scope"] == 1
+    assert not any(
+        "--flat-playlist" in argv or youtube.watch_url(b) in argv for argv in requests
+    )
+
+
+def test_incomplete_initial_scan_retains_its_date_window_across_missed_scans(
+    tmp_path, fake, monkeypatch
+):
+    root = workspace(tmp_path)
+    a, b = "video000001", "video000002"
+    collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
+    discovery(fake, [flat(a), flat(b)])
+    monkeypatch.setattr(collection, "SCAN_LIMIT", 1)
+    collection.collect(root, authorized=True, discovery_only=True, now=TODAY)
+    row = collection.subscriptions(root)[0]
+    assert row["checkpoint"] is None and row["scan_from"] == "2026-12-11"
+    discovery(fake, [flat(a), flat(b)], {vid: full(vid) for vid in (a, b)})
+    monkeypatch.setattr(collection, "SCAN_LIMIT", 10)
+    outcome = collection.collect(root, authorized=True, now=TODAY.replace(day=29))
+    assert outcome["completed"] == 2
+    assert collection.subscriptions(root)[0]["scan_from"] is None
+
+
+def test_library_keeps_shared_bytes_on_delete(tmp_path, fake):
+    root = workspace(tmp_path)
+    a, b = "video000001", "video000002"
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    discovery(
+        fake,
+        [flat(a), flat(b)],
+        {vid: full(vid) for vid in (a, b)},
+        unique_subtitles=False,
+    )
+    outcome = collection.collect(root, authorized=True, now=TODAY)
+    assert outcome["completed"] == outcome["already_acquired"] == 1
+    [shared] = services.list_sources(root)
+    with pytest.raises(archive.Failure, match="shared with another video"):
+        services.remove_sources(root, [shared.source_id])
+    assert services.list_sources(root) == [shared]
+    assert collection.collect(root, authorized=True, now=TODAY)["already_acquired"] == 2
+
+
+def test_cli_preserves_saved_original_preference_when_no_language_option(tmp_path):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences(language=None))
+    result = subprocess.run(
+        [KNOWQUARRY, "--workspace", str(root), "subscribe", CHANNEL, "--lookback", "7"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)["language"] is None
+    assert collection.subscriptions(root)[0]["preferences"]["lookback_days"] == 7
+
+
+def test_original_verification_is_remembered_without_rewriting_legacy_archive(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    vid = "video000001"
+    legacy = archive.store(
+        root,
+        MANUAL.encode(),
+        {
+            "format": ".vtt",
+            "normalizer": archive.YOUTUBE_VTT,
+            "title": vid,
+            "language": "en",
+            "caption_type": "manual",
+            "video": {"provider": "youtube", "id": vid},
+            "acquisition": {"track": "en"},
+        },
+    )
+    collection.subscribe(root, CHANNEL, collection.Preferences(language=None))
+    tool = discovery(fake, [flat(vid)], {vid: full(vid)}, unique_subtitles=False)
+    first = collection.collect(root, authorized=True, now=TODAY)
+    assert first["already_acquired"] == 1 and first["checked"] == 1
+    assert (
+        "original_language"
+        not in json.loads((Path(legacy["directory"]) / "metadata.json").read_bytes())[
+            "acquisition"
+        ]
+    )
+    second = collection.collect(root, authorized=True, now=TODAY)
+    assert second["already_acquired"] == 1 and second["checked"] == 0
+    assert sum("--load-info-json" in argv for argv in calls(tool)) == 1

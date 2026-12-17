@@ -27,9 +27,11 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
+from .library_manage_ui import ChooseTranscripts, ConfirmRemoval
 from .notes_ui import EvidenceScreen, NoteReader, TranscriptReader
 from .queue_ui import QueueScreen
 from .subscriptions_ui import SubscriptionsScreen
+from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen, ready
 
 
@@ -148,22 +150,34 @@ class AcquireScreen(ModalScreen[dict | None]):
     AcquireScreen #acquire-error { color: $error; }
     """
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, video_id=None):
         super().__init__()
         self.workspace = workspace
+        self.video_id = video_id
         self.cancel = None
         self.started = None
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("Add subtitles from a YouTube video", classes="title")
+            yield Label(
+                "Reacquire YouTube subtitles"
+                if self.video_id
+                else "Add subtitles from a YouTube video",
+                classes="title",
+            )
             with VerticalScroll():
                 yield Static(ACQUIRE_NOTICE, id="acquire-notice", markup=False)
-                yield Input(placeholder="YouTube video URL or ID", id="acquire-url")
+                if self.video_id:
+                    yield Static(
+                        "The existing transcript and notes will stay in the Library."
+                    )
                 yield Input(
-                    placeholder="Subtitle language (optional, e.g. en; default: the video's own)",
-                    id="acquire-language",
+                    value=youtube.watch_url(self.video_id) if self.video_id else "",
+                    disabled=self.video_id is not None,
+                    placeholder="YouTube video URL or ID",
+                    id="acquire-url",
                 )
+                yield SubtitleLanguage()
             yield Static("", id="acquire-status", markup=False)
             yield Static("", id="acquire-error", markup=False)
             with Horizontal(classes="buttons"):
@@ -172,7 +186,7 @@ class AcquireScreen(ModalScreen[dict | None]):
 
     def on_mount(self):
         self.progress = self.set_interval(1, self.show_progress, pause=True)
-        self.query_one("#acquire-url", Input).focus()
+        self.query_one("#subtitle-choice" if self.video_id else "#acquire-url").focus()
 
     @property
     def busy(self):
@@ -198,16 +212,16 @@ class AcquireScreen(ModalScreen[dict | None]):
         if self.busy:
             return
         url = self.query_one("#acquire-url", Input).value.strip()
-        language = self.query_one("#acquire-language", Input).value.strip() or None
         try:
             youtube.video_id(url)
+            language = self.query_one(SubtitleLanguage).selected_language()
         except Failure as exc:
             self.query_one("#acquire-error", Static).update(str(exc))
             return
         self.query_one("#acquire-error", Static).update("")
         self.cancel = threading.Event()
         self.started = monotonic()
-        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
+        for selector in ("#acquire-url", "SubtitleLanguage", "#acquire-confirm"):
             self.query_one(selector).disabled = True
         self.show_progress()
         self.progress.resume()
@@ -234,8 +248,10 @@ class AcquireScreen(ModalScreen[dict | None]):
         if canceled:
             self.dismiss(None)
             return
-        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
-            self.query_one(selector).disabled = False
+        for selector in ("#acquire-url", "SubtitleLanguage", "#acquire-confirm"):
+            self.query_one(selector).disabled = (
+                selector == "#acquire-url" and self.video_id is not None
+            )
         self.query_one("#acquire-status", Static).update("")
         self.query_one("#acquire-error", Static).update(message)
 
@@ -363,7 +379,8 @@ class LibraryMenu(ModalScreen[str | None]):
     BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = """
     LibraryMenu { align: center middle; }
-    LibraryMenu > Vertical { width: 90%; max-width: 52; height: auto; border: round $accent; padding: 0 2; background: $surface; }
+    LibraryMenu > Vertical { width: 90%; max-width: 52; height: auto; max-height: 92%; border: round $accent; padding: 0 2; background: $surface; }
+    LibraryMenu VerticalScroll { height: auto; max-height: 65vh; }
     LibraryMenu Button { width: 100%; }
     """
 
@@ -375,8 +392,9 @@ class LibraryMenu(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label(self.title, classes="title")
-            for action, label in self.actions:
-                yield Button(label, id=f"library-{action}")
+            with VerticalScroll():
+                for action, label in self.actions:
+                    yield Button(label, id=f"library-{action}")
             yield Button("Cancel", id="library-menu-cancel")
 
     def action_cancel(self):
@@ -525,13 +543,23 @@ class LibraryScreen(Screen):
     def more_actions(self):
         if self.busy:
             return
-        actions = []
+        actions = [("queue", "Open offline Queue")]
         if source := self.selection():
             if self.note_for(source):
                 actions.append(("evidence", "Evidence details"))
+                actions.append(("delete-note", "Delete learning note"))
             if self.config.runtime != "mock" or self.note_for(source):
                 actions.append(("preview", "Run offline preview"))
-        actions.extend([("queue", "Open offline Queue"), ("back", "Back to Dashboard")])
+            actions.append(("reveal", "Reveal transcript in file browser"))
+            if source.video_id:
+                actions.append(("reacquire", "Reacquire subtitles in another language"))
+            actions.extend(
+                [
+                    ("delete-source", "Delete transcript and analyses"),
+                    ("delete-many", "Select transcripts to delete…"),
+                ]
+            )
+        actions.append(("back", "Back to Dashboard"))
         self.app.push_screen(
             LibraryMenu("More Library actions", actions), self.run_menu_action
         )
@@ -545,8 +573,98 @@ class LibraryScreen(Screen):
                 "evidence": self.open_evidence,
                 "preview": self.start_preview,
                 "queue": self.open_queue,
+                "reveal": self.reveal_source,
+                "reacquire": self.reacquire_source,
+                "delete-note": self.ask_delete_note,
+                "delete-source": self.ask_delete_source,
+                "delete-many": self.choose_deletion,
                 "back": self.action_back,
             }[action]()
+
+    def reveal_source(self):
+        if source := self.selection():
+            try:
+                services.reveal_source(self.config.workspace, source.source_id)
+            except (Failure, OSError) as exc:
+                self.status(str(exc))
+
+    def reacquire_source(self):
+        if (source := self.selection()) and source.video_id:
+            self.check_youtube(source.video_id)
+
+    def ask_delete_note(self):
+        if not (source := self.selection()):
+            return
+        try:
+            notes = services.source_notes(self.config.workspace, source.source_id)
+        except (Failure, OSError) as exc:
+            self.status(str(exc))
+            return
+        if not notes:
+            self.status("No saved learning note is available for this transcript.")
+            return
+
+        def review(note):
+            title = f"{source_label(source.title)} · {note.runtime} · {note.modified:%Y-%m-%d %H:%M}"
+            self.app.push_screen(
+                ConfirmRemoval([title], note=True),
+                lambda ok: self.apply_removal(ok, (source.source_id,), note.path),
+            )
+
+        if len(notes) == 1:
+            review(notes[0])
+        else:
+            self.app.push_screen(
+                LibraryMenu(
+                    "Choose a learning note to delete",
+                    [
+                        (
+                            str(i),
+                            Text(
+                                f"{note.modified:%Y-%m-%d %H:%M} · {note.runtime} · {note.path.parent.name[:8]}"
+                            ),
+                        )
+                        for i, note in enumerate(notes)
+                    ],
+                ),
+                lambda action: (
+                    review(notes[int(action)]) if action is not None else None
+                ),
+            )
+
+    def ask_delete_source(self):
+        if source := self.selection():
+            self.review_deletion((source.source_id,))
+
+    def choose_deletion(self):
+        self.app.push_screen(ChooseTranscripts(self.sources), self.review_deletion)
+
+    def review_deletion(self, ids):
+        if ids:
+            titles = [
+                f"{source_label(source.title)} · {source.language}"
+                for source in self.sources
+                if source.source_id in ids
+            ]
+            self.app.push_screen(
+                ConfirmRemoval(titles), lambda ok: self.apply_removal(ok, ids)
+            )
+
+    def apply_removal(self, confirmed, ids, note=None):
+        if not confirmed:
+            return
+        try:
+            if note:
+                trash = services.remove_note(self.config.workspace, note)
+            else:
+                trash = services.remove_sources(self.config.workspace, ids)
+        except (Failure, OSError) as exc:
+            self.status(str(exc))
+            return
+        for sid in ids:
+            self.results.pop(sid, None)
+        self.refresh_sources(select=ids[0] if note else None)
+        self.status(f"Moved to Library Trash ({trash.parent.name}/{trash.name}).")
 
     def open_subscriptions(self):
         self.app.push_screen(
@@ -579,29 +697,32 @@ class LibraryScreen(Screen):
             self.check_youtube()
 
     @work(thread=True, exclusive=True, group="youtube-check")
-    def check_youtube(self):
+    def check_youtube(self, video_id=None):
         tooling = self.app.probes.youtube()
         plan = self.app.probes.install_plan(tooling) if not ready(tooling) else None
-        self.app.call_from_thread(self.youtube_checked, tooling, plan)
+        self.app.call_from_thread(self.youtube_checked, tooling, plan, video_id)
 
-    def youtube_checked(self, tooling, plan):
+    def youtube_checked(self, tooling, plan, video_id):
         self.status("")
         if ready(tooling):
-            self.open_acquire()
+            self.open_acquire(video_id)
         else:
             # Same setup dialog as the wizard and dashboard; continue only once ready.
             self.app.push_screen(
-                YouTubeSetupScreen("library", tooling, plan), self.after_youtube_setup
+                YouTubeSetupScreen("library", tooling, plan),
+                lambda found: self.after_youtube_setup(found, video_id),
             )
 
-    def after_youtube_setup(self, tooling):
+    def after_youtube_setup(self, tooling, video_id):
         if ready(tooling):
-            self.open_acquire()
+            self.open_acquire(video_id)
         else:
             self.status("YouTube needs yt-dlp. Local imports work without it.")
 
-    def open_acquire(self):
-        self.app.push_screen(AcquireScreen(self.config.workspace), self.after_acquire)
+    def open_acquire(self, video_id=None):
+        self.app.push_screen(
+            AcquireScreen(self.config.workspace, video_id), self.after_acquire
+        )
 
     def after_acquire(self, outcome):
         if outcome is None:

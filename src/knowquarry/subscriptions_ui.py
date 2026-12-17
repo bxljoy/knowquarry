@@ -24,6 +24,7 @@ from textual.widgets import (
 from . import services
 from .archive import Failure
 from .collection import Preferences
+from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen
 from .youtube import AcquisitionError, Code
 
@@ -108,12 +109,7 @@ class SubscriptionForm(ModalScreen[bool]):
                     allow_blank=False,
                     id="subscription-lookback",
                 )
-                yield Label("Subtitle language")
-                yield Input(
-                    prefs.language or "",
-                    placeholder="Original language (or enter en, etc.)",
-                    id="subscription-language",
-                )
+                yield SubtitleLanguage(prefs.language)
                 yield Label("Minimum and maximum duration in seconds (optional)")
                 yield Input(
                     str(prefs.min_duration) if prefs.min_duration is not None else "",
@@ -175,7 +171,7 @@ class SubscriptionForm(ModalScreen[bool]):
             )
             prefs = Preferences(
                 choice("lookback"),
-                field("language") or None,
+                self.query_one(SubtitleLanguage).selected_language(),
                 low,
                 high,
                 choice("shorts"),
@@ -228,15 +224,26 @@ class RemoveSubscription(ModalScreen[bool]):
 
 def summary_text(counts):
     lines = [
-        f"Discovered: {counts.get('discovered', 0)} · Excluded: {counts.get('excluded', 0)} · Already archived: {counts.get('already_acquired', 0)}",
-        f"Eligible so far: {counts.get('eligible', 0)} · Collected: {counts.get('completed', 0)} · Subtitles unavailable: {counts.get('unavailable', 0)}",
-        f"Failures: {counts.get('failed', 0)} · Needs review: {counts.get('review', 0)} · Remaining candidates: {counts.get('remaining', 0)}",
+        f"Verified in-window videos: {counts.get('in_window', 0)} · Newly collected: {counts.get('completed', 0)} · Already archived: {counts.get('already_acquired', 0)}",
+        f"Excluded: {counts.get('excluded', 0)} · Requested subtitles unavailable: {counts.get('unavailable', 0)} · Failed: {counts.get('failed', 0)}",
+        f"Remaining candidates: {counts.get('remaining', 0)} · Dates unverified: {counts.get('unverified', 0)} · Needs metadata review: {counts.get('review', 0)}",
+        f"Entries enumerated this run: {counts.get('discovered', 0)} · Candidate checks completed: {counts.get('checked', 0)}",
     ]
-    if checks := counts.get("checks_planned"):
-        lines.append(f"Candidate checks planned this run: {checks}.")
     if incomplete := counts.get("incomplete_scans"):
         lines.append(
             f"Incomplete scans: {incomplete}. Their checkpoints did not advance."
+        )
+    if counts.get("targeted_scans"):
+        lines.append(
+            "Checked explicitly selected videos without re-listing the channel."
+        )
+    if counts.get("cached_scans"):
+        lines.append(
+            "Resumed recent discovery state without re-listing those channels."
+        )
+    if counts.get("recent_scans"):
+        lines.append(
+            "Recent entries were checked; wider channel coverage is unverified."
         )
     for issue in counts.get("scan_errors", []):
         lines.append(f"{channel_label(issue)}: {describe_reason(issue['code'])}")
@@ -354,7 +361,8 @@ class CollectionScreen(Screen[bool]):
     def show_progress(self, stage, counts):
         self.stage = {
             "scanning": "Scanning channels",
-            "planning": "Scan finished; preparing candidates",
+            "planning": "Discovery pass ended; preparing candidates",
+            "between_batches": "Pacing requests before the next batch",
             "collecting": "Checking and collecting subtitles",
         }[stage]
         self.elapsed()
@@ -368,15 +376,24 @@ class CollectionScreen(Screen[bool]):
             details = error
         else:
             reason = result.get("stop_reason")
-            title = (
-                "Collection canceled."
-                if reason == "cancelled"
-                else "Collection stopped."
-                if reason
-                else "Collection finished with issues."
-                if result.get("failed") or result.get("incomplete_scans")
-                else "Collection finished."
-            )
+            if reason == "cancelled":
+                title = "Collection canceled."
+            elif reason in (
+                Code.RATE_LIMITED,
+                Code.BOT_CHECK,
+                Code.ACCESS_DENIED,
+                Code.LOGIN_REQUIRED,
+                Code.UNAVAILABLE,
+            ):
+                title = "Collection blocked."
+            elif reason:
+                title = "Collection stopped."
+            elif result.get("incomplete_scans"):
+                title = "Discovery incomplete."
+            elif result.get("remaining"):
+                title = "Collection paused with work remaining."
+            else:
+                title = "Collection complete."
             details = summary_text(result)
             if reason:
                 details = describe_reason(reason) + "\n\n" + details
