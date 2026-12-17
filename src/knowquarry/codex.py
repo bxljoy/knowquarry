@@ -11,10 +11,14 @@ Two login modes, both through the official CLI only:
 import json
 import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
+from time import monotonic
 
 from .archive import Failure, bounded, encode
 from .runtime import (
@@ -89,7 +93,7 @@ def failure(code, message):
 
 @dataclass(frozen=True)
 class Options:
-    model: str
+    model: str | None
     auth_mode: str
 
     @property
@@ -104,7 +108,8 @@ class Options:
                 "Remote runtime disabled without --allow-remote. The transcript will be sent to OpenAI.",
             )
         auth = args.auth or "chatgpt"
-        if not model_identifier(args.model or ""):
+        default = args.model is None and getattr(args, "use_provider_default", False)
+        if not default and not model_identifier(args.model):
             raise failure(ErrorCode.INVALID_OPTIONS, "Supply an explicit --model.")
         if args.max_budget_usd is not None:
             raise failure(
@@ -156,8 +161,7 @@ class Options:
             "read-only",
             "--cd",
             str(work),
-            "--model",
-            self.model,
+            *(["--model", self.model] if self.model is not None else []),
             "--output-schema",
             str(schema),
             "--output-last-message",
@@ -224,40 +228,97 @@ def environment_for(executable, home):
 
 
 def list_models():
-    """Model slugs from `codex debug models`, or None. A debug command, so best-effort only."""
+    """Best-effort catalog from the official app-server model/list, never an inference turn."""
     executable = shutil.which("codex")
     if executable is None:
         return None
     executable = os.path.abspath(executable)
-    with task_directory("knowquarry-codex-") as root:
+    with task_directory("knowquarry-codex-models-") as root:
         try:
-            result = subprocess.run(
-                [executable, "debug", "models"],
-                capture_output=True,
-                check=False,
-                cwd=root / "work",
-                env=environment_for(executable, root),
-                stdin=subprocess.DEVNULL,
-                timeout=LOGIN_TIMEOUT,
-            )
-            data = (
-                json.loads(result.stdout[:RESULT_LIMIT])
-                if not result.returncode
-                else None
-            )
-        except (OSError, subprocess.TimeoutExpired, ValueError):
+            entries = _model_catalog(executable, root)
+        except (OSError, ValueError, TypeError, AttributeError):
             return None
-    entries = data.get("models") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         return None
-    slugs = [
-        entry["slug"]
-        for entry in entries
-        if isinstance(entry, dict)
-        and isinstance(entry.get("slug"), str)
-        and model_identifier(entry["slug"])
-    ]
-    return sorted(set(slugs)) or None
+    return (
+        list(
+            dict.fromkeys(
+                entry["model"]
+                for entry in entries
+                if isinstance(entry, dict)
+                and not entry.get("hidden")
+                and model_identifier(entry.get("model"))
+            )
+        )
+        or None
+    )
+
+
+def _model_catalog(executable, root):
+    # The documented stdio protocol is JSONL. Bound both response time and bytes.
+    with subprocess.Popen(
+        [executable, "app-server", "-c", 'forced_login_method="chatgpt"'],
+        cwd=root / "work",
+        env=environment_for(executable, root),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as process:
+
+        def send(message):
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+            process.stdin.flush()
+
+        try:
+            send(
+                {
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "clientInfo": {
+                            "name": "knowquarry",
+                            "title": "KnowQuarry",
+                            "version": version("knowquarry"),
+                        }
+                    },
+                }
+            )
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                deadline = monotonic() + 4
+                pending = b""
+                size = 0
+                while (remaining := deadline - monotonic()) > 0 and selector.select(
+                    remaining
+                ):
+                    chunk = os.read(process.stdout.fileno(), 8192)
+                    size += len(chunk)
+                    if not chunk or size > RESULT_LIMIT:
+                        break
+                    *lines, pending = (pending + chunk).split(b"\n")
+                    for line in lines:
+                        message = json.loads(line)
+                        if message.get("id") == 0:
+                            if "result" not in message:
+                                return None
+                            send({"method": "initialized", "params": {}})
+                            send(
+                                {
+                                    "id": 1,
+                                    "method": "model/list",
+                                    "params": {"includeHidden": False},
+                                }
+                            )
+                        elif message.get("id") == 1:
+                            return message.get("result", {}).get("data")
+        finally:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    return None
 
 
 def detect():

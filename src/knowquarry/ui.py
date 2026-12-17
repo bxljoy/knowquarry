@@ -37,10 +37,15 @@ from textual.widgets import (
 from . import codex, config, install, resources, services, youtube
 from .archive import Failure
 from .library_ui import LibraryScreen
-from .tools_ui import YouTubeSetupScreen
-from .tools_ui import describe as describe_tools
+from .tools_ui import YouTubeSetupScreen, fully_ready, setup_label
 
-EVALUATED_MODEL = "gpt-6.2-sol"  # The model used in the v1 Codex evaluations.
+MODEL_DEFAULT = ""
+MODEL_CUSTOM = ":custom"
+# Fallbacks from the providers’ public Codex models and Claude Code alias docs.
+MODEL_OPTIONS = {
+    "codex": ("gpt-6.2-sol", "gpt-6-luna"),
+    "claude-code": ("sonnet", "opus", "haiku"),
+}
 LANGUAGES = [
     ("Same as the source", "source"),
     ("English", "en"),
@@ -104,7 +109,7 @@ def plural(count, word):
 
 
 def describe(cfg):
-    model = f" · {cfg.model}" if cfg.model else ""
+    model = f" · {cfg.model or 'Provider default'}" if cfg.runtime != "mock" else ""
     language = {v: k for k, v in LANGUAGES}.get(
         cfg.output_language, cfg.output_language
     )
@@ -124,7 +129,8 @@ def disclosure(cfg, login=None):
     if cfg.runtime == "codex":
         text = (
             "Analyses you start will send that transcript to OpenAI through your ChatGPT "
-            "account. You'll be asked before each one. Nothing is billed per call."
+            "account. You'll be asked before each one. Your plan's usage limits apply, "
+            "and eligible accounts may use additional ChatGPT credits."
         )
         if login != "chatgpt":
             text += (
@@ -181,14 +187,17 @@ class SetupScreen(Screen):
         self.notice = notice
         self.found = {"installed": False, "login": "unavailable"}
         self.models = None
+        self.model_engine = None
         self.checks = []
-        self.youtube_tooling = None  # Set once the YouTube dialog has checked.
+        self.youtube_tooling = None
+        self.youtube_plan = None
         self.step = 0
 
     def compose(self) -> ComposeResult:
         e = self.existing
         workspace = str(e.workspace if e else config.default_workspace())
         yield Header()
+        yield Plain("", id="wizard-step")
         with ContentSwitcher(initial="environment", id="steps"):
             with VerticalScroll(id="environment"):
                 yield Label("Welcome to KnowQuarry", classes="title")
@@ -219,8 +228,13 @@ class SetupScreen(Screen):
             with VerticalScroll(id="model"):
                 yield Label("Which model?", classes="title")
                 yield Plain("", id="model-help")
-                yield Select([], id="model-choice", prompt="Choose a model")
-                yield Input(e.model if e and e.model else "", id="model-name")
+                yield Select(
+                    [("Provider default (recommended)", MODEL_DEFAULT)],
+                    value=MODEL_DEFAULT,
+                    allow_blank=False,
+                    id="model-choice",
+                )
+                yield Input(placeholder="Custom model identifier", id="model-name")
             with VerticalScroll(id="profile"):
                 yield Label("What kind of learner are you?", classes="title")
                 with RadioSet(id="profile-choice"):
@@ -245,19 +259,19 @@ class SetupScreen(Screen):
                 )
             with VerticalScroll(id="youtube"):
                 yield Label("YouTube support (optional)", classes="title")
-                yield Plain(
-                    "Fetch subtitles from YouTube videos into your Library. This needs "
-                    "yt-dlp, a separate tool you install and upgrade yourself; local files "
-                    "work without it. Use it only for videos you have permission to acquire "
-                    "and use. You can change this later in Settings."
-                )
-                yield Checkbox(
-                    "Enable YouTube support",
+                yield Select(
+                    [("Off — local files only", False), ("On — enable YouTube", True)],
                     id="youtube-enabled",
                     value=bool(e and e.youtube),
+                    allow_blank=False,
                 )
                 yield Plain("", id="youtube-status")
-                yield Button("Check or install yt-dlp…", id="youtube-setup")
+                yield Button("View dependencies", id="youtube-setup")
+                yield Plain(
+                    "Fetch only subtitles you have permission to acquire and use. "
+                    "KnowQuarry can install yt-dlp with your approval. "
+                    "You can change this later in Settings."
+                )
             with VerticalScroll(id="review"):
                 yield Label("Review", classes="title")
                 yield Plain("", id="summary")
@@ -273,61 +287,78 @@ class SetupScreen(Screen):
         self.query_one("#workspace-confirm").display = False
         self.query_one("#save").display = False
         self.query_one("#back").disabled = self.existing is None
+        self.query_one("#model-name").display = False
+        self.update_step_indicator()
+        self.update_youtube()
         self.load_checks()
 
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
         checks, found = self.app.probes.checks()
-        models = self.app.probes.models() if found["installed"] else None
-        self.app.call_from_thread(self.show_checks, checks, found, models)
+        models = self.app.probes.models() if found["login"] == "chatgpt" else None
+        tooling = found.get("youtube_tooling") or self.app.probes.youtube()
+        plan = self.app.probes.install_plan(tooling)
+        self.app.call_from_thread(
+            self.show_checks, checks, found, models, tooling, plan
+        )
 
-    def show_checks(self, checks, found, models):
+    def show_checks(self, checks, found, models, tooling, plan):
         self.found, self.models, self.checks = found, models, checks
+        self.youtube_tooling, self.youtube_plan = tooling, plan
         lines = []
         for check in checks:
             lines.append(f"{ICONS[check.status]} {check.name}: {check.detail}")
             if check.hint and check.status != "ok":
                 lines.append(f"    {check.hint}")
         lines.append("")
-        lines.append("Nothing is installed or changed until you save at the end.")
+        lines.append(
+            "Preferences are saved at the end. Signing in or explicitly approving a yt-dlp installation takes effect immediately."
+        )
         self.query_one("#checks", Static).update("\n".join(lines))
         self.query_one("#next").disabled = False
         self.update_engine(initial=True)
         self.update_models()
+        self.update_step_indicator()
         self.update_youtube()
 
     # YouTube
 
-    @on(Checkbox.Changed, "#youtube-enabled")
+    @on(Select.Changed, "#youtube-enabled")
     def update_youtube(self, _event=None):
-        enabled = self.query_one("#youtube-enabled", Checkbox).value
-        self.query_one("#youtube-setup").display = enabled
+        enabled = self.query_one("#youtube-enabled", Select).value is True
+        setup = self.query_one("#youtube-setup", Button)
+        setup.display = enabled
+        tooling = self.youtube_tooling
+        setup.label = setup_label(tooling, self.youtube_plan)
         if not enabled:
-            text = (
-                "Off. Local transcripts work without it, and you can turn it on later."
-            )
-        elif self.youtube_tooling is not None:
-            text = describe_tools(self.youtube_tooling)
+            text = "Off. Local transcripts work without YouTube support."
+        elif tooling is None:
+            text = "On. Checking dependencies…"
+        elif fully_ready(tooling):
+            text = f"On. YouTube support is ready (yt-dlp {tooling.version})."
+        elif tooling.installed:
+            text = "On. Some YouTube dependencies need attention."
         else:
-            rows = [c for c in self.checks if c.name in YOUTUBE_ROWS]
-            text = (
-                "\n".join(f"{ICONS[c.status]} {c.name}: {c.detail}" for c in rows)
-                or "Checking yt-dlp…"
-            )
+            text = "On. yt-dlp isn't installed yet."
         self.query_one("#youtube-status", Static).update(text)
 
     @on(Button.Pressed, "#youtube-setup")
     def open_youtube_setup(self):
-        self.app.push_screen(YouTubeSetupScreen(), self.youtube_checked)
+        self.app.push_screen(
+            YouTubeSetupScreen("wizard", self.youtube_tooling, self.youtube_plan),
+            self.youtube_checked,
+        )
 
     def youtube_checked(self, tooling):
         if tooling is not None:
             self.youtube_tooling = tooling
+            self.youtube_plan = self.app.probes.install_plan(tooling)
         self.update_youtube()
 
     # Workspace
 
     @on(Input.Changed, "#workspace-path")
+    @on(Checkbox.Changed, "#workspace-confirm")
     def workspace_changed(self, _event=None):
         summary = services.workspace_summary(self.workspace_path())
         text = {
@@ -340,6 +371,8 @@ class SetupScreen(Screen):
         }[summary.state]
         self.query_one("#workspace-state", Static).update(text)
         self.query_one("#workspace-confirm").display = summary.state == "other"
+        if self.query_one("#steps", ContentSwitcher).current == "workspace":
+            self.query_one("#error", Static).update("")
 
     def workspace_path(self):
         return Path(self.query_one("#workspace-path", Input).value.strip()).expanduser()
@@ -384,6 +417,7 @@ class SetupScreen(Screen):
     def engine_changed(self, _event):
         self.update_engine()
         self.update_models()
+        self.update_step_indicator()
 
     @on(Button.Pressed, "#sign-in")
     def sign_in(self):
@@ -394,27 +428,64 @@ class SetupScreen(Screen):
     # Model
 
     def update_models(self):
+        engine = self.engine()
+        if engine == "mock":
+            return
         select = self.query_one("#model-choice", Select)
-        name = self.query_one("#model-name", Input)
-        use_list = self.engine() == "codex" and bool(self.models)
-        select.display, name.display = use_list, not use_list
-        current = self.existing.model if self.existing else None
-        if use_list:
-            select.set_options([(m, m) for m in self.models])
-            for choice in (current, EVALUATED_MODEL):
-                if choice in self.models:
-                    select.value = choice
-                    break
-            help = "Models your Codex installation offers. KnowQuarry's evaluations used gpt-6.2-sol."
-        else:
-            help = "Type the model name exactly as the engine expects it."
-        self.query_one("#model-help", Static).update(help)
+        custom = self.query_one("#model-name", Input)
+        same = engine == self.model_engine
+        chosen = (
+            select.value
+            if same
+            else (
+                self.existing.model
+                if self.existing and self.existing.runtime == engine
+                else None
+            )
+        )
+        models = (
+            self.models if engine == "codex" and self.models else MODEL_OPTIONS[engine]
+        )
+        options = [("Provider default (recommended)", MODEL_DEFAULT)]
+        options += [(model, model) for model in models]
+        if chosen and chosen not in (*models, MODEL_CUSTOM):
+            options.append((f"{chosen} (saved)", chosen))
+        options.append(("Custom model…", MODEL_CUSTOM))
+        self.model_engine = engine
+        if not same:
+            custom.value = ""
+        select.set_options(options)
+        select.value = chosen or MODEL_DEFAULT
+        self.model_changed()
+        help_text = (
+            "Codex reported these models. Availability can vary by plan or workspace."
+            if engine == "codex" and self.models
+            else "Choose the provider default or a documented option. Availability can vary."
+        )
+        self.query_one("#model-help", Static).update(help_text)
+
+    @on(Select.Changed, "#model-choice")
+    @on(Input.Changed, "#model-name")
+    def model_changed(self):
+        custom = self.query_one("#model-choice", Select).value == MODEL_CUSTOM
+        self.query_one("#model-name", Input).display = custom
+        if self.query_one("#steps", ContentSwitcher).current == "model":
+            self.query_one("#error", Static).update("")
 
     def model(self):
-        select = self.query_one("#model-choice", Select)
-        if select.display:
-            return None if select.value is Select.NULL else select.value
-        return self.query_one("#model-name", Input).value.strip() or None
+        choice = self.query_one("#model-choice", Select).value
+        if choice == MODEL_CUSTOM:
+            return self.query_one("#model-name", Input).value.strip() or None
+        return choice or None
+
+    def update_step_indicator(self):
+        steps = self.steps()
+        name = self.query_one("#steps", ContentSwitcher).current
+        if name in steps:
+            label = "YouTube" if name == "youtube" else name.capitalize()
+            self.query_one("#wizard-step", Static).update(
+                f"Step {steps.index(name) + 1} of {len(steps)} · {label}"
+            )
 
     # Navigation
 
@@ -426,6 +497,7 @@ class SetupScreen(Screen):
         self.step = max(0, min(index, len(steps) - 1))
         name = steps[self.step]
         self.query_one("#steps", ContentSwitcher).current = name
+        self.update_step_indicator()
         self.query_one("#back").disabled = self.step == 0 and self.existing is None
         last = name == "review"
         self.query_one("#next").display = not last
@@ -457,10 +529,12 @@ class SetupScreen(Screen):
                 and not self.query_one("#workspace-confirm", Checkbox).value
             ):
                 return "Confirm that this folder may be used, or choose another one."
-        if name == "model" and not (
-            self.model() and config.MODEL.fullmatch(self.model())
+        if (
+            name == "model"
+            and self.query_one("#model-choice", Select).value == MODEL_CUSTOM
+            and not config.MODEL.fullmatch(self.model() or "")
         ):
-            return "Choose or type a model name."
+            return "Enter a valid custom model identifier or choose another option."
         return ""
 
     @on(Button.Pressed, "#next")
@@ -493,7 +567,8 @@ class SetupScreen(Screen):
             timeout_seconds=self.existing.timeout_seconds
             if self.existing
             else config.DEFAULT_TIMEOUT,
-            youtube=self.query_one("#youtube-enabled", Checkbox).value,
+            youtube=self.query_one("#youtube-enabled", Select).value is True,
+            note_editor=self.existing.note_editor if self.existing else "system",
         )
 
     @on(Button.Pressed, "#save")
@@ -556,7 +631,7 @@ class DashboardScreen(Screen):
                 yield Button(
                     "Open transcript Library", id="dashboard-library", variant="primary"
                 )
-                yield Button("YouTube setup", id="dashboard-youtube")
+                yield Button("View dependencies", id="dashboard-youtube")
             yield Plain("", id="health")
         yield Footer()
 
@@ -598,7 +673,7 @@ class DashboardScreen(Screen):
 
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
-        checks, _ = self.app.probes.checks()
+        checks, found = self.app.probes.checks()
         youtube_on = self.app.config.youtube
         attention = [
             c
@@ -618,9 +693,20 @@ class DashboardScreen(Screen):
                 f"{ICONS[c.status]} {c.name}: {c.detail}. {c.hint}" for c in attention
             )
         )
+        label = "View dependencies"
+        tooling = found.get("youtube_tooling")
+        if youtube_on and tooling is not None:
+            label = setup_label(tooling, self.app.probes.install_plan(tooling))
+        elif youtube_on and tools:
+            missing = any(check.name == "yt-dlp (optional)" for check in tools)
+            plan = self.app.probes.install_plan(youtube.Tooling()) if missing else None
+            label = "Install yt-dlp" if plan is not None else "Fix YouTube setup"
         if youtube_on and tools:
-            text += "\nPress y or choose YouTube setup to check or install yt-dlp."
+            text += f"\nPress y or choose {label}."
         self.app.call_from_thread(self.query_one("#health", Static).update, text)
+        self.app.call_from_thread(
+            setattr, self.query_one("#dashboard-youtube", Button), "label", label
+        )
 
     def action_setup(self):
         self.app.push_screen(SetupScreen(self.app.config))
@@ -641,6 +727,9 @@ class KnowQuarryApp(App):
     .buttons Button { margin-right: 2; }
     #error { color: $error; height: auto; }
     #steps { height: 1fr; }
+    #wizard-step { padding: 0 2; color: $text-muted; }
+    #youtube-setup { width: 100%; max-width: 24; min-width: 0; margin: 1 0; }
+    SetupScreen > .buttons Button { min-width: 0; width: auto; }
     DashboardScreen VerticalScroll { padding: 1 2; }
     #disclosure { margin: 1 0 0 0; }
     #counts, #health { margin: 1 0 0 0; }
@@ -660,6 +749,11 @@ class KnowQuarryApp(App):
     async def action_quit(self):
         if isinstance(self.screen, LibraryScreen) and self.screen.busy:
             self.notify("Wait for the current analysis to finish before quitting.")
+            return
+        if isinstance(self.screen, YouTubeSetupScreen) and self.screen.busy:
+            self.notify(
+                "Wait for the dependency check or cancel the installation before quitting."
+            )
             return
         await super().action_quit()
 

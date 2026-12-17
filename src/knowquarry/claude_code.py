@@ -72,7 +72,7 @@ def failure(code, message):
 
 @dataclass(frozen=True)
 class Options:
-    model: str
+    model: str | None
     budget_usd: float
     auth_mode = "api-key"
     billing = "api"
@@ -84,8 +84,9 @@ class Options:
                 ErrorCode.CONSENT_REQUIRED,
                 "Remote runtime disabled without --allow-remote. The transcript will be sent to Anthropic.",
             )
+        default = args.model is None and getattr(args, "use_provider_default", False)
         if (
-            not model_identifier(args.model or "")
+            (not default and not model_identifier(args.model))
             or args.max_budget_usd is None
             or not math.isfinite(args.max_budget_usd)
             or args.max_budget_usd <= 0
@@ -128,7 +129,7 @@ class Options:
             "--permission-prompts",
             "none",
             "--model",
-            self.model,
+            self.model if self.model is not None else "default",
             "--max-budget-usd",
             str(self.budget_usd),
             "--system-prompt",

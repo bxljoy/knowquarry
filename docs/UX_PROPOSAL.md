@@ -67,7 +67,7 @@ There are also two explicit subcommands: `knowquarry setup` runs the wizard agai
 
 ## Setup wizard
 
-Each step is skipped when a valid existing value is detected. Every step shows the detected value, and **Back** always works. Nothing is written until the Review step.
+The wizard shows the current step and offers **Back**. Preview mode skips model selection. Preferences are saved at Review; explicitly approved sign-in and installation can take effect sooner.
 
 | # | Step | Behaviour and default | Safety |
 |---|---|---|---|
@@ -75,7 +75,7 @@ Each step is skipped when a valid existing value is detected. Every step shows t
 | 2 | Workspace | Default `~/KnowledgeBase/KnowQuarry`. If it already holds sources or notes: "Use existing workspace (42 sources, 17 notes)" | Never moves, clears or overwrites. Refuses symlinks, as today. A non-empty unknown folder needs explicit confirmation |
 | 3 | AI engine | Preselects **Codex, signed in with ChatGPT** when `codex` exists and `codex login status` reports ChatGPT. Other options: "Preview mode (offline, no AI)" and, only if chosen, "Claude Code (API key, paid)" | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
 | 3a | Codex sign-in | If Codex isn't signed in with ChatGPT: "Sign in now" suspends the UI and runs the official `codex login` in the terminal, then checks again | Uses the official flow only. Never reads, copies or stores credentials |
-| 3b | Model | Lists models only if `codex debug models` works; this is a debug command and may change. Preselects the evaluated model when it's listed, otherwise asks. Always shown on the Review step | Recorded in config and in every run record. Never changed silently |
+| 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list; Claude Code offers [documented aliases](https://code.claude.com/docs/en/model-config#model-aliases). | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
 | 3c | Claude Code (optional) | Explains that it's billed by API, needs `ANTHROPIC_API_KEY` in the environment and a per-run budget. Checks only whether the variable is set, never its value | No key in config. No keychain |
 | 4 | Learning profile | General (default) or AI engineering, each with one line of description | Bundled profiles only |
 | 5 | Output language | "Same as the source" (default) or a language picked from a short list | Becomes a profile override. It's part of the request, so it gets its own analysis key |
@@ -105,10 +105,10 @@ Each step is skipped when a valid existing value is detected. Every step shows t
 - **Library:** a table of imported sources (title, origin, language, caption type, date, latest note status). Select rows with space or the mouse; source IDs are never typed. **Import** opens a file picker for `.txt/.md/.vtt/.srt/.json` with the same title, language and caption-type fields as `import`.
 - **Analyse** (from Library or Queue): a confirmation dialog states the engine, model, profile, the number of transcripts, and where they're sent. It is confirmed per batch. A background worker then shows the stages per source: checking login, running, validating, published or failed, plus the elapsed time.
 - **Queue:** shows existing offline weekly jobs by transcript title, with recorded status, attempts, retry timing, readable errors, and access to archived notes. Requeue resets eligible profiles for the selected source without running analysis. Model-backed batch processing is M4.
-- **Notes:** the analyses list with coverage, runtime, model and date. **Open** hands `learning-notes.md` to the system's default Markdown app (`open` on macOS, `xdg-open` on Linux), or to `$KNOWQUARRY_READER` if set. No editor is built.
+- **Notes:** the analyses list with coverage, runtime, model and date. **Open note** offers the system default or detected Cursor/VS Code, can remember the choice in KnowQuarry, and can reveal the file or copy its path. No editor is built.
 - **Subscriptions (M3):** channels with their last scan, and discovered videos marked *new*, *awaiting acquisition* or *ready*. **Attach transcript** imports a file for a discovered video, keeping its `youtube:<id>` identity.
 - **Settings:** the wizard's steps as an editable form, plus "Run checks again".
-- **Failures:** one sentence on what happened, one on what to do (for example: "Your ChatGPT plan's Codex limit is used up. Try again later; nothing was charged."), and the run record's path for details.
+- **Failures:** one sentence on what happened, one on what to do (for example: "Your ChatGPT plan's Codex limit is used up. Check account usage before trying again."), and the run record's path for details.
 
 ## Smart defaults
 
@@ -116,8 +116,8 @@ Each step is skipped when a valid existing value is detected. Every step shows t
 |---|---|---|
 | Workspace | `~/KnowledgeBase/KnowQuarry`, or the existing workspace if found | The current default. Visible in Finder |
 | Config file | `~/.config/knowquarry/config.toml` on macOS and Linux | Kept outside the workspace so the workspace stays pure content. Readable with `tomllib` |
-| Runtime | Codex with ChatGPT if it's present and signed in; otherwise preview mode | ADR 0005. Nothing paid by default |
-| Model | The evaluated model if Codex lists it; otherwise the user chooses | Results depend on the model. Never guessed silently |
+| Runtime | Codex with ChatGPT if it's present and signed in; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
+| Model | Provider default (or an explicit selection or custom ID) | Provider defaults can change; choose an explicit version to pin it |
 | Profile | General | Neutral. Profiles can be switched per analysis |
 | Output language | Same as the source | Current profile behaviour |
 | Collection frequency (M5) | Weekly, Monday 08:00 local; **off** until approved | SPEC proposal. The scheduler is opt-in |
@@ -173,7 +173,7 @@ Not needed: a UI-framework abstraction, a plugin system, a new database, an API 
 
 ## Risks
 
-- `codex debug models` is a debug command. The model picker must degrade to typed input.
+- Codex app-server may be unavailable on older installations. Fall back to the provider default and a small documented list; preserve existing custom selections.
 - Textual's major version moves quickly (8.x today). Pin it and test the minimum supported version in CI.
 - Terminal differences (colours, mouse, small windows) need a smoke test on macOS Terminal and iTerm2.
 - The UI adds a second way to start remote runs. Its consent dialog must be tested as strictly as `--allow-remote`.

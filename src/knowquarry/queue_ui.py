@@ -14,6 +14,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Label, Static
 
 from . import services
 from .archive import Failure
+from .notes_ui import OpenNoteScreen
 
 STATES = {
     "queued": "Queued",
@@ -196,11 +197,8 @@ class QueueScreen(Screen):
         job = self.selected()
         if job is None or job.note is None:
             return
-        try:
-            services.open_note(self.workspace, job.note)
-        except Failure as exc:
-            self.message(f"{exc}\n{job.note}")
-        except (OSError, RuntimeError):
-            self.message(f"Could not launch the system file opener.\n{job.note}")
-        else:
-            self.message(f"Requested the system file opener for:\n{job.note}")
+        self.app.push_screen(OpenNoteScreen(self.workspace, job.note), self.note_opened)
+
+    def note_opened(self, message):
+        if message is not None:
+            self.message(message)

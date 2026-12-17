@@ -68,6 +68,7 @@ class AnalysisRequest:
     output_language: str = "source"
     max_budget_usd: float | None = None
     allow_remote: bool = False
+    use_provider_default: bool = False
     candidate: None = field(default=None, init=False)
     auth: None = field(default=None, init=False)  # Interactive Codex uses ChatGPT only.
     allow_paid_api: bool = field(default=False, init=False)
@@ -155,8 +156,9 @@ def environment_checks():
             "Optional and billed per API call. The key is read from the environment only.",
         )
     )
-    checks.extend(Check(*row) for row in youtube.checks(youtube.detect()))
-    return checks, found
+    tooling = youtube.detect()
+    checks.extend(Check(*row) for row in youtube.checks(tooling))
+    return checks, found | {"youtube_tooling": tooling}
 
 
 def _json(path, limit=512_000):
@@ -305,7 +307,7 @@ def requeue_source(workspace, source_id: str):
         raise Failure("Could not requeue jobs. Try refreshing.") from None
 
 
-def open_note(workspace, path):
+def note_path(workspace, path):
     root = workspace_root(workspace)
     try:
         parts = path.relative_to(root).parts
@@ -319,15 +321,63 @@ def open_note(workspace, path):
         or not inside(root, *parts).is_file()
     ):
         raise Failure("Archived note is unavailable")
-    opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
-    if opener is None:
-        raise Failure("No system file opener found. Open the note path directly.")
+    return path
+
+
+EDITOR_APPS = {"cursor": ("Cursor", "cursor"), "vscode": ("Visual Studio Code", "code")}
+
+
+def _note_command(editor):
+    if editor == "system":
+        command = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+        return [command] if command else None
+    if editor not in EDITOR_APPS:
+        return None
+    name, cli = EDITOR_APPS[editor]
+    if sys.platform == "darwin":
+        opener = shutil.which("open")
+        for folder in (Path("/Applications"), Path.home() / "Applications"):
+            bundle = folder / f"{name}.app"
+            if opener and bundle.is_dir():
+                return [opener, "-a", str(bundle)]
+    command = shutil.which(cli)
+    return [command] if command else None
+
+
+def note_editors():
+    return [("System default", "system")] + [
+        (name, editor)
+        for editor, (name, _cli) in EDITOR_APPS.items()
+        if _note_command(editor)
+    ]
+
+
+def _launch_note_command(argv):
     subprocess.Popen(
-        [opener, str(path)],
+        argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def open_note(workspace, path, editor="system"):
+    path = note_path(workspace, path)
+    command = _note_command(editor)
+    if not command:
+        raise Failure(
+            "That note opener isn't available. Choose another or copy the path."
+        )
+    _launch_note_command([*command, str(path)])
+
+
+def reveal_note(workspace, path):
+    path = note_path(workspace, path)
+    command = _note_command("system")
+    if not command:
+        raise Failure("No system file browser found. Copy the path instead.")
+    args = ["-R", str(path)] if sys.platform == "darwin" else [str(path.parent)]
+    _launch_note_command([*command, *args])
 
 
 def workspace_summary(path):

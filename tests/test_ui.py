@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ from knowquarry.library_ui import (
     ImportScreen,
     LibraryScreen,
 )
+from knowquarry.notes_ui import OpenNoteScreen
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
@@ -50,7 +52,13 @@ from knowquarry.ui import (
 )
 
 READY = youtube.Tooling(
-    executable="/fake/yt-dlp", version="2026.12.12", age_days=5, accepts_options=True
+    executable="/fake/yt-dlp",
+    version="2026.12.12",
+    age_days=5,
+    accepts_options=True,
+    ejs="0.9.0",
+    runtimes=(youtube.Runtime("node", "/fake/node", "26.15.0", True),),
+    detected_runtimes=("node",),
 )
 
 
@@ -126,17 +134,19 @@ def test_first_run_wizard_writes_config_and_opens_dashboard(tmp_path):
         # Codex signed in with ChatGPT is preselected.
         assert app.screen.query_one("#engine-codex", RadioButton).value
         await next_step(app, pilot)
-        assert app.screen.query_one("#model-choice", Select).value == "gpt-6.2-sol"
+        assert app.screen.query_one("#model-choice", Select).value == ""
+        assert "Step 4 of 8" in text(app, "#wizard-step")
         await next_step(app, pilot)
         await next_step(app, pilot)
         app.screen.query_one("#language-choice", Select).value = "zh-CN"
         await next_step(app, pilot)
         # YouTube is optional and off by default.
         assert app.screen.query_one("#steps").current == "youtube"
-        assert not app.screen.query_one("#youtube-enabled", Checkbox).value
+        assert not app.screen.query_one("#youtube-enabled", Select).value
         assert "Off." in text(app, "#youtube-status")
         await next_step(app, pilot)
         assert "OpenAI" in text(app, "#disclosure")
+        assert "additional ChatGPT credits" in text(app, "#disclosure")
         assert (
             not workspace.exists() and not location.exists()
         )  # Nothing written before Save.
@@ -151,7 +161,6 @@ def test_first_run_wizard_writes_config_and_opens_dashboard(tmp_path):
     assert saved == config.Config(
         workspace=workspace,
         runtime="codex",
-        model="gpt-6.2-sol",
         output_language="zh-CN",
     )
     assert workspace.is_dir() and stat.S_IMODE(workspace.stat().st_mode) == 0o700
@@ -342,7 +351,6 @@ def fake_codex(
     tmp_path,
     status_code,
     status_text,
-    models='{"models":[{"slug":"m-1"},{"slug":"bad slug"}]}',
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -351,7 +359,6 @@ def fake_codex(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
         f"  'login status') echo '{status_text}'; exit {status_code};;\n"
-        f"  'debug models') echo '{models}';;\n"
         "  *) echo 'codex-cli 9.9.9';;\n"
         "esac\n"
     )
@@ -378,7 +385,6 @@ def test_codex_detection_classifies_login_without_storing_output(tmp_path, monke
             "login": expected,
         }
         assert "sk-proj" not in repr(found)
-    assert codex.list_models() == ["m-1"]
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert codex.detect() == {
         "installed": False,
@@ -485,6 +491,7 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         assert "Offline preview ready" in text(app, "#library-status")
         assert str(table.get_row_at(0)[-1]) == "partial · mock"
         await pilot.click("#library-open")
+        await pilot.click("#note-confirm")
         assert len(opened) == 1
         await pilot.press("escape")
         assert isinstance(app.screen, DashboardScreen)
@@ -679,6 +686,7 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
         assert "Study note ready" in text(app, "#library-status")
         assert str(table.get_row_at(1)[-1]) == "partial · codex"
         await pilot.click("#library-open")
+        await pilot.click("#note-confirm")
         assert len(opened) == 1
 
     asyncio.run(drive(app, steps, size=(80, 24)))
@@ -862,6 +870,7 @@ def test_library_queue_shows_failures_opens_notes_and_requeues_offline(
         )
         await pilot.pause()
         await pilot.click("#queue-open")
+        await pilot.click("#note-confirm")
         assert len(opened) == 1 and "Extracts only" in opened[0].read_text()
         assert app.screen.query_one("#queue-retry", Button).disabled
         failed = rows.index(["Unreadable source", "general", "Failed"])
@@ -1088,15 +1097,24 @@ async def settle(app, pilot):
     await pilot.pause()
 
 
-def test_wizard_offers_confirmed_install_and_saves_youtube_preference(tmp_path):
+@pytest.mark.parametrize("size", [(60, 20), (120, 50)])
+def test_wizard_offers_confirmed_install_and_saves_youtube_preference(tmp_path, size):
     from dataclasses import replace
 
     from knowquarry.tools_ui import ConfirmInstall, YouTubeSetupScreen
 
     location = tmp_path / "config.toml"
     state, fakes = installer()
+    verifying, finish = Event(), Event()
+    verify = fakes["install_verify"]
+
+    def pause_verification(plan, code):
+        verifying.set()
+        assert finish.wait(5)
+        return verify(plan, code)
+
     base, _ = probes()
-    fake = replace(base, **fakes)
+    fake = replace(base, **(fakes | {"install_verify": pause_verification}))
 
     async def steps(app, pilot):
         await next_step(app, pilot)
@@ -1104,8 +1122,10 @@ def test_wizard_offers_confirmed_install_and_saves_youtube_preference(tmp_path):
         while app.screen.query_one("#steps").current != "youtube":
             await next_step(app, pilot)
         assert not app.screen.query_one("#youtube-setup").display
-        app.screen.query_one("#youtube-enabled", Checkbox).value = True
+        app.screen.query_one("#youtube-enabled", Select).value = True
         await pilot.pause()
+        setup = app.screen.query_one("#youtube-setup", Button)
+        assert str(setup.label) == "Install yt-dlp" and setup.region.width >= 14
         await pilot.click("#youtube-setup")
         await settle(app, pilot)
         assert isinstance(app.screen, YouTubeSetupScreen)
@@ -1125,23 +1145,37 @@ def test_wizard_offers_confirmed_install_and_saves_youtube_preference(tmp_path):
         await pilot.click("#yt-install")
         await pilot.pause()
         await pilot.click("#install-accept")
+        try:
+            assert await asyncio.to_thread(verifying.wait, 2)
+            assert "Verifying" in text(app, "#yt-result")
+            assert app.screen.query_one("#yt-close", Button).disabled
+            assert not app.screen.query_one("#yt-recheck").display
+        finally:
+            finish.set()
         await settle(app, pilot)
         assert state["runs"] == [PLAN]
-        assert "installed and ready" in text(app, "#yt-result")
+        assert "YouTube support is ready" in text(app, "#yt-result")
+        assert not app.screen.query_one("#yt-log").display
         log = "\n".join(app.screen.query_one("#yt-log").lines)
         assert "$ /fake/uv tool install 'yt-dlp[default]'" in log
-        assert "Installed 1 executable: yt-dlp" in log
+        assert "Installed 1 executable: yt-dlp" in log and "Verifying" not in log
         assert not app.screen.query_one("#yt-install").display  # Never offered twice.
+        assert not app.screen.query_one("#yt-recheck").display
+        assert str(app.screen.query_one("#yt-close", Button).label) == "Continue setup"
         await pilot.click("#yt-close")
         await pilot.pause()
         assert isinstance(app.screen, SetupScreen)
-        assert "✓ yt-dlp: 2026.12.12" in text(app, "#youtube-status")
+        assert "YouTube support is ready (yt-dlp 2026.12.12)" in text(
+            app, "#youtube-status"
+        )
         await next_step(app, pilot)
         assert "YouTube          On" in text(app, "#summary")
         await pilot.click("#save")
         await settle(app, pilot)
 
-    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=location, probes=fake), steps, size=size)
+    )
     assert config.load(location).youtube is True
 
 
@@ -1166,7 +1200,7 @@ def test_dashboard_youtube_setup_reports_failure_and_cancel(tmp_path):
         raise install.Cancelled("Installation canceled.")
 
     async def steps(app, pilot):
-        assert "YouTube setup" in text(app, "#health")
+        assert "Install yt-dlp" in text(app, "#health")
         assert "yt-dlp (optional)" in text(app, "#health")
         await pilot.press("y")
         await settle(app, pilot)
@@ -1243,3 +1277,174 @@ def test_library_youtube_entry_opens_setup_when_yt_dlp_is_missing(tmp_path):
         assert "needs yt-dlp" in text(app, "#library-status")
 
     asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+
+
+def test_model_picker_fallback_and_custom_validation(tmp_path):
+    fake, _ = probes(models=())
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
+        await next_step(app, pilot)
+        await next_step(app, pilot)
+        choice = app.screen.query_one("#model-choice", Select)
+        custom = app.screen.query_one("#model-name", Input)
+        assert choice.value == "" and not custom.display
+        choice.value = "gpt-6.2-sol"  # Documented fallback without a catalog.
+        choice.value = ":custom"
+        await pilot.pause()
+        assert custom.display
+        custom.value = "not a model!"
+        await next_step(app, pilot)
+        assert "valid custom model" in text(app, "#error")
+        custom.value = "account-model-v2"
+        await pilot.pause()
+        assert not text(app, "#error")
+        await next_step(app, pilot)
+        assert app.screen.query_one("#steps").current == "profile"
+        assert app.screen.model() == "account-model-v2"
+
+    asyncio.run(
+        drive(
+            KnowQuarryApp(config_path=tmp_path / "config.toml", probes=fake),
+            steps,
+            size=(60, 20),
+        )
+    )
+
+
+def test_codex_catalog_uses_documented_rpc_without_starting_a_turn(
+    tmp_path, monkeypatch
+):
+    script = tmp_path / "codex"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import json, os, sys
+assert sys.argv[1] == "app-server"
+assert "OPENAI_API_KEY" not in os.environ and "CODEX_API_KEY" not in os.environ
+read = lambda: json.loads(sys.stdin.readline())
+first = read()
+assert first["method"] == "initialize"
+print(json.dumps({"id": first["id"], "result": {}}), flush=True)
+assert read()["method"] == "initialized"
+query = read()
+assert query["method"] == "model/list" and query["params"]["includeHidden"] is False
+print(json.dumps({"id": query["id"], "result": {"data": [
+    {"model": "supported-1", "hidden": False}, {"model": "hidden-1", "hidden": True},
+    {"model": "bad slug"}, {"model": "supported-1"},
+]}}), flush=True)
+"""
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-only")
+    assert codex.list_models() == ["supported-1"]
+
+
+def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace [test]"
+    workspace.mkdir()
+    transcript = tmp_path / "sample.txt"
+    transcript.write_text("Synthetic transcript.")
+    sid = services.import_file(workspace, services.ImportRequest(transcript))
+    note = services.analyze_source(
+        workspace, services.AnalysisRequest(sid, "general", 10)
+    )
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    fake, _ = probes()
+    calls = []
+    monkeypatch.setattr(
+        services,
+        "_note_command",
+        lambda editor: {
+            "cursor": ["/Applications/Cursor editor"],
+            "system": ["/fake/open"],
+        }.get(editor),
+    )
+    monkeypatch.setattr(services, "_launch_note_command", calls.append)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-open")
+        assert isinstance(app.screen, OpenNoteScreen) and not calls
+        await pilot.click("#note-copy")
+        assert app.clipboard == str(note.path) and not calls
+        app.screen.query_one("#note-editor", Select).value = "cursor"
+        app.screen.query_one("#note-remember", Checkbox).value = True
+        await pilot.click("#note-confirm")
+        await pilot.pause(0.25)
+        assert str(note.path) not in text(app, "#library-status")
+        assert config.load(location).note_editor == "cursor"
+        assert calls == [["/Applications/Cursor editor", str(note.path)]]
+        await pilot.click("#library-open")
+        assert app.screen.query_one("#note-editor", Select).value == "cursor"
+        await pilot.click("#note-reveal")
+        expected = (
+            ["-R", str(note.path)]
+            if sys.platform == "darwin"
+            else [str(note.path.parent)]
+        )
+        assert calls[-1] == ["/fake/open", *expected]
+
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=location, probes=fake), steps, size=(60, 20))
+    )
+
+
+def test_provider_default_options_do_not_change_cli_auth_or_budget():
+    for module, budget in ((codex, None), (claude_code, 1.0)):
+        req = services.AnalysisRequest(
+            "local:example",
+            "general",
+            60,
+            allow_remote=True,
+            use_provider_default=True,
+            max_budget_usd=budget,
+        )
+        options = module.Options.from_args(req)
+        assert options.details()["requested_model"] is None
+        if module is codex:
+            argv = options.argv(
+                "codex", Path("/work"), Path("/schema"), Path("/result"), "prompt"
+            )
+            assert "--model" not in argv and 'forced_login_method="chatgpt"' in argv
+        else:
+            argv = options.argv("claude", "prompt")
+            assert argv[argv.index("--model") + 1] == "default"
+            assert "--max-budget-usd" in argv
+
+
+def test_install_does_not_report_ready_when_ejs_is_missing(tmp_path):
+    from dataclasses import replace
+
+    from knowquarry.tools_ui import YouTubeSetupScreen
+
+    base, _ = probes()
+    state, fakes = installer(
+        outcome=install.Outcome(True, "yt-dlp installed", replace(READY, ejs=None))
+    )
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=tmp_path, youtube=True), location)
+
+    async def steps(app, pilot):
+        await pilot.press("y")
+        await settle(app, pilot)
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        await pilot.click("#yt-install")
+        await pilot.click("#install-accept")
+        await settle(app, pilot)
+        assert state["runs"] == [PLAN]
+        assert "need attention" in text(app, "#yt-result")
+        assert "yt-dlp EJS: Not reported" in text(app, "#yt-status")
+        assert app.screen.query_one("#yt-recheck").display
+        assert not app.screen.query_one("#yt-install").display
+
+    asyncio.run(
+        drive(
+            KnowQuarryApp(config_path=location, probes=replace(base, **fakes)),
+            steps,
+            size=(80, 24),
+        )
+    )
