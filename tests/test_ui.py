@@ -21,7 +21,16 @@ from textual.widgets import (
     Static,
 )
 
-from knowquarry import archive, claude_code, codex, config, services, weekly, youtube
+from knowquarry import (
+    archive,
+    claude_code,
+    codex,
+    config,
+    install,
+    services,
+    weekly,
+    youtube,
+)
 from knowquarry.archive import Failure
 from knowquarry.library_ui import (
     AcquireScreen,
@@ -40,8 +49,21 @@ from knowquarry.ui import (
     SetupScreen,
 )
 
+READY = youtube.Tooling(
+    executable="/fake/yt-dlp", version="2026.12.12", age_days=5, accepts_options=True
+)
 
-def probes(login="chatgpt", installed=True, models=("gpt-6.2-sol", "other-model")):
+
+def never(*_args, **_kwargs):
+    raise AssertionError("nothing may be installed in this test")
+
+
+def probes(
+    login="chatgpt",
+    installed=True,
+    models=("gpt-6.2-sol", "other-model"),
+    tools=READY,
+):
     calls = []
 
     def checks():
@@ -60,7 +82,13 @@ def probes(login="chatgpt", installed=True, models=("gpt-6.2-sol", "other-model"
         calls.append("sign_in")
 
     return Probes(
-        checks=checks, models=lambda: list(models) or None, sign_in=sign_in
+        checks=checks,
+        models=lambda: list(models) or None,
+        sign_in=sign_in,
+        youtube=lambda: tools,
+        install_plan=lambda _tooling: None,
+        install_run=never,
+        install_verify=never,
     ), calls
 
 
@@ -103,6 +131,11 @@ def test_first_run_wizard_writes_config_and_opens_dashboard(tmp_path):
         await next_step(app, pilot)
         app.screen.query_one("#language-choice", Select).value = "zh-CN"
         await next_step(app, pilot)
+        # YouTube is optional and off by default.
+        assert app.screen.query_one("#steps").current == "youtube"
+        assert not app.screen.query_one("#youtube-enabled", Checkbox).value
+        assert "Off." in text(app, "#youtube-status")
+        await next_step(app, pilot)
         assert "OpenAI" in text(app, "#disclosure")
         assert (
             not workspace.exists() and not location.exists()
@@ -136,6 +169,7 @@ def test_without_codex_defaults_to_preview_and_skips_model(tmp_path):
         assert app.screen.query_one("#engine-mock", RadioButton).value
         await next_step(app, pilot)
         assert app.screen.query_one("#steps").current == "profile"
+        await next_step(app, pilot)
         await next_step(app, pilot)
         await next_step(app, pilot)
         assert "stays on this computer" in text(app, "#disclosure")
@@ -1010,3 +1044,202 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
         "fetched0000",
     ]
     assert not (workspace / "analyses").exists()
+
+
+MISSING = youtube.Tooling()
+PLAN = install.Plan("yt-dlp", ("/fake/uv", "tool", "install", "yt-dlp[default]"))
+YOUTUBE_CHECKS = [
+    Check("yt-dlp (optional)", "info", "Not found on PATH", "Install yt-dlp yourself."),
+]
+
+
+def installer(outcome=None, run=None):
+    """Fake install probes: yt-dlp is missing until a confirmed run succeeds."""
+    state = {"tooling": MISSING, "runs": []}
+
+    def fake_run(plan, on_line, cancel):
+        state["runs"].append(plan)
+        if run is not None:
+            return run(on_line, cancel)
+        on_line("Resolved 12 packages")
+        on_line("Installed 1 executable: yt-dlp")
+        state["tooling"] = READY
+        return 0
+
+    def verify(plan, code):
+        if outcome is not None:
+            return outcome
+        return install.Outcome(True, "yt-dlp 2026.12.12 is installed and ready.", READY)
+
+    def plan(tooling):
+        return None if tooling.installed else PLAN
+
+    return state, {
+        "youtube": lambda: state["tooling"],
+        "install_plan": plan,
+        "install_run": fake_run,
+        "install_verify": verify,
+    }
+
+
+async def settle(app, pilot):
+    await pilot.pause(0.25)
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def test_wizard_offers_confirmed_install_and_saves_youtube_preference(tmp_path):
+    from dataclasses import replace
+
+    from knowquarry.tools_ui import ConfirmInstall, YouTubeSetupScreen
+
+    location = tmp_path / "config.toml"
+    state, fakes = installer()
+    base, _ = probes()
+    fake = replace(base, **fakes)
+
+    async def steps(app, pilot):
+        await next_step(app, pilot)
+        app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
+        while app.screen.query_one("#steps").current != "youtube":
+            await next_step(app, pilot)
+        assert not app.screen.query_one("#youtube-setup").display
+        app.screen.query_one("#youtube-enabled", Checkbox).value = True
+        await pilot.pause()
+        await pilot.click("#youtube-setup")
+        await settle(app, pilot)
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        assert "Not found on PATH" in text(app, "#yt-status")
+        assert app.screen.query_one("#yt-install").display
+        await pilot.click("#yt-install")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmInstall)
+        assert PLAN.command in text(app, "#install-command")
+        assert "/fake/uv tool install 'yt-dlp[default]'" in text(
+            app, "#install-command"
+        )
+        await pilot.click("#install-decline")
+        await pilot.pause()
+        assert "Nothing was installed" in text(app, "#yt-result")
+        assert not state["runs"]
+        await pilot.click("#yt-install")
+        await pilot.pause()
+        await pilot.click("#install-accept")
+        await settle(app, pilot)
+        assert state["runs"] == [PLAN]
+        assert "installed and ready" in text(app, "#yt-result")
+        log = "\n".join(app.screen.query_one("#yt-log").lines)
+        assert "$ /fake/uv tool install 'yt-dlp[default]'" in log
+        assert "Installed 1 executable: yt-dlp" in log
+        assert not app.screen.query_one("#yt-install").display  # Never offered twice.
+        await pilot.click("#yt-close")
+        await pilot.pause()
+        assert isinstance(app.screen, SetupScreen)
+        assert "✓ yt-dlp: 2026.12.12" in text(app, "#youtube-status")
+        await next_step(app, pilot)
+        assert "YouTube          On" in text(app, "#summary")
+        await pilot.click("#save")
+        await settle(app, pilot)
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    assert config.load(location).youtube is True
+
+
+def test_dashboard_youtube_setup_reports_failure_and_cancel(tmp_path):
+    from dataclasses import replace
+
+    from knowquarry.tools_ui import YouTubeSetupScreen
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace, youtube=True), location)
+    failed = install.Outcome(False, "The installation failed (exit code 2).", MISSING)
+    state, fakes = installer(outcome=failed)
+    base, _ = probes()
+    checks = lambda: (base.checks()[0] + YOUTUBE_CHECKS, base.checks()[1])
+    fake = replace(base, checks=checks, **fakes)
+
+    def wait_for_cancel(on_line, cancel):
+        on_line("Downloading…")
+        assert cancel.wait(5)
+        raise install.Cancelled("Installation canceled.")
+
+    async def steps(app, pilot):
+        assert "YouTube setup" in text(app, "#health")
+        assert "yt-dlp (optional)" in text(app, "#health")
+        await pilot.press("y")
+        await settle(app, pilot)
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        await pilot.click("#yt-install")
+        await pilot.pause()
+        await pilot.click("#install-accept")
+        await settle(app, pilot)
+        result = text(app, "#yt-result")
+        assert "exit code 2" in result and "ready" not in result
+        assert app.screen.query_one(
+            "#yt-install"
+        ).display  # Still missing: offer again.
+        fakes_cancel = installer(run=wait_for_cancel)[1]
+        app.probes = replace(app.probes, install_run=fakes_cancel["install_run"])
+        await pilot.click("#yt-install")
+        await pilot.pause()
+        await pilot.click("#install-accept")
+        await pilot.pause(0.3)
+        assert app.screen.query_one("#yt-close").disabled
+        await pilot.click("#yt-cancel")
+        await settle(app, pilot)
+        assert "canceled" in text(app, "#yt-result")
+        assert not app.screen.query_one("#yt-close").disabled
+        await pilot.click("#yt-close")
+        await settle(app, pilot)
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    assert len(state["runs"]) == 1
+
+
+def test_youtube_rows_stay_quiet_on_the_dashboard_until_enabled(tmp_path):
+    from dataclasses import replace
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    base, _ = probes()
+    stale = [Check("yt-dlp", "warning", "2026.01.01, 350 days old", "Update it.")]
+    fake = replace(base, checks=lambda: (base.checks()[0] + stale, base.checks()[1]))
+
+    async def steps(app, pilot):
+        assert text(app, "#health") == "Everything needed is in place."
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+
+
+def test_library_youtube_entry_opens_setup_when_yt_dlp_is_missing(tmp_path):
+    from dataclasses import replace
+
+    from knowquarry.tools_ui import YouTubeSetupScreen
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=workspace), location)
+    base, _ = probes(tools=MISSING)
+    fake = replace(base, install_plan=lambda _tooling: None)  # No uv on this computer.
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-youtube")
+        await settle(app, pilot)
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        assert not app.screen.query_one("#yt-install").display
+        assert "uv isn't available" in text(app, "#yt-result")
+        await pilot.click("#yt-manual-toggle")
+        assert "uv tool install 'yt-dlp[default]'" in text(app, "#yt-manual")
+        await pilot.click("#yt-close")
+        await settle(app, pilot)
+        assert isinstance(app.screen, LibraryScreen)
+        assert "needs yt-dlp" in text(app, "#library-status")
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))

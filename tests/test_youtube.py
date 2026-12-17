@@ -511,6 +511,7 @@ def test_cli_acquire_and_doctor(fake, tmp_path):
         "ejs": "0.9.0",
         "js_runtime": "node 22.11.0",
         "ready": True,
+        "next_step": None,
     }
 
 

@@ -4,11 +4,54 @@ KnowQuarry is a local-first CLI for archiving transcripts, checking cited study 
 
 The **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
 
-## Install, upgrade, and pin a version
+## Quick start
 
-On macOS or Linux with Python 3.11 or newer, install the latest [PyPI release](https://pypi.org/project/knowquarry/) with `uv tool install knowquarry`. Upgrade with `uv tool upgrade knowquarry`. To pin a version, use `uv tool install 'knowquarry==0.1.0'` (use a fresh install, or uninstall the existing tool first). In an activated Python virtual environment, the equivalents are `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, and `python -m pip install 'knowquarry==0.1.0'`.
+### 1. Install KnowQuarry
 
-Check the install with `knowquarry doctor`. See the [changelog](CHANGELOG.md) for what each version includes and the [maintainer guide](docs/PUBLISHING.md) for how releases are validated and published.
+On macOS or Linux with Python 3.11 or newer:
+
+```sh
+uv tool install knowquarry
+```
+
+Upgrade with `uv tool upgrade knowquarry`. To pin a version, use `uv tool install 'knowquarry==0.1.0'` (use a fresh install, or uninstall the existing tool first). In an activated Python virtual environment, the equivalents are `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, and `python -m pip install 'knowquarry==0.1.0'`. See the [changelog](CHANGELOG.md) for what each version includes and the [maintainer guide](docs/PUBLISHING.md) for how releases are validated and published.
+
+### 2. Run the setup wizard
+
+```sh
+knowquarry          # first run opens the setup wizard, later runs the dashboard
+knowquarry setup    # change settings later
+knowquarry doctor   # the same checks as JSON, for scripts
+```
+
+The wizard checks this computer and asks for a workspace folder, an AI engine, a learning profile, a note language and, optionally, YouTube support. Nothing is installed or changed until you save. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers subcommands only.
+
+### 3. Choose an AI engine (optional)
+
+| Engine | You need | Billing |
+|---|---|---|
+| Preview mode | Nothing. Offline extractive previews, no AI | None |
+| Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan |
+| Claude Code | The [Claude Code](https://code.claude.com/docs) CLI and `ANTHROPIC_API_KEY` in your environment | Per API call, with a budget you set for each run |
+
+KnowQuarry never installs these engines or stores their credentials, and it asks before sending each transcript.
+
+### 4. Add YouTube support (optional)
+
+Local transcript files work without it. YouTube support fetches subtitles with [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate tool you install and upgrade yourself. It isn't a KnowQuarry dependency:
+
+```sh
+uv tool install 'yt-dlp[default]'   # recommended; includes yt-dlp-ejs
+uv tool upgrade yt-dlp              # upgrade regularly: YouTube changes break old releases
+```
+
+`pipx install 'yt-dlp[default]'`, `brew install yt-dlp` or an [official executable](https://github.com/yt-dlp/yt-dlp#installation) also work.
+
+- **JavaScript runtime:** yt-dlp also needs deno 2.3 or later, or Node.js 22 or later. KnowQuarry uses one you already have and never installs Node.js, deno or uv.
+- **Installing from the wizard:** if yt-dlp is missing and uv is available, the wizard, **YouTube setup** on the dashboard, and **From YouTube** in the Library can run `uv tool install 'yt-dlp[default]'` for you. You see the exact command first and must confirm it.
+- **What KnowQuarry won't do:** it won't use sudo, change PATH or your shell configuration, upgrade a tool, or replace a yt-dlp you already have.
+
+See [YouTube subtitles](#youtube-subtitles) for what is fetched and the permissions question.
 
 ## Interactive mode (source checkout)
 
@@ -61,9 +104,10 @@ The last command returns a directory containing learning-notes.md, analysis.json
 
 KnowQuarry can fetch one YouTube video's subtitles with the [yt-dlp](https://github.com/yt-dlp/yt-dlp) you install yourself. KnowQuarry never installs, bundles or imports it. Use it only for videos you have permission to acquire and use. YouTube's Terms restrict downloading and automated access, and running a tool yourself doesn't settle that question. See [ADR 0006](docs/adr/0006-source-access.md).
 
+Set it up as in [step 4](#4-add-youtube-support-optional), then:
+
 ```sh
-uv tool install 'yt-dlp[default]'   # or pipx, brew, or an official executable
-knowquarry doctor                     # reports yt-dlp, its age, EJS and the JavaScript runtime
+knowquarry doctor   # its "youtube" entry reports yt-dlp, its age, EJS, the JavaScript runtime and the next step
 knowquarry acquire 'https://www.youtube.com/watch?v=VIDEO_ID' [--language en]
 ```
 

@@ -45,6 +45,8 @@ class Config:
     profile: str = "general"
     output_language: str = "source"
     timeout_seconds: int = DEFAULT_TIMEOUT
+    # A preference only: whether to offer and check YouTube support. Never installs.
+    youtube: bool = False
 
     def __post_init__(self):
         if not isinstance(self.workspace, Path) or not self.workspace.is_absolute():
@@ -69,6 +71,8 @@ class Config:
             or not 0 < self.timeout_seconds <= MAX_TIMEOUT
         ):
             raise ConfigError("Timeout must be 1 to 1800 seconds")
+        if type(self.youtube) is not bool:
+            raise ConfigError("YouTube setting must be true or false")
 
     def with_(self, **changes):
         return replace(self, **changes)
@@ -96,6 +100,9 @@ def dumps(config):
         f"profile = {_string(data['profile'])}",
         f"output_language = {_string(data['output_language'])}",
         f"timeout_seconds = {data['timeout_seconds']}",
+        "",
+        "[youtube]",
+        f"enabled = {'true' if data['youtube'] else 'false'}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -106,17 +113,24 @@ def parse(text):
     except tomllib.TOMLDecodeError:
         raise ConfigError("Configuration is not valid TOML") from None
     analysis = data.get("analysis", {})
+    youtube = data.get("youtube", {})  # Absent in configurations saved before M3.1.
     if (
         data.get("version") != VERSION
-        or data.keys() - {"version", "workspace", "analysis"}
+        or data.keys() - {"version", "workspace", "analysis", "youtube"}
         or not isinstance(analysis, dict)
+        or not isinstance(youtube, dict)
+        or youtube.keys() - {"enabled"}
         or analysis.keys()
         - {"runtime", "model", "profile", "output_language", "timeout_seconds"}
         or not isinstance(data.get("workspace"), str)
     ):
         raise ConfigError("Unsupported or unknown configuration fields")
     try:
-        return Config(workspace=Path(data["workspace"]).expanduser(), **analysis)
+        return Config(
+            workspace=Path(data["workspace"]).expanduser(),
+            youtube=youtube.get("enabled", False),
+            **analysis,
+        )
     except TypeError:
         raise ConfigError("Invalid configuration values") from None
 
