@@ -57,6 +57,25 @@ The last command returns a directory containing learning-notes.md, analysis.json
 - Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. The default mock runs offline. Remote analysis is opt-in and single-source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget, and `--provider claude-code` needs an Anthropic API key and `--max-budget-usd`. Both need `--allow-remote` and `--model`. Failed model runs are not retried automatically.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Segment coverage is a diagnostic of declared spans, not proof that the ideas were covered or understood, and valid references are not the same as faithful ones. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
 
+### YouTube subtitles
+
+KnowQuarry can fetch one YouTube video's subtitles with the [yt-dlp](https://github.com/yt-dlp/yt-dlp) you install yourself. KnowQuarry never installs, bundles or imports it. Use it only for videos you have permission to acquire and use. YouTube's Terms restrict downloading and automated access, and running a tool yourself doesn't settle that question. See [ADR 0006](docs/adr/0006-source-access.md).
+
+```sh
+uv tool install 'yt-dlp[default]'   # or pipx, brew, or an official executable
+knowquarry doctor                     # reports yt-dlp, its age, EJS and the JavaScript runtime
+knowquarry acquire 'https://www.youtube.com/watch?v=VIDEO_ID' [--language en]
+```
+
+In the interactive Library, choose **From YouTube**.
+
+- **What is fetched:** subtitles only, never video or audio. A manual track is preferred. The original-language automatic track is the fallback, and machine translations are never used.
+- **How yt-dlp is run:** no cookies, sign-in, proxies or PO tokens. External yt-dlp configuration, plugins and remote components are disabled. Requests are paced.
+- **Failures:** a bot check, rate limit or refusal stops the run without retrying.
+- **What is stored:** the original VTT bytes, archived like an import (`local:<sha256>`) with the video URL, channel, upload date, track and yt-dlp version. Rolling automatic captions are collapsed in the readable transcript only.
+- **No analysis:** fetching never starts an analysis.
+- **JavaScript runtime:** yt-dlp needs one for full YouTube support: deno 2.3 or later, or Node.js 22 or later. KnowQuarry enables a compatible Node.js automatically when deno is missing.
+
 ## Local weekly workflow
 
 Import sources, load a publication-date catalog with `discover`, and run the mock

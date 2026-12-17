@@ -1,10 +1,18 @@
 """Small, content-addressed, append-only local archive."""
 
+import html
 import json
 import re
 import tempfile
 from hashlib import sha256
 from pathlib import Path
+
+# Optional per-source normalizers, recorded in metadata. Sources without one keep the
+# original parsing exactly, so earlier archives regenerate byte-identical artifacts.
+YOUTUBE_VTT = "youtube-vtt-1"
+YOUTUBE_ASR_VTT = "youtube-asr-vtt-1"
+NORMALIZERS = (None, YOUTUBE_VTT, YOUTUBE_ASR_VTT)
+TAG = re.compile(r"<[^>]*>")
 
 
 class Failure(Exception):
@@ -102,11 +110,71 @@ def captions(body, ext):
         yield a, b, "\n".join(lines[1:]), None
 
 
-def segments(raw, ext):
+def youtube_vtt(body):
+    """WebVTT cues split on empty lines only, as the WebVTT parser does.
+
+    YouTube's files contain whitespace-only lines inside cues, which the general
+    parser above would treat as cue boundaries. Yields (start, end, lines, index).
+    """
+    blocks = re.split(r"\n\n+", body)
+    header = blocks.pop(0)
+    if not re.fullmatch(r"WEBVTT(?:[ \t].*)?(?:\n.*)*", header) or "-->" in header:
+        raise Failure("Invalid WebVTT header")
+    index = 0
+    for block in blocks:
+        lines = block.split("\n")
+        if re.match(r"^(?:NOTE|STYLE|REGION)(?:\s|$)", lines[0]):
+            continue
+        if "-->" not in lines[0]:
+            lines.pop(0)
+        if not lines or any("-->" in line for line in lines[1:]):
+            raise Failure("Invalid caption block")
+        match = re.fullmatch(r"(\S+)\s+-->\s+(\S+)(?:\s+.*)?", lines[0])
+        if not match:
+            raise Failure("Invalid timestamp")
+        index += 1
+        a, b = (millis(t, ".vtt") for t in match.groups())
+        yield a, b, lines[1:], index
+
+
+def youtube_manual(body):
+    for a, b, lines, index in youtube_vtt(body):
+        text = "\n".join(line for line in lines if line.strip())
+        if text:  # A cue with no text carries nothing to cite.
+            yield a, b, text, str(index)
+
+
+def youtube_asr(body):
+    """Collapse YouTube's rolling automatic captions without changing their words.
+
+    Each cue repeats the previous line above the new one, and short transitional cues
+    repeat it again. A line is kept the first time it appears, with the times of that
+    cue; an identical consecutive line is a repeat. Inline word timings and styling tags
+    are removed. The original file stays archived, and raw_cue_ids point into it.
+    """
+    last = None
+    for a, b, lines, index in youtube_vtt(body):
+        part = 0
+        for line in lines:
+            text = " ".join(html.unescape(TAG.sub("", line)).split())
+            if not text or text == last:
+                continue
+            last = text
+            part += 1
+            yield a, b, text, str(index) if part == 1 else f"{index}.{part}"
+
+
+def segments(raw, ext, normalizer=None):
     body = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not body or "\0" in body:
         raise Failure("Empty or invalid text")
-    if ext in (".txt", ".md"):
+    if normalizer not in NORMALIZERS or (normalizer and ext != ".vtt"):
+        raise Failure("Unsupported normalizer")
+    if normalizer == YOUTUBE_VTT:
+        cues = youtube_manual(body)
+    elif normalizer == YOUTUBE_ASR_VTT:
+        cues = youtube_asr(body)
+    elif ext in (".txt", ".md"):
         cues = ((None, None, t, None) for t in re.split(r"\n[ \t]*\n+", body))
     elif ext in (".vtt", ".srt"):
         cues = captions(body, ext)
@@ -155,7 +223,7 @@ def segments(raw, ext):
 
 def artifacts(raw, meta):
     ext = meta["format"]
-    rows = segments(raw, ext)
+    rows = segments(raw, ext, meta.get("normalizer"))
     lines = [f"# {plain(meta['title'])}"]
     for row in rows:
         lines.append(
@@ -169,22 +237,33 @@ def artifacts(raw, meta):
     }
 
 
-def ingest(root, args):
-    raw = bounded(args.path)
+def store(root, raw, fields):
+    """Archive raw bytes under their SHA-256 with the given descriptive fields."""
     key = digest(raw)
     folder = inside(root, "sources", "local", key)
     meta = {
-        "origin": args.origin,
         "source_id": "local:" + key,
         "raw_sha256": key,
         "normalization_version": 1,
-        "format": args.path.suffix.lower(),
-        "title": args.title or args.path.stem,
-        "language": args.language,
-        "caption_type": args.caption_type,
+        **fields,
     }
     publish(folder, artifacts(raw, meta))
     return {"directory": str(folder), "source_id": meta["source_id"]}
+
+
+def ingest(root, args):
+    raw = bounded(args.path)
+    return store(
+        root,
+        raw,
+        {
+            "origin": args.origin,
+            "format": args.path.suffix.lower(),
+            "title": args.title or args.path.stem,
+            "language": args.language,
+            "caption_type": args.caption_type,
+        },
+    )
 
 
 def load(root, source_id):

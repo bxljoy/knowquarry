@@ -79,7 +79,7 @@ Each step is skipped when a valid existing value is detected. Every step shows t
 | 3c | Claude Code (optional) | Explains that it's billed by API, needs `ANTHROPIC_API_KEY` in the environment and a per-run budget. Checks only whether the variable is set, never its value | No key in config. No keychain |
 | 4 | Learning profile | General (default) or AI engineering, each with one line of description | Bundled profiles only |
 | 5 | Output language | "Same as the source" (default) or a language picked from a short list | Becomes a profile override. It's part of the request, so it gets its own analysis key |
-| 6 | Subscriptions | **M3.** Add channels by handle or ID. Discovery needs `YOUTUBE_API_KEY` in the environment (optional, skippable). Explains that videos wait for a transcript the user supplies | Key never stored. No downloading ([ADR 0006](adr/0006-source-access.md)) |
+| 6 | Subscriptions | **M3.** Add channels by URL. Discovery and subtitle acquisition use the user's own yt-dlp; the step reports yt-dlp, EJS and a JavaScript runtime, with install hints | No Google setup or key. Subtitles only, no cookies or login ([ADR 0006](adr/0006-source-access.md)) |
 | 7 | Collection schedule | **M5.** Default: off. If on, weekly on Monday at 08:00 local time, collection only | Shows the exact launchd file and asks before installing |
 | 8 | Review | Every choice in plain words, plus what leaves the machine: "Analyses you start send the transcript to OpenAI through your ChatGPT account." Save or Back | Atomic write. Asks before replacing an existing config, and shows a diff |
 
@@ -166,7 +166,7 @@ Not needed: a UI-framework abstraction, a plugin system, a new database, an API 
 | **M0 · Source access** | Research and [ADR 0006](adr/0006-source-access.md) | Supported and unsupported methods documented, open questions listed |
 | **M1 · Onboarding and configuration** | `config.py`; structured checks; `codex.login_state()`; the launch rule; `knowquarry setup`; wizard steps 1–5 and 8; a minimal dashboard (config summary, checks, recent notes read from disk). CLI `--workspace` falls back to the config | Fresh machine: `knowquarry` → wizard → dashboard. Second launch goes straight to the dashboard. Piped or CI `knowquarry` prints help. An existing config or workspace is never overwritten without confirmation. No model calls. Headless Textual tests and a clean-wheel install test in offline CI |
 | **M2 · Library, notes, analysis** | Library and import picker; analyse one source with explicit per-transcript consent and progress; open notes; inspect and requeue offline weekly jobs | The run-002 flow possible without typing an ID or flag. Offline tests cover consent, queue refresh, note access, and requeue |
-| **M3 · Subscriptions, discovery, acquisition** | Subscription and discovered-video storage (SQLite schema v2 per ARCHITECTURE); Data API discovery with watermark and overlap; *awaiting acquisition* state; attach-transcript import; wizard step 6 | Discovery never fetches content or calls a model. Missed scans recovered. Works without a key, reporting discovery as not configured |
+| **M3 · Subscriptions, discovery, acquisition** | Subscription and discovered-video storage (SQLite schema v2 per ARCHITECTURE); M3.1 single-video subtitle acquisition through yt-dlp; M3.2 yt-dlp channel discovery with lookback, date provenance, checkpoints and retry; M3.3 Subscriptions screen; wizard step 6 | Discovery never counts as acquisition or calls a model. Failed or incomplete scans never advance a checkpoint. Offline fixtures in CI |
 | **M4 · Batch analysis and digests** | User-initiated batch analysis from the queue (`finish_job` takes the runtime); weekly digests in the UI | Consent per batch. No automatic model retries |
 | **M5 · Collection-only scheduler** | Opt-in launchd install and remove; missed-run recovery | Shows the plist and asks before installing. Never runs a model. macOS CI made required |
 | Later | A local web UI over `services.py`, if wanted | Not designed now beyond keeping the services free of Textual types |
@@ -177,4 +177,5 @@ Not needed: a UI-framework abstraction, a plugin system, a new database, an API 
 - Textual's major version moves quickly (8.x today). Pin it and test the minimum supported version in CI.
 - Terminal differences (colours, mouse, small windows) need a smoke test on macOS Terminal and iTerm2.
 - The UI adds a second way to start remote runs. Its consent dialog must be tested as strictly as `--allow-remote`.
-- Discovery without an API key, and acquisition without downloading, add friction. The UI must state why rather than hide it.
+- yt-dlp breaks when YouTube changes and can be rate-limited or blocked. The UI reports the tool's age and the exact failure, and never works around a block.
+- Using yt-dlp leaves platform-terms questions unresolved ([ADR 0006](adr/0006-source-access.md)). The UI states that acquisition is for content the user has permission to use.

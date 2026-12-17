@@ -20,6 +20,7 @@ from .archive import Failure, encode, inside
 OUTPUT_LIMIT = 1_000_000
 STDERR_LIMIT = 8192
 VERSION_TIMEOUT = 30
+CANCEL_POLL = 0.2
 MODEL_IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}")
 VERSION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}")
 
@@ -33,6 +34,7 @@ class ErrorCode(StrEnum):
     BUSY = "busy"
     START_FAILED = "start_failed"
     TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
     OUTPUT_LIMIT = "output_limit"
     PROCESS_FAILED = "process_failed"
     INVALID_RESPONSE = "invalid_response"
@@ -95,25 +97,27 @@ class RunDiagnostics:
     stderr_truncated: bool = False
     exit_code: int | None = None
     runtime_version: str | None = None
+    stderr_limit: int = STDERR_LIMIT
 
     def capture_stderr(self, raw, secret, total):
-        self.stderr, truncated = redact(raw, secret, STDERR_LIMIT)
-        self.stderr_truncated = truncated or total > STDERR_LIMIT
+        self.stderr, truncated = redact(raw, secret, self.stderr_limit)
+        self.stderr_truncated = truncated or total > self.stderr_limit
 
 
 @contextmanager
-def exclusive_run(root, label):
+def exclusive_run(
+    root,
+    label,
+    name=".runtime.lock",
+    message="Another remote task is active in this workspace.",
+):
     # Keep cache lookup, the remote invocation and publication under one workspace lock,
     # so at most one remote task runs per workspace.
-    with inside(root, ".runtime.lock").open("a") as lock:
+    with inside(root, name).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeFailure(
-                label,
-                ErrorCode.BUSY,
-                "Another remote task is active in this workspace.",
-            ) from None
+            raise RuntimeFailure(label, ErrorCode.BUSY, message) from None
         yield
 
 
@@ -131,22 +135,26 @@ def _remaining(deadline: float) -> float:
     return max(0.0, deadline - monotonic())
 
 
-def _read(process, timeout, secret, record, label):
+def _read(process, timeout, secret, record, label, limit, cancel):
     deadline = monotonic() + timeout
     output = bytearray()
     stderr = bytearray()
     stderr_total = 0
-    # Retain enough lookahead to recognize a secret cut off by STDERR_LIMIT.
-    stderr_buffer_limit = STDERR_LIMIT + max(len(secret) - 1, 0)
+    # Retain enough lookahead to recognize a secret cut off by the stderr limit.
+    stderr_buffer_limit = record.stderr_limit + max(len(secret) - 1, 0)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             selector.register(process.stderr, selectors.EVENT_READ)
             while selector.get_map():
+                if cancel is not None and cancel.is_set():
+                    raise RuntimeFailure(label, ErrorCode.CANCELLED, "Canceled.")
                 remaining = _remaining(deadline)
-                ready = selector.select(remaining) if remaining else []
-                if not ready:
+                if not remaining:
                     raise subprocess.TimeoutExpired(process.args, timeout)
+                # Without a cancel event, an empty select means the deadline passed.
+                wait = remaining if cancel is None else min(remaining, CANCEL_POLL)
+                ready = selector.select(wait)
                 for descriptor, _ in ready:
                     chunk = os.read(descriptor.fd, 65_536)
                     if not chunk:
@@ -157,7 +165,7 @@ def _read(process, timeout, secret, record, label):
                         stderr.extend(chunk[:room])
                     else:
                         output.extend(chunk)
-                        if len(output) > OUTPUT_LIMIT:
+                        if len(output) > limit:
                             raise RuntimeFailure(
                                 label,
                                 ErrorCode.OUTPUT_LIMIT,
@@ -178,8 +186,13 @@ def run_process(
     cwd: Path,
     secret: bytes,
     record: RunDiagnostics,
+    limit: int = OUTPUT_LIMIT,
+    cancel=None,
 ) -> bytes:
-    """Run one bounded task: stdin payload, capped stdout, redacted stderr, group kill."""
+    """Run one bounded task: stdin payload, capped stdout, redacted stderr, group kill.
+
+    `cancel` is an optional threading.Event; setting it stops the task like a timeout.
+    """
     with tempfile.TemporaryFile() as stdin:
         stdin.write(payload)
         stdin.seek(0)
@@ -200,7 +213,7 @@ def run_process(
         with process:
             finished = False
             try:
-                result = _read(process, timeout, secret, record, label)
+                result = _read(process, timeout, secret, record, label, limit, cancel)
                 finished = True
                 return result
             except subprocess.TimeoutExpired:
