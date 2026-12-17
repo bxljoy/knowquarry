@@ -14,7 +14,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Label, Static
 
 from . import services
 from .archive import Failure
-from .notes_ui import OpenNoteScreen
+from .notes_ui import NoteReader
 
 STATES = {
     "queued": "Queued",
@@ -197,8 +197,4 @@ class QueueScreen(Screen):
         job = self.selected()
         if job is None or job.note is None:
             return
-        self.app.push_screen(OpenNoteScreen(self.workspace, job.note), self.note_opened)
-
-    def note_opened(self, message):
-        if message is not None:
-            self.message(message)
+        self.app.push_screen(NoteReader(self.workspace, job.note))

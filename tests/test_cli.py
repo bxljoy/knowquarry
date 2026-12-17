@@ -87,7 +87,7 @@ def test_mock(cli, tmp_path):
     folder = Path(result["directory"])
     assert cli("analyze", key) == result
     md = (folder / "learning-notes.md").read_text()
-    assert "mock" in md and "partial" in md and "transcript.md#s0001" in md
+    assert "Extracts only" in md and "partial" not in md and "#s0001" not in md
     assert "00:00" not in md and "![danger](" not in md
     assert (
         json.loads((folder / "validation.json").read_text())["semantic_review"]
@@ -121,7 +121,7 @@ def test_local_candidate(cli, tmp_path):
     assert json.loads((folder / "validation.json").read_text())["uncovered"] == [
         "s0002"
     ]
-    assert "00:00:01.250" in (folder / "learning-notes.md").read_text()
+    assert "00:00:01.250" not in (folder / "learning-notes.md").read_text()
     item["refs"] = ["s9999"]
     submit(error="Invalid citation")
     item["refs"] = ["s0002"]
@@ -225,7 +225,9 @@ def test_full_note(cli, tmp_path):
     f.write_text(json.dumps({"schema_version": 1, "source_id": key, "items": items}))
     out = cli("analyze", key, "--candidate", f)
     assert out["coverage"] == "complete"
-    assert "unreviewed" in (Path(out["directory"]) / "learning-notes.md").read_text()
+    assert (
+        "unreviewed" not in (Path(out["directory"]) / "learning-notes.md").read_text()
+    )
 
 
 def test_attribution_kinds(cli, tmp_path):
@@ -258,7 +260,13 @@ def test_attribution_kinds(cli, tmp_path):
     for kind, label in (("background", "Background"), ("assumption", "Assumption")):
         out = cli("analyze", key, "--candidate", candidate(kind))
         note = (Path(out["directory"]) / "learning-notes.md").read_text()
-        assert f"**{label}** · Rain is liquid precipitation." in note
+        assert f"**{label}**" not in note and "Rain is liquid precipitation." in note
+        assert (
+            json.loads((Path(out["directory"]) / "analysis.json").read_text())["items"][
+                1
+            ]["kind"]
+            == kind
+        )
     cli("analyze", key, "--candidate", candidate("opinion"), error="Invalid item")
 
 
@@ -284,10 +292,13 @@ def test_replay_preserves_citations_and_rejects_modified_output(cli, tmp_path):
     folder = Path(result["directory"])
     note = folder / "learning-notes.md"
     md = note.read_text()
-    assert "[s0001 01:03:02.012]" in md
-    link = md.split("[s0001 01:03:02.012](")[1].split(")")[0]
-    target, anchor = link.split("#")
-    assert f'id="{anchor}"' in (folder / target).read_text()
+    assert "s0001" not in md and "01:03:02.012" not in md
+    evidence = json.loads((folder / "analysis.json").read_text())
+    assert evidence["items"][0]["refs"] == ["s0001"]
+    assert (
+        "01:03:02.012"
+        in next((tmp_path / "archive" / "sources").rglob("transcript.md")).read_text()
+    )
     assert cli("analyze", key)["directory"] != result["directory"]
     note.chmod(0o600)
     note.write_text("edited")

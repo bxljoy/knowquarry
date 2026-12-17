@@ -66,6 +66,14 @@ def publish(path, files):
         Path(tmp).rename(path)
 
 
+def checked_bundle(path, *names):
+    checks = json.loads(bounded(inside(path, "checksums.json")))
+    files = {name: bounded(inside(path, name)) for name in names}
+    if any(checks.get(name) != digest(raw) for name, raw in files.items()):
+        raise Failure("Archive integrity or metadata mismatch")
+    return files
+
+
 def stamp(ms):
     if ms is None:
         return ""

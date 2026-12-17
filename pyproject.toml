@@ -27,9 +27,12 @@ dev = ["pytest==9.2.0", "ruff==0.17.7"]
 [tool.hatch.build.targets.wheel.force-include]
 "skills/deep-learning" = "knowquarry/skill"
 "profiles" = "knowquarry/profiles"
+"evals/v1-codex/run-001/baseline.json" = "knowquarry/codex-evals/run-001/baseline.json"
+"evals/v1-codex/run-002/scores.json" = "knowquarry/codex-evals/run-002/scores.json"
 
 [tool.hatch.build.targets.sdist]
 include = [
   "/CHANGELOG.md", "/LICENSE", "/README.md", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
+  "/evals/v1-codex/run-001/baseline.json", "/evals/v1-codex/run-002/scores.json",
   "/profiles", "/skills/deep-learning", "/src/knowquarry", "/uv.lock",
 ]

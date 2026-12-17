@@ -182,7 +182,10 @@ def test_chatgpt_mode_isolation_without_api_fallback(harness):
     manifest = json.loads((archive / "manifest.json").read_text())
     assert manifest["model"] == "codex-test" and manifest["auth_mode"] == "chatgpt"
     assert manifest["max_budget_usd"] is None
-    assert "transcript.md#s0001" in (archive / "learning-notes.md").read_text()
+    assert "#s0001" not in (archive / "learning-notes.md").read_text()
+    assert json.loads((archive / "analysis.json").read_text())["items"][0]["refs"] == [
+        "s0001"
+    ]
     # The cached result is reused without another remote call.
     assert codex_call(cli, source_id).stdout == result.stdout
     assert len(entries(calls)[1]) == 1

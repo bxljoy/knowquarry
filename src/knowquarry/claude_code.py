@@ -70,10 +70,33 @@ def failure(code, message):
     return RuntimeFailure(LABEL, code, message)
 
 
+# Public Claude Code model-config effort table. Do not guess for mutable aliases.
+CLAUDE_EFFORT_MODELS = {
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5",
+    "claude-fable-5-2",
+}
+
+
+def model_efforts(model):
+    if model in CLAUDE_EFFORT_MODELS:
+        return ("low", "medium", "high", "xhigh", "max")
+    if model in ("claude-opus-4-6", "claude-sonnet-4-6"):
+        return ("low", "medium", "high", "max")
+    return ()
+
+
 @dataclass(frozen=True)
 class Options:
     model: str | None
     budget_usd: float
+    reasoning_effort: str | None = None
     auth_mode = "api-key"
     billing = "api"
 
@@ -95,7 +118,13 @@ class Options:
                 ErrorCode.INVALID_OPTIONS,
                 "Supply an explicit --model and positive finite --max-budget-usd.",
             )
-        return cls(args.model, args.max_budget_usd)
+        effort = getattr(args, "reasoning_effort", None)
+        if effort is not None and effort not in model_efforts(args.model):
+            raise failure(
+                ErrorCode.INVALID_OPTIONS,
+                "This Claude model does not advertise that effort level.",
+            )
+        return cls(args.model, args.max_budget_usd, effort)
 
     def details(self):
         return {
@@ -103,6 +132,8 @@ class Options:
             "billing": self.billing,
             "requested_model": self.model,
             "requested_budget_usd": self.budget_usd,
+            "requested_reasoning_effort": self.reasoning_effort,
+            "effective_reasoning_effort": None,
         }
 
     def empty_telemetry(self):
@@ -130,6 +161,7 @@ class Options:
             "none",
             "--model",
             self.model if self.model is not None else "default",
+            *(["--effort", self.reasoning_effort] if self.reasoning_effort else []),
             "--max-budget-usd",
             str(self.budget_usd),
             "--system-prompt",

@@ -88,6 +88,7 @@ class Probes:
 
     checks: Callable = services.environment_checks
     models: Callable = codex.list_models
+    efforts: Callable = services.model_efforts
     sign_in: Callable = codex_sign_in
     youtube: Callable = youtube.detect
     install_plan: Callable = install.ytdlp_plan

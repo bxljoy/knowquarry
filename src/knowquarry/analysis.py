@@ -10,16 +10,17 @@ from . import claude_code, codex, resources, runtime
 from .archive import (
     Failure,
     bounded,
+    checked_bundle,
     digest,
     encode,
     inside,
     load,
-    plain,
     publish,
-    stamp,
 )
+from .note_render import learning_note
 
 PACKAGE = Path(__file__).parent
+
 # Execution limits, independent of billing. Model runs are never retried automatically.
 DEFAULT_TIMEOUT = 600
 MAX_TIMEOUT = 1800
@@ -136,6 +137,7 @@ def _analyze(root, args, adapter, options):
         "request_sha256": digest(request),
         "model": None,
         "normalization_version": 1,
+        # Historical key field: changing presentation must not invalidate inference.
         "renderer_version": 1,
         "response_sha256": digest(response) if response is not None else None,
         "worker_sha256": digest((PACKAGE / "mock.py").read_bytes())
@@ -153,11 +155,33 @@ def _analyze(root, args, adapter, options):
                 "worker_sha256": digest(Path(adapter.__file__).read_bytes()),
             }
         )
+        if options.reasoning_effort is not None:
+            manifest["requested_reasoning_effort"] = options.reasoning_effort
     target = inside(root, "analyses", key, digest(encode(manifest)))
+    if target.exists():
+        # Reuse immutable artifacts, including notes produced by an old renderer.
+        files = checked_bundle(
+            target,
+            "analysis.json",
+            "manifest.json",
+            "validation.json",
+            "learning-notes.md",
+        )
+        archived = json.loads(files["analysis.json"])
+        report = validate(archived, meta["source_id"], rows)
+        if (
+            files["manifest.json"] != encode(manifest)
+            or files["validation.json"] != encode(report)
+            or (response is not None and json.loads(response) != archived)
+        ):
+            raise Failure("Archive integrity or metadata mismatch")
+        return {
+            "directory": str(target),
+            "coverage": report["coverage"],
+            "runtime": runtime_name,
+        }
     if response is not None:
         candidate = json.loads(response)
-    elif target.exists():
-        candidate = json.loads(bounded(inside(target, "analysis.json")))
     elif adapter:
         with runtime.record_run(
             root,
@@ -179,9 +203,7 @@ def _analyze(root, args, adapter, options):
 def _save(target, meta, rows, manifest, candidate):
     runtime_name = manifest["runtime"]
     report = validate(candidate, meta["source_id"], rows)
-    note = render(
-        meta, rows, candidate, report, runtime_name, manifest["profile"]["name"]
-    )
+    note = learning_note(meta, candidate, preview=runtime_name == "mock").encode()
     publish(
         target,
         {
@@ -266,34 +288,3 @@ def validate(data, source_id, rows):
         "uncovered": missing,
         "missing_sections": absent,
     }
-
-
-def render(meta, rows, data, report, runtime, profile):
-    key = meta["raw_sha256"]
-    transcript = f"../../../sources/local/{key}/transcript.md"
-    times = {r["id"]: stamp(r["start_ms"]) for r in rows}
-
-    def link(s):
-        label = f"{s} {times[s]}".strip()
-        return f"[{label}]({transcript}#{s})"
-
-    lines = [
-        "# " + plain(meta["title"]),
-        f"**{runtime}** · {profile} · {report['coverage']} · semantics unreviewed",
-        f"Source · {plain(meta['origin'] or 'Local file')}",
-        f"[Transcript]({transcript}) · {meta['caption_type']} captions · {plain(meta['language'] or 'language unknown')} · visuals unavailable",
-        f"Declared walkthrough coverage {report['covered']}/{report['total']} segments. {report['unique_citations']} distinct citations.",
-    ]
-    if runtime == "mock":
-        lines.append("Extracts only. This offline mock does not explain the material.")
-    if report["coverage"] == "partial":
-        lines.append("Incomplete note. See [coverage gaps](validation.json).")
-    for section in SECTIONS:
-        items = [i for i in data["items"] if i["section"] == section]
-        if items:
-            lines.append("## " + section)
-        for item in items:
-            links = " · ".join(map(link, item["refs"]))
-            kind = item["kind"].replace("_", " ").capitalize()
-            lines.append(f"**{kind}** · {plain(item['text'])}  \n{links}")
-    return ("\n\n".join(lines) + "\n").encode()

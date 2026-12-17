@@ -169,7 +169,10 @@ def test_fake_claude_isolation_and_cache(harness):
     assert task["source"]["source"] == {"language": None, "caption_type": "unknown"}
     assert task["source"]["segments"][0]["text"] == SOURCE
     archive = Path(output["directory"])
-    assert "transcript.md#s0001" in (archive / "learning-notes.md").read_text()
+    assert "#s0001" not in (archive / "learning-notes.md").read_text()
+    assert json.loads((archive / "analysis.json").read_text())["items"][0]["refs"] == [
+        "s0001"
+    ]
     assert json.loads((archive / "manifest.json").read_text())["model"] == "claude-test"
     for artifact in archive.iterdir():
         assert FAKE_KEY not in artifact.read_text()

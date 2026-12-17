@@ -24,6 +24,8 @@ CANCEL_POLL = 0.2
 MODEL_IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}")
 VERSION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}")
 
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
 
 class ErrorCode(StrEnum):
     CONSENT_REQUIRED = "consent_required"

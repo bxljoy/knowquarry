@@ -29,3 +29,7 @@ def skill_dir():
 
 def profiles_dir():
     return _locate("profiles", "profiles")
+
+
+def evals_dir():
+    return _locate("codex-evals", "evals/v1-codex")

@@ -1,16 +1,27 @@
 """Choose an external reader for an archived note without changing system settings."""
 
+import asyncio
 from typing import ClassVar
+from urllib.parse import unquote
 
-from textual import on
+from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Label, Select, Static
+from textual.screen import ModalScreen, Screen
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Footer,
+    Header,
+    Label,
+    Markdown,
+    Select,
+    Static,
+)
 
-from . import config, services
-from .archive import Failure
+from . import config, note_access, services
+from .archive import Failure, bounded
 
 
 class OpenNoteScreen(ModalScreen[str | None]):
@@ -36,7 +47,7 @@ class OpenNoteScreen(ModalScreen[str | None]):
             yield Label("Open learning note with…", classes="title")
             with VerticalScroll():
                 yield Static(
-                    "Choose an installed editor to avoid the system Markdown file association."
+                    "Open the archived Markdown file, which may use the older citation-heavy format. To read the clean version, return to the reader."
                 )
                 yield Select(
                     choices,
@@ -122,3 +133,144 @@ class OpenNoteScreen(ModalScreen[str | None]):
         else:
             self.app.copy_to_clipboard(str(path))
             self.show(f"Note path sent to the terminal clipboard:\n{path}")
+
+
+class NoteReader(Screen):
+    """Render a saved note from its structured result without opening an editor."""
+
+    BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
+    DEFAULT_CSS = """
+    NoteReader VerticalScroll { height: 1fr; padding: 0 2; }
+    NoteReader Horizontal, EvidenceScreen Horizontal { height: auto; }
+    NoteReader Button, EvidenceScreen Button { width: auto; min-width: 0; margin-right: 1; }
+    EvidenceScreen VerticalScroll { height: 1fr; padding: 0 2; }
+    """
+
+    def __init__(self, workspace, path):
+        super().__init__()
+        self.workspace = workspace
+        self.path = path
+        self.document = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Static("Opening saved note…", id="reader-status", markup=False)
+            yield Markdown(id="reading-note", open_links=False)
+        with Horizontal():
+            yield Button("Back", id="reader-back")
+            yield Button("Open externally", id="reader-external")
+            yield Button("Original source", id="reader-source", disabled=True)
+        yield Footer()
+
+    def on_mount(self):
+        self.load_note()
+
+    @work
+    async def load_note(self):
+        status = self.query_one("#reader-status", Static)
+        try:
+            self.document = await asyncio.to_thread(
+                note_access.reading, self.workspace, self.path
+            )
+        except (Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
+            status.update("Could not read the saved analysis. No analysis was run.")
+            return
+        await self.query_one(Markdown).update(self.document.markdown)
+        status.display = False
+        self.query_one("#reader-source", Button).disabled = False
+        self.query_one(VerticalScroll).focus()
+
+    @on(Button.Pressed, "#reader-back")
+    def action_back(self):
+        self.dismiss()
+
+    @on(Button.Pressed, "#reader-external")
+    def external(self):
+        self.app.push_screen(
+            OpenNoteScreen(self.workspace, self.path), self.external_finished
+        )
+
+    def external_finished(self, message):
+        if message:
+            self.notify(message)
+
+    @on(Button.Pressed, "#reader-source")
+    def open_source(self):
+        if self.document is None:
+            return
+        if self.document.url:
+            self.app.open_url(self.document.url)
+        else:
+            self.app.push_screen(OriginalTranscript(self.document.original))
+
+    @on(Markdown.LinkClicked)
+    def follow_link(self, event):
+        # Only the single verified attribution URL is actionable; never open model text URLs.
+        if (
+            self.document
+            and self.document.url
+            and event.href == unquote(self.document.url)
+        ):
+            self.app.open_url(self.document.url)
+
+
+class EvidenceScreen(Screen):
+    BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
+
+    def __init__(self, workspace, path):
+        super().__init__()
+        self.workspace, self.path = workspace, path
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Label("Evidence & analysis details", classes="title")
+            yield Static("Reading saved evidence…", id="evidence-body", markup=False)
+        with Horizontal():
+            yield Button("Back", id="evidence-back")
+        yield Footer()
+
+    def on_mount(self):
+        self.load_evidence()
+
+    @work
+    async def load_evidence(self):
+        try:
+            text = await asyncio.to_thread(
+                note_access.evidence, self.workspace, self.path
+            )
+        except (Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
+            text = "Could not read the saved evidence. No analysis was run."
+        self.query_one("#evidence-body", Static).update(text)
+        self.query_one(VerticalScroll).focus()
+
+    @on(Button.Pressed, "#evidence-back")
+    def action_back(self):
+        self.dismiss()
+
+
+class OriginalTranscript(EvidenceScreen):
+    def __init__(self, path):
+        super().__init__(path.parent, path)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Label("Original transcript", classes="title")
+            yield Static(
+                "Reading original transcript…", id="evidence-body", markup=False
+            )
+        with Horizontal():
+            yield Button("Back", id="evidence-back")
+        yield Footer()
+
+    @work
+    async def load_evidence(self):
+        try:
+            body = await asyncio.to_thread(bounded, self.path)
+            text = body.decode("utf-8-sig", errors="replace")
+        except (Failure, OSError):
+            text = "Could not read the original transcript."
+        self.query_one("#evidence-body", Static).update(text)
+        self.query_one(VerticalScroll).focus()
