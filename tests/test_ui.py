@@ -1343,8 +1343,9 @@ print(json.dumps({"id": query["id"], "result": {"data": [
 
 
 def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypatch):
-    workspace = tmp_path / "workspace [test]"
-    workspace.mkdir()
+    # Force the settings summary to wrap regardless of the runner's temp path.
+    workspace = tmp_path / ("long-workspace-" * 12) / "workspace [test]"
+    workspace.mkdir(parents=True)
     transcript = tmp_path / "sample.txt"
     transcript.write_text("Synthetic transcript.")
     sid = services.import_file(workspace, services.ImportRequest(transcript))
@@ -1366,7 +1367,8 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
     monkeypatch.setattr(services, "_launch_note_command", calls.append)
 
     async def steps(app, pilot):
-        await pilot.click("#dashboard-library")
+        assert await pilot.click("#dashboard-library")
+        assert isinstance(app.screen, LibraryScreen)
         await pilot.click("#library-open")
         assert isinstance(app.screen, OpenNoteScreen) and not calls
         await pilot.click("#note-copy")

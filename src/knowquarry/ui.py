@@ -622,16 +622,16 @@ class DashboardScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
+        with Horizontal(id="dashboard-actions", classes="buttons"):
+            yield Button(
+                "Open transcript Library", id="dashboard-library", variant="primary"
+            )
+            yield Button("View dependencies", id="dashboard-youtube")
         with VerticalScroll():
             yield Plain("", id="settings")
             yield Plain("", id="counts")
             yield Label("Recent notes", classes="title")
             yield DataTable(id="notes", cursor_type="row")
-            with Horizontal(classes="buttons"):
-                yield Button(
-                    "Open transcript Library", id="dashboard-library", variant="primary"
-                )
-                yield Button("View dependencies", id="dashboard-youtube")
             yield Plain("", id="health")
         yield Footer()
 
@@ -730,7 +730,8 @@ class KnowQuarryApp(App):
     #wizard-step { padding: 0 2; color: $text-muted; }
     #youtube-setup { width: 100%; max-width: 24; min-width: 0; margin: 1 0; }
     SetupScreen > .buttons Button { min-width: 0; width: auto; }
-    DashboardScreen VerticalScroll { padding: 1 2; }
+    #dashboard-actions { padding: 0 2; }
+    DashboardScreen VerticalScroll { height: 1fr; padding: 0 2; }
     #disclosure { margin: 1 0 0 0; }
     #counts, #health { margin: 1 0 0 0; }
     #steps > * { padding: 0 2; }
