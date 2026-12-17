@@ -50,10 +50,11 @@ def test_never_overwrites_without_confirmation(tmp_path):
         'version = 1\nworkspace = "/w"\n[analysis]\ntoken = "secret"\n',
         'version = 2\nworkspace = "/w"\n',
         'version = 1\nworkspace = "relative"\n',
-        'version = 1\nworkspace = "/w"\n[analysis]\nruntime = "codex"\n',
+        'version = 1\nworkspace = "/w"\n[analysis]\nruntime = "codex"\nmodel = "bad identifier"\n',
         'version = 1\nworkspace = "/w"\n[analysis]\ntimeout_seconds = 5000\n',
         'version = 1\nworkspace = "/w"\n[analysis]\nprofile = "unknown"\n',
         'version = 1\nworkspace = "/w"\n[analysis]\noutput_language = "en; rm -rf"\n',
+        'version = 1\nworkspace = "/w"\n[notes]\neditor = "code --arbitrary"\n',
         "not toml = = =",
     ],
 )

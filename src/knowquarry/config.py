@@ -16,6 +16,7 @@ from .archive import Failure
 
 VERSION = 1
 RUNTIMES = ("codex", "mock", "claude-code")
+NOTE_EDITORS = ("system", "cursor", "vscode")
 PROFILES = ("general", "ai-engineering")
 DEFAULT_TIMEOUT = 600
 MAX_TIMEOUT = 1800
@@ -47,6 +48,7 @@ class Config:
     timeout_seconds: int = DEFAULT_TIMEOUT
     # A preference only: whether to offer and check YouTube support. Never installs.
     youtube: bool = False
+    note_editor: str = "system"
 
     def __post_init__(self):
         if not isinstance(self.workspace, Path) or not self.workspace.is_absolute():
@@ -57,8 +59,6 @@ class Config:
             isinstance(self.model, str) and MODEL.fullmatch(self.model)
         ):
             raise ConfigError("Invalid model name in configuration")
-        if self.runtime in ("codex", "claude-code") and self.model is None:
-            raise ConfigError("A remote runtime needs a model")
         if self.profile not in PROFILES:
             raise ConfigError("Unknown profile in configuration")
         if not (
@@ -73,6 +73,8 @@ class Config:
             raise ConfigError("Timeout must be 1 to 1800 seconds")
         if type(self.youtube) is not bool:
             raise ConfigError("YouTube setting must be true or false")
+        if self.note_editor not in NOTE_EDITORS:
+            raise ConfigError("Unknown note editor in configuration")
 
     def with_(self, **changes):
         return replace(self, **changes)
@@ -103,6 +105,9 @@ def dumps(config):
         "",
         "[youtube]",
         f"enabled = {'true' if data['youtube'] else 'false'}",
+        "",
+        "[notes]",
+        f"editor = {_string(data['note_editor'])}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -114,12 +119,15 @@ def parse(text):
         raise ConfigError("Configuration is not valid TOML") from None
     analysis = data.get("analysis", {})
     youtube = data.get("youtube", {})  # Absent in configurations saved before M3.1.
+    notes = data.get("notes", {})
     if (
         data.get("version") != VERSION
-        or data.keys() - {"version", "workspace", "analysis", "youtube"}
+        or data.keys() - {"version", "workspace", "analysis", "youtube", "notes"}
         or not isinstance(analysis, dict)
         or not isinstance(youtube, dict)
         or youtube.keys() - {"enabled"}
+        or not isinstance(notes, dict)
+        or notes.keys() - {"editor"}
         or analysis.keys()
         - {"runtime", "model", "profile", "output_language", "timeout_seconds"}
         or not isinstance(data.get("workspace"), str)
@@ -129,6 +137,7 @@ def parse(text):
         return Config(
             workspace=Path(data["workspace"]).expanduser(),
             youtube=youtube.get("enabled", False),
+            note_editor=notes.get("editor", "system"),
             **analysis,
         )
     except TypeError:

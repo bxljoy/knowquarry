@@ -26,6 +26,7 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
+from .notes_ui import OpenNoteScreen
 from .queue_ui import QueueScreen
 from .tools_ui import YouTubeSetupScreen, ready
 
@@ -265,7 +266,7 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                 yield Static(
                     f"Transcript: {source_label(self.source.title)}\n"
                     f"Archive ID: {self.source.source_id[6:18]}\n"
-                    f"Provider: {provider}\nModel: {self.config.model}\n"
+                    f"Provider: {provider}\nModel: {self.config.model or 'Provider default'}\n"
                     f"Profile: {self.config.profile}\n"
                     f"Output language: {self.config.output_language}\n\n"
                     f"Transcript text and caption metadata will be sent. {billing}",
@@ -313,6 +314,7 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                 output_language=cfg.output_language,
                 max_budget_usd=budget,
                 allow_remote=True,
+                use_provider_default=cfg.model is None,
             )
         )
 
@@ -447,15 +449,18 @@ class LibraryScreen(Screen):
     @work(thread=True, exclusive=True, group="youtube-check")
     def check_youtube(self):
         tooling = self.app.probes.youtube()
-        self.app.call_from_thread(self.youtube_checked, tooling)
+        plan = self.app.probes.install_plan(tooling) if not ready(tooling) else None
+        self.app.call_from_thread(self.youtube_checked, tooling, plan)
 
-    def youtube_checked(self, tooling):
+    def youtube_checked(self, tooling, plan):
         self.status("")
         if ready(tooling):
             self.open_acquire()
         else:
             # Same setup dialog as the wizard and dashboard; continue only once ready.
-            self.app.push_screen(YouTubeSetupScreen(), self.after_youtube_setup)
+            self.app.push_screen(
+                YouTubeSetupScreen("library", tooling, plan), self.after_youtube_setup
+            )
 
     def after_youtube_setup(self, tooling):
         if ready(tooling):
@@ -565,12 +570,10 @@ class LibraryScreen(Screen):
         note = self.note_for(source) if source else None
         if self.busy or note is None:
             return
-        path = note.path
-        try:
-            services.open_note(self.config.workspace, path)
-        except Failure as exc:
-            self.status(f"{exc}\n{path}")
-        except (OSError, RuntimeError):
-            self.status(f"Could not launch the system file opener.\n{path}")
-        else:
-            self.status(f"Requested the system file opener for:\n{path}")
+        self.app.push_screen(
+            OpenNoteScreen(self.config.workspace, note.path), self.note_opened
+        )
+
+    def note_opened(self, message):
+        if message is not None:
+            self.status(message)

@@ -170,7 +170,7 @@ def verify(plan, exit_code, detect=youtube.detect):
     if exit_code != 0:
         return Outcome(
             False,
-            f"The installation failed (exit code {exit_code}). See the output above.",
+            f"The installation failed (exit code {exit_code}). See the installation output.",
             tooling,
         )
     return Outcome(False, "yt-dlp still wasn't found after the installation.", tooling)
