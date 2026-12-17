@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codex, weekly
+from . import codex, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, digest, ingest, inside
 
@@ -155,6 +155,7 @@ def environment_checks():
             "Optional and billed per API call. The key is read from the environment only.",
         )
     )
+    checks.extend(Check(*row) for row in youtube.checks(youtube.detect()))
     return checks, found
 
 
@@ -251,6 +252,11 @@ def list_sources(workspace):
 
 def import_file(workspace, request: ImportRequest):
     return ingest(workspace_root(workspace), request)["source_id"]
+
+
+def acquire_video(workspace, request: youtube.Request, cancel=None):
+    """Fetch one YouTube video's subtitles into the Library. Never starts an analysis."""
+    return youtube.acquire(workspace_root(workspace), request, cancel=cancel)
 
 
 def analyze_source(workspace, request: AnalysisRequest):

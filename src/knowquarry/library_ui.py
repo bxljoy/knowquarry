@@ -1,6 +1,7 @@
 """Browse one workspace and analyze one transcript at a time."""
 
 import math
+import threading
 from pathlib import Path
 from time import monotonic
 from typing import ClassVar
@@ -23,7 +24,7 @@ from textual.widgets import (
     Static,
 )
 
-from . import services
+from . import services, youtube
 from .archive import Failure
 from .queue_ui import QueueScreen
 
@@ -120,6 +121,119 @@ class ImportScreen(ModalScreen[str | None]):
             )
         else:
             self.dismiss(source_id)
+
+
+ACQUIRE_NOTICE = (
+    "KnowQuarry runs the yt-dlp installed on this computer to fetch subtitles only: no "
+    "video or audio, no sign-in, cookies or proxies. Use it only for videos you have "
+    "permission to acquire and use. YouTube's Terms restrict downloading and automated "
+    "access, and this tool doesn't settle that question for you (ADR 0006). The subtitles "
+    "stay on this computer; analysis is a separate step that asks first."
+)
+
+
+class AcquireScreen(ModalScreen[dict | None]):
+    """Fetch one video's subtitles. Cancelable; never starts an analysis."""
+
+    BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    AcquireScreen { align: center middle; }
+    AcquireScreen > Vertical { width: 90%; max-width: 90; height: auto; max-height: 90%; border: round $accent; padding: 0 1; background: $surface; }
+    AcquireScreen VerticalScroll { height: auto; }
+    AcquireScreen Input { height: 3; }
+    AcquireScreen #acquire-error { color: $error; }
+    """
+
+    def __init__(self, workspace):
+        super().__init__()
+        self.workspace = workspace
+        self.cancel = None
+        self.started = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Add subtitles from a YouTube video", classes="title")
+            with VerticalScroll():
+                yield Static(ACQUIRE_NOTICE, id="acquire-notice", markup=False)
+                yield Input(placeholder="YouTube video URL or ID", id="acquire-url")
+                yield Input(
+                    placeholder="Subtitle language (optional, e.g. en; default: the video's own)",
+                    id="acquire-language",
+                )
+            yield Static("", id="acquire-status", markup=False)
+            yield Static("", id="acquire-error", markup=False)
+            with Horizontal(classes="buttons"):
+                yield Button("Cancel", id="acquire-cancel")
+                yield Button("Fetch subtitles", id="acquire-confirm", variant="primary")
+
+    def on_mount(self):
+        self.progress = self.set_interval(1, self.show_progress, pause=True)
+        self.query_one("#acquire-url", Input).focus()
+
+    @property
+    def busy(self):
+        return self.cancel is not None
+
+    def show_progress(self):
+        if self.started is not None:
+            self.query_one("#acquire-status", Static).update(
+                f"Fetching subtitles with yt-dlp… {int(monotonic() - self.started)} s elapsed"
+            )
+
+    @on(Button.Pressed, "#acquire-cancel")
+    def action_cancel(self):
+        if self.busy:
+            self.cancel.set()
+            self.query_one("#acquire-status", Static).update("Canceling…")
+        else:
+            self.dismiss(None)
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#acquire-confirm")
+    def start(self):
+        if self.busy:
+            return
+        url = self.query_one("#acquire-url", Input).value.strip()
+        language = self.query_one("#acquire-language", Input).value.strip() or None
+        try:
+            youtube.video_id(url)
+        except Failure as exc:
+            self.query_one("#acquire-error", Static).update(str(exc))
+            return
+        self.query_one("#acquire-error", Static).update("")
+        self.cancel = threading.Event()
+        self.started = monotonic()
+        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
+            self.query_one(selector).disabled = True
+        self.show_progress()
+        self.progress.resume()
+        self.fetch(youtube.Request(url, language), self.cancel)
+
+    @work(thread=True)
+    def fetch(self, request, cancel):
+        try:
+            outcome = services.acquire_video(self.workspace, request, cancel=cancel)
+        except Failure as exc:
+            outcome, message = None, str(exc)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            outcome, message = None, "Invalid data or inaccessible workspace."
+        else:
+            message = ""
+        self.app.call_from_thread(self.finished, outcome, message, cancel.is_set())
+
+    def finished(self, outcome, message, canceled):
+        self.progress.pause()
+        self.cancel = self.started = None
+        if outcome is not None:
+            self.dismiss(outcome)
+            return
+        if canceled:
+            self.dismiss(None)
+            return
+        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
+            self.query_one(selector).disabled = False
+        self.query_one("#acquire-status", Static).update("")
+        self.query_one("#acquire-error", Static).update(message)
 
 
 class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
@@ -229,6 +343,7 @@ class LibraryScreen(Screen):
             with Horizontal(classes="buttons"):
                 yield Button("Back", id="library-back")
                 yield Button("Import", id="library-import")
+                yield Button("From YouTube", id="library-youtube")
                 yield Button("Open note", id="library-open")
                 yield Button("Queue", id="library-queue")
             with Horizontal(classes="buttons"):
@@ -268,7 +383,7 @@ class LibraryScreen(Screen):
             self.status(
                 ""
                 if self.sources
-                else "No transcripts yet. Import a local file to get started."
+                else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
         for index, source in enumerate(self.sources):
             result = self.note_for(source)
@@ -294,7 +409,7 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
-        for action in ("back", "import", "queue"):
+        for action in ("back", "import", "youtube", "queue"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-preview", Button).disabled = (
             self.busy or source is None
@@ -321,6 +436,27 @@ class LibraryScreen(Screen):
     def choose_import(self):
         if not self.busy:
             self.app.push_screen(ImportScreen(self.config.workspace), self.after_import)
+
+    @on(Button.Pressed, "#library-youtube")
+    def choose_youtube(self):
+        if not self.busy:
+            self.app.push_screen(
+                AcquireScreen(self.config.workspace), self.after_acquire
+            )
+
+    def after_acquire(self, outcome):
+        if outcome is None:
+            self.status("No subtitles were fetched.")
+            return
+        self.refresh_sources(outcome["source_id"])
+        kind = "manual" if outcome["caption_type"] == "manual" else "automatic"
+        if outcome["already_archived"]:
+            self.status("These subtitles are already in the Library.")
+        else:
+            self.status(
+                f"Added {kind} subtitles for {source_label(outcome['title'])}. "
+                "Nothing was sent for analysis."
+            )
 
     def after_import(self, source_id):
         if source_id is not None:

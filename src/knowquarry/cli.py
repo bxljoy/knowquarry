@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import config, weekly
+from . import config, weekly, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
@@ -25,7 +25,12 @@ def doctor(root, args):
             cmd: shutil.which(cmd) is not None
             for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
         },
+        "youtube": youtube.detect().as_dict(),
     }
+
+
+def acquire(root, args):
+    return youtube.acquire(root, youtube.Request(args.url, args.language))
 
 
 def interactive():
@@ -80,6 +85,20 @@ def main():
         "--caption-type", choices=["unknown", "manual", "auto"], default="unknown"
     )
     imp.set_defaults(run=ingest)
+    fetch = commands.add_parser(
+        "acquire",
+        help="Fetch one YouTube video's subtitles with your own yt-dlp",
+        description=(
+            "Runs the yt-dlp on your PATH for subtitles only: no video or audio, cookies, "
+            "login or proxies. Use it only for content you have permission to acquire and "
+            "use; see ADR 0006. Never starts an analysis."
+        ),
+    )
+    fetch.add_argument("url", help="YouTube video URL or ID")
+    fetch.add_argument(
+        "--language", help="Subtitle language, e.g. en. Default: the video's own"
+    )
+    fetch.set_defaults(run=acquire)
     note = commands.add_parser("analyze")
     note.add_argument("source_id")
     note.add_argument("--profile", default="general")

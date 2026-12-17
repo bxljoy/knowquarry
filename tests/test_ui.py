@@ -21,9 +21,14 @@ from textual.widgets import (
     Static,
 )
 
-from knowquarry import claude_code, codex, config, services, weekly
+from knowquarry import archive, claude_code, codex, config, services, weekly, youtube
 from knowquarry.archive import Failure
-from knowquarry.library_ui import ConfirmAnalysis, ImportScreen, LibraryScreen
+from knowquarry.library_ui import (
+    AcquireScreen,
+    ConfirmAnalysis,
+    ImportScreen,
+    LibraryScreen,
+)
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
@@ -369,12 +374,14 @@ def test_doctor_output_is_backward_compatible(tmp_path):
         text=True,
         check=True,
     )
+    # Additive only: every earlier key keeps its meaning.
     assert set(json.loads(result.stdout)) == {
         "python",
         "workspace_writable",
         "default_runtime",
         "paid_calls",
         "optional_on_path",
+        "youtube",
     }
     assert Path(tmp_path / "ws").is_dir()
 
@@ -905,3 +912,101 @@ def test_queue_will_not_open_a_note_associated_with_another_source(tmp_path):
     first, second = sorted(services.queue_jobs(workspace), key=lambda job: job.title)
     assert first.note is None and first.note_missing
     assert second.note is not None
+
+
+def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    location = tmp_path / "config.toml"
+    config.save(
+        config.Config(workspace=workspace, runtime="codex", model="test-model"),
+        location,
+    )
+    fake, _ = probes()
+    requests = []
+    started = Event()
+    body = b"WEBVTT\n\n00:00.000 --> 00:01.000\nFetched line.\n"
+
+    def fake_acquire(root, request, cancel=None):
+        requests.append(request)
+        if request.url.endswith("blocked0000"):
+            raise youtube.AcquisitionError(youtube.Code.BOT_CHECK, "Bot check.")
+        if request.url.endswith("cancel00000"):
+            started.set()
+            assert cancel.wait(5)
+            raise youtube.AcquisitionError(youtube.Code.CANCELLED, "Canceled.")
+        stored = archive.store(
+            root.resolve(),
+            body,
+            {
+                "origin": youtube.watch_url("fetched0000"),
+                "format": ".vtt",
+                "title": "Fetched [talk]",
+                "language": "en",
+                "caption_type": "auto",
+            },
+        )
+        return {
+            **stored,
+            "title": "Fetched [talk]",
+            "caption_type": "auto",
+            "language": "en",
+            "already_archived": False,
+        }
+
+    def forbid(*_args, **_kwargs):
+        raise AssertionError("acquisition must not start an analysis")
+
+    monkeypatch.setattr(services, "acquire_video", fake_acquire)
+    monkeypatch.setattr(services, "analyze_source", forbid)
+    monkeypatch.setattr(codex, "analyze", forbid)
+
+    async def fill(app, pilot, url):
+        app.screen.query_one("#acquire-url", Input).value = url
+        await pilot.click("#acquire-confirm")
+        # Textual ignores repeat presses during a button's 0.2 s press animation.
+        await pilot.pause(0.25)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-youtube")
+        assert isinstance(app.screen, AcquireScreen)
+        assert "permission" in text(app, "#acquire-notice")
+        await fill(app, pilot, "https://example.com/watch?v=fetched0000")
+        assert "invalid_url" in text(app, "#acquire-error") and not requests
+        await fill(app, pilot, "https://youtu.be/blocked0000")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, AcquireScreen)
+        assert "Bot check" in text(app, "#acquire-error")
+        assert not app.screen.query_one("#acquire-confirm", Button).disabled
+        await fill(app, pilot, "cancel00000")
+        assert await asyncio.to_thread(started.wait, 2)
+        assert app.screen.query_one("#acquire-confirm", Button).disabled
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, LibraryScreen)
+        assert "No subtitles were fetched" in text(app, "#library-status")
+        await pilot.click("#library-youtube")
+        await fill(app, pilot, "fetched0000")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, LibraryScreen)
+        status = text(app, "#library-status")
+        assert "automatic subtitles for Fetched [talk]" in status
+        assert "Nothing was sent" in status
+        table = app.screen.query_one("#sources", DataTable)
+        assert [str(c) for c in table.get_row_at(0)][:3] == [
+            "Fetched [talk]",
+            "en",
+            "auto",
+        ]
+
+    asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
+    assert [r.url for r in requests] == [
+        "https://youtu.be/blocked0000",
+        "cancel00000",
+        "fetched0000",
+    ]
+    assert not (workspace / "analyses").exists()
