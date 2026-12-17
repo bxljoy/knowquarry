@@ -22,6 +22,7 @@ from time import monotonic
 
 from .archive import Failure, bounded, encode
 from .runtime import (
+    EFFORT_LEVELS,
     ErrorCode,
     RunDiagnostics,
     RuntimeFailure,
@@ -95,6 +96,7 @@ def failure(code, message):
 class Options:
     model: str | None
     auth_mode: str
+    reasoning_effort: str | None = None
 
     @property
     def billing(self):
@@ -128,7 +130,10 @@ class Options:
                 ErrorCode.INVALID_OPTIONS,
                 "--allow-paid-api applies only to --auth api-key.",
             )
-        return cls(args.model, auth)
+        effort = getattr(args, "reasoning_effort", None)
+        if effort is not None and effort not in EFFORT_LEVELS:
+            raise failure(ErrorCode.INVALID_OPTIONS, "Unknown Codex reasoning effort.")
+        return cls(args.model, auth, effort)
 
     def details(self):
         return {
@@ -136,6 +141,8 @@ class Options:
             "billing": self.billing,
             "requested_model": self.model,
             "requested_budget_usd": None,
+            "requested_reasoning_effort": self.reasoning_effort,
+            "effective_reasoning_effort": None,
         }
 
     def empty_telemetry(self):
@@ -168,6 +175,11 @@ class Options:
             str(result),
             "-c",
             f'forced_login_method="{login}"',
+            *(
+                ["-c", f'model_reasoning_effort="{self.reasoning_effort}"']
+                if self.reasoning_effort
+                else []
+            ),
             prompt,
         ]
 
@@ -227,31 +239,49 @@ def environment_for(executable, home):
     }
 
 
-def list_models():
+def _listed_models():
     """Best-effort catalog from the official app-server model/list, never an inference turn."""
     executable = shutil.which("codex")
     if executable is None:
-        return None
+        return []
     executable = os.path.abspath(executable)
     with task_directory("knowquarry-codex-models-") as root:
         try:
             entries = _model_catalog(executable, root)
         except (OSError, ValueError, TypeError, AttributeError):
-            return None
-    if not isinstance(entries, list):
-        return None
+            return []
     return (
-        list(
-            dict.fromkeys(
-                entry["model"]
-                for entry in entries
-                if isinstance(entry, dict)
-                and not entry.get("hidden")
-                and model_identifier(entry.get("model"))
-            )
-        )
-        or None
+        [
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
+            and not entry.get("hidden")
+            and model_identifier(entry.get("model"))
+        ]
+        if isinstance(entries, list)
+        else []
     )
+
+
+def list_models():
+    return list(dict.fromkeys(entry["model"] for entry in _listed_models())) or None
+
+
+def model_efforts(model):
+    """Unknown aliases/defaults keep the provider setting rather than guessing."""
+    if model is None:
+        return ()
+    for entry in _listed_models():
+        if entry["model"] == model:
+            options = entry.get("supportedReasoningEfforts")
+            if isinstance(options, list):
+                reported = [
+                    item.get("reasoningEffort")
+                    for item in options
+                    if isinstance(item, dict)
+                ]
+                return tuple(level for level in EFFORT_LEVELS if level in reported)
+    return ()
 
 
 def _model_catalog(executable, root):

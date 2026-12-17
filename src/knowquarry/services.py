@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codex, weekly, youtube
+from . import claude_code, codex, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, digest, ingest, inside
 
@@ -69,6 +69,7 @@ class AnalysisRequest:
     max_budget_usd: float | None = None
     allow_remote: bool = False
     use_provider_default: bool = False
+    reasoning_effort: str | None = None
     candidate: None = field(default=None, init=False)
     auth: None = field(default=None, init=False)  # Interactive Codex uses ChatGPT only.
     allow_paid_api: bool = field(default=False, init=False)
@@ -259,6 +260,14 @@ def import_file(workspace, request: ImportRequest):
 def acquire_video(workspace, request: youtube.Request, cancel=None):
     """Fetch one YouTube video's subtitles into the Library. Never starts an analysis."""
     return youtube.acquire(workspace_root(workspace), request, cancel=cancel)
+
+
+def model_efforts(provider, model):
+    if provider == "codex":
+        return codex.model_efforts(model)
+    if provider == "claude-code":
+        return claude_code.model_efforts(model)
+    return ()
 
 
 def analyze_source(workspace, request: AnalysisRequest):

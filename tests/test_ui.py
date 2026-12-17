@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -39,7 +40,7 @@ from knowquarry.library_ui import (
     ImportScreen,
     LibraryScreen,
 )
-from knowquarry.notes_ui import OpenNoteScreen
+from knowquarry.notes_ui import EvidenceScreen, NoteReader, OpenNoteScreen
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
@@ -92,6 +93,7 @@ def probes(
     return Probes(
         checks=checks,
         models=lambda: list(models) or None,
+        efforts=lambda _provider, _model: (),
         sign_in=sign_in,
         youtube=lambda: tools,
         install_plan=lambda _tooling: None,
@@ -489,10 +491,13 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert "Offline preview ready" in text(app, "#library-status")
-        assert str(table.get_row_at(0)[-1]) == "partial · mock"
+        assert str(table.get_row_at(0)[-1]) == "Partial note"
         await pilot.click("#library-open")
+        assert isinstance(app.screen, NoteReader)
+        await pilot.click("#reader-external")
         await pilot.click("#note-confirm")
         assert len(opened) == 1
+        await pilot.press("escape")
         await pilot.press("escape")
         assert isinstance(app.screen, DashboardScreen)
         assert "1 source · 1 recent note" in text(app, "#counts")
@@ -622,6 +627,9 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
     tmp_path, monkeypatch
 ):
     app, workspace = study_library(tmp_path, "codex")
+    app.probes = replace(
+        app.probes, efforts=lambda _provider, _model: ("low", "medium", "high")
+    )
     source_id = services.list_sources(workspace)[1].source_id
     calls, opened = [], []
     started, release = Event(), Event()
@@ -665,12 +673,17 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
         )
         assert not calls and not (workspace / ".knowquarry").exists()
         assert app.screen.focused.id == "consent-cancel"
+        await app.workers.wait_for_complete()
+        assert app.screen.query_one("#analysis-effort", Select).value == "medium"
         await pilot.press("escape")
         assert "No transcript was sent" in text(app, "#library-status")
         assert not calls and not (workspace / ".knowquarry").exists()
         await pilot.pause(0.25)
         await pilot.click("#library-analyze")
-        await pilot.click("#consent-send")
+        await app.workers.wait_for_complete()
+        app.screen.query_one("#analysis-effort", Select).value = "low"
+        await pilot.pause()
+        assert await pilot.click("#consent-send")
         try:
             assert await asyncio.to_thread(started.wait, 2)
             assert "Running Codex analysis" in text(app, "#library-status")
@@ -683,15 +696,27 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
             release.set()
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert "Study note ready" in text(app, "#library-status")
-        assert str(table.get_row_at(1)[-1]) == "partial · codex"
+        assert "Partial note" in text(app, "#library-status")
+        assert str(table.get_row_at(1)[-1]) == "Partial note"
+        await pilot.click("#library-evidence")
+        assert isinstance(app.screen, EvidenceScreen)
+        await app.workers.wait_for_complete()
+        assert "Evidence: s0001" in text(app, "#evidence-body")
+        assert '"requested_reasoning_effort": "low"' in text(app, "#evidence-body")
+        await pilot.press("escape")
         await pilot.click("#library-open")
+        assert isinstance(app.screen, NoteReader)
+        await pilot.click("#reader-external")
         await pilot.click("#note-confirm")
         assert len(opened) == 1
 
     asyncio.run(drive(app, steps, size=(80, 24)))
     ((options, profile, context, timeout),) = calls
     assert options.auth_mode == "chatgpt" and options.model == "test-model"
+    assert (
+        options.reasoning_effort == "low"
+        and options.details()["effective_reasoning_effort"] is None
+    )
     assert profile["name"] == "ai-engineering" and profile["output_language"] == "zh-CN"
     assert context["source_id"] == source_id and timeout == 600
     assert context["segments"][0]["text"] == "Selected [/] transcript"
@@ -870,8 +895,11 @@ def test_library_queue_shows_failures_opens_notes_and_requeues_offline(
         )
         await pilot.pause()
         await pilot.click("#queue-open")
+        assert isinstance(app.screen, NoteReader)
+        await pilot.click("#reader-external")
         await pilot.click("#note-confirm")
         assert len(opened) == 1 and "Extracts only" in opened[0].read_text()
+        await pilot.press("escape")
         assert app.screen.query_one("#queue-retry", Button).disabled
         failed = rows.index(["Unreadable source", "general", "Failed"])
         table.move_cursor(row=failed)
@@ -1370,6 +1398,8 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
         assert await pilot.click("#dashboard-library")
         assert isinstance(app.screen, LibraryScreen)
         await pilot.click("#library-open")
+        assert isinstance(app.screen, NoteReader)
+        await pilot.click("#reader-external")
         assert isinstance(app.screen, OpenNoteScreen) and not calls
         await pilot.click("#note-copy")
         assert app.clipboard == str(note.path) and not calls
@@ -1377,10 +1407,14 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
         app.screen.query_one("#note-remember", Checkbox).value = True
         await pilot.click("#note-confirm")
         await pilot.pause(0.25)
+        assert isinstance(app.screen, NoteReader)
+        await pilot.press("escape")
         assert str(note.path) not in text(app, "#library-status")
         assert config.load(location).note_editor == "cursor"
         assert calls == [["/Applications/Cursor editor", str(note.path)]]
         await pilot.click("#library-open")
+        assert isinstance(app.screen, NoteReader)
+        await pilot.click("#reader-external")
         assert app.screen.query_one("#note-editor", Select).value == "cursor"
         await pilot.click("#note-reveal")
         expected = (

@@ -19,6 +19,8 @@ resources = {
     "skill/SKILL.md": "skills/deep-learning/SKILL.md",
     "skill/contract.md": "skills/deep-learning/contract.md",
     "profiles/general.yaml": "profiles/general.yaml",
+    "codex-evals/run-001/baseline.json": "evals/v1-codex/run-001/baseline.json",
+    "codex-evals/run-002/scores.json": "evals/v1-codex/run-002/scores.json",
     "profiles/ai-engineering.yaml": "profiles/ai-engineering.yaml",
 }
 for installed, source in resources.items():

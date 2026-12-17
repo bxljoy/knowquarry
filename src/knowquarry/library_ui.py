@@ -1,5 +1,6 @@
 """Browse one workspace and analyze one transcript at a time."""
 
+import asyncio
 import math
 import threading
 from pathlib import Path
@@ -26,7 +27,7 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
-from .notes_ui import OpenNoteScreen
+from .notes_ui import EvidenceScreen, NoteReader
 from .queue_ui import QueueScreen
 from .tools_ui import YouTubeSetupScreen, ready
 
@@ -242,8 +243,8 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
     BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = """
     ConfirmAnalysis { align: center middle; }
-    ConfirmAnalysis > Vertical { width: 90%; max-width: 80; height: auto; max-height: 90%; border: round $warning; padding: 0 1; background: $surface; }
-    ConfirmAnalysis VerticalScroll { height: auto; }
+    ConfirmAnalysis > Vertical { width: 90%; max-width: 80; height: 90%; border: round $warning; padding: 0 1; background: $surface; }
+    ConfirmAnalysis VerticalScroll { height: 1fr; }
     ConfirmAnalysis #consent-error { color: $error; }
     """
 
@@ -278,6 +279,15 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                     yield Input(
                         placeholder="Enter a positive amount", id="analysis-budget"
                     )
+                yield Static(
+                    "Reasoning effort: provider default", id="effort-note", markup=False
+                )
+                yield Select(
+                    [("Provider default", "")],
+                    value="",
+                    allow_blank=False,
+                    id="analysis-effort",
+                )
                 yield Static("", id="consent-error", markup=False)
             with Horizontal(classes="buttons"):
                 yield Button("Cancel", id="consent-cancel")
@@ -285,6 +295,33 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
 
     def on_mount(self):
         self.query_one("#consent-cancel", Button).focus()
+        self.query_one("#analysis-effort").display = False
+        if self.config.model:
+            self.query_one("#consent-send", Button).disabled = True
+            self.query_one("#effort-note", Static).update(
+                "Checking supported reasoning effort…"
+            )
+            self.check_effort()
+
+    @work
+    async def check_effort(self):
+        levels = await asyncio.to_thread(
+            self.app.probes.efforts, self.config.runtime, self.config.model
+        )
+        picker = self.query_one("#analysis-effort", Select)
+        if levels:
+            picker.set_options(
+                [("Provider default", "")]
+                + [(level.capitalize(), level) for level in levels]
+            )
+            picker.value = "medium" if "medium" in levels else ""
+            picker.display = True
+            self.query_one("#effort-note", Static).update("Reasoning effort")
+        else:
+            self.query_one("#effort-note", Static).update(
+                "Reasoning effort: provider default"
+            )
+        self.query_one("#consent-send", Button).disabled = False
 
     @on(Button.Pressed, "#consent-cancel")
     def action_cancel(self):
@@ -315,6 +352,8 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                 max_budget_usd=budget,
                 allow_remote=True,
                 use_provider_default=cfg.model is None,
+                reasoning_effort=self.query_one("#analysis-effort", Select).value
+                or None,
             )
         )
 
@@ -351,6 +390,7 @@ class LibraryScreen(Screen):
                 yield Button("Queue", id="library-queue")
             with Horizontal(classes="buttons"):
                 yield Button("Run offline preview", id="library-preview")
+                yield Button("Evidence details", id="library-evidence")
                 if self.config.runtime != "mock":
                     yield Button(
                         "Analyze with AI", id="library-analyze", variant="primary"
@@ -390,7 +430,11 @@ class LibraryScreen(Screen):
             )
         for index, source in enumerate(self.sources):
             result = self.note_for(source)
-            note = f"{result.coverage} · {result.runtime}" if result else "—"
+            note = (
+                ("Partial note" if result.coverage == "partial" else "Ready")
+                if result
+                else "—"
+            )
             table.add_row(
                 Text(source.title),
                 Text(source.language),
@@ -421,9 +465,9 @@ class LibraryScreen(Screen):
             self.query_one("#library-analyze", Button).disabled = (
                 self.busy or source is None
             )
-        self.query_one("#library-open", Button).disabled = (
-            self.busy or source is None or self.note_for(source) is None
-        )
+        unavailable = self.busy or source is None or self.note_for(source) is None
+        self.query_one("#library-open", Button).disabled = unavailable
+        self.query_one("#library-evidence", Button).disabled = unavailable
 
     @on(Button.Pressed, "#library-back")
     def action_back(self):
@@ -552,6 +596,10 @@ class LibraryScreen(Screen):
         else:
             result = "Offline preview" if request.provider == "mock" else "Study note"
             message = f"{result} ready. Choose Open note to read it."
+            if request.provider != "mock" and outcome.coverage == "partial":
+                message = (
+                    "Partial note — some material may be missing. See Evidence details."
+                )
         self.app.call_from_thread(
             self.analysis_finished, request.source_id, outcome, message
         )
@@ -570,10 +618,11 @@ class LibraryScreen(Screen):
         note = self.note_for(source) if source else None
         if self.busy or note is None:
             return
-        self.app.push_screen(
-            OpenNoteScreen(self.config.workspace, note.path), self.note_opened
-        )
+        self.app.push_screen(NoteReader(self.config.workspace, note.path))
 
-    def note_opened(self, message):
-        if message is not None:
-            self.status(message)
+    @on(Button.Pressed, "#library-evidence")
+    def open_evidence(self):
+        source = self.selection()
+        note = self.note_for(source) if source else None
+        if not self.busy and note is not None:
+            self.app.push_screen(EvidenceScreen(self.config.workspace, note.path))
