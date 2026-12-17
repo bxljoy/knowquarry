@@ -101,9 +101,9 @@ Based on the [yt-dlp reassessment](../../research/yt-dlp-reassessment.md). Decis
 - yt-dlp needs PO tokens or cookies for subtitles on its default clients. This provider then stops working rather than adding workarounds.
 - A licensed transcript or publisher source is preferred for a channel.
 
-## Amendment 2026-12-18: installation with explicit approval
+## Amendment 2026-12-17 (second): installation with explicit approval
 
-This clarifies decision 3 of the 2026-12-17 amendment. yt-dlp remains an optional external tool that the user installs and upgrades independently. It isn't a KnowQuarry package dependency, and local-file use never needs it.
+This clarifies decision 3 of the first 2026-12-17 amendment. yt-dlp remains an optional external tool that the user installs and upgrades independently. It isn't a KnowQuarry package dependency, and local-file use never needs it.
 
 ### Allowed
 
