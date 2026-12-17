@@ -30,7 +30,7 @@ Install KnowQuarry, type `knowquarry`, answer a few questions, and start learnin
 | Queue | `weekly.py`: SQLite jobs, retry, digest. `finish_job` hard-codes the mock provider | The pending-queue view reads it. Model-backed queue processing needs a provider parameter |
 | Profiles | `general` and `ai-engineering`, bundled. Names are hard-coded in `Settings` | Fine for a picker. Output language lives in the profile today |
 | Errors | `Failure` messages are fixed and user-safe by design | Can be shown in the UI verbatim. |
-| **YouTube** | **Not implemented.** Only local files can be imported. `discover` reads a local JSON catalog. STATUS records direct YouTube extraction as outside established platform permissions. | **Channel subscriptions can't be offered honestly until acquisition is decided** (see Decisions). |
+| **YouTube** | M3.1 adds single-video subtitle acquisition via yt-dlp for permitted content. `discover` still reads a local JSON catalog. | Reuse the acquisition path for subscription collection in M3.2–M3.3. |
 | Scheduler | Not implemented; deferred in the plan; macOS launchd intended | The wizard can record a preference but must not install anything |
 
 ## Technology
@@ -106,7 +106,7 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 - **Analyse** (from Library or Queue): a confirmation dialog states the engine, model, profile, the number of transcripts, and where they're sent. It is confirmed per batch. A background worker then shows the stages per source: checking login, running, validating, published or failed, plus the elapsed time.
 - **Queue:** shows existing offline weekly jobs by transcript title, with recorded status, attempts, retry timing, readable errors, and access to archived notes. Requeue resets eligible profiles for the selected source without running analysis. Model-backed batch processing is M4.
 - **Notes:** the analyses list with coverage, runtime, model and date. **Open note** offers the system default or detected Cursor/VS Code, can remember the choice in KnowQuarry, and can reveal the file or copy its path. No editor is built.
-- **Subscriptions (M3):** channels with their last scan, and discovered videos marked *new*, *awaiting acquisition* or *ready*. **Attach transcript** imports a file for a discovered video, keeping its `youtube:<id>` identity.
+- **Subscriptions (M3):** manage channel preferences and choose **Scan & Collect** for one subscription or all enabled subscriptions. Eligible, authorized subtitles are collected automatically; no per-video selection. Show a single aggregate summary and confirmation when needed, progress, and remaining work. Collected transcripts appear in the Library; analysis is a separate decision.
 - **Settings:** the wizard's steps as an editable form, plus "Run checks again".
 - **Failures:** one sentence on what happened, one on what to do (for example: "Your ChatGPT plan's Codex limit is used up. Check account usage before trying again."), and the run record's path for details.
 
@@ -121,13 +121,13 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 | Profile | General | Neutral. Profiles can be switched per analysis |
 | Output language | Same as the source | Current profile behaviour |
 | Collection frequency (M5) | Weekly, Monday 08:00 local; **off** until approved | SPEC proposal. The scheduler is opt-in |
-| Lookback | 7 days on first collection, 2 days of overlap after that | SPEC proposal. The watermark prevents gaps |
-| Collection batch | 30 items per run | SPEC `max_items_per_run`. The rest stays queued |
+| Lookback | 30 days by default on first collection (7/14/30 per subscription); incremental overlap thereafter | Recover missed work using the last safe checkpoint |
+| Collection limits | Sequential and cancellable; an operation may have a cap | Remaining eligible work stays pending; no proportional change to authorization |
 | Analysis batch (M4) | 5 per user action, adjustable up to 30 | One to two minutes each on a ChatGPT plan; limits plan-quota use per click |
 | Timeout | 600 s, maximum 1800 | Current default |
-| Retries | Model runs: **0 automatic** (ADR 0005). Quota exhaustion: never retried. Discovery: up to 3 with backoff. Mock timeouts: as today | Avoids repeat model spend. Collection is cheap |
+| Retries | Model runs: **0 automatic** (ADR 0005). Quota exhaustion: never retried. Collection stops on restriction, anti-bot response, or rate limit. Mock timeouts: as today | ADR 0006 governs collection; model limits remain separate |
 
-**Collection and analysis are separate.** Scheduled jobs only discover and never call a model. Analysis is always started by the user from the UI or CLI. This keeps ChatGPT-login runs user-initiated, as SPEC NFR requires, and removes any risk of an unattended paid fallback.
+**Collection and analysis are separate.** Scheduled collection is deferred to M5, subject to source-access policy, and never calls a model. Analysis is always started by the user from the UI or CLI. This keeps ChatGPT-login runs user-initiated, as SPEC NFR requires, and removes any risk of an unattended paid fallback.
 
 ## Architecture changes
 
@@ -166,7 +166,7 @@ Not needed: a UI-framework abstraction, a plugin system, a new database, an API 
 | **M0 · Source access** | Research and [ADR 0006](adr/0006-source-access.md) | Supported and unsupported methods documented, open questions listed |
 | **M1 · Onboarding and configuration** | `config.py`; structured checks; `codex.login_state()`; the launch rule; `knowquarry setup`; wizard steps 1–5 and 8; a minimal dashboard (config summary, checks, recent notes read from disk). CLI `--workspace` falls back to the config | Fresh machine: `knowquarry` → wizard → dashboard. Second launch goes straight to the dashboard. Piped or CI `knowquarry` prints help. An existing config or workspace is never overwritten without confirmation. No model calls. Headless Textual tests and a clean-wheel install test in offline CI |
 | **M2 · Library, notes, analysis** | Library and import picker; analyse one source with explicit per-transcript consent and progress; open notes; inspect and requeue offline weekly jobs | The run-002 flow possible without typing an ID or flag. Offline tests cover consent, queue refresh, note access, and requeue |
-| **M3 · Subscriptions, discovery, acquisition** | Subscription and discovered-video storage (SQLite schema v2 per ARCHITECTURE); M3.1 single-video subtitle acquisition through yt-dlp; M3.2 yt-dlp channel discovery with lookback, date provenance, checkpoints and retry; M3.3 Subscriptions screen; wizard step 6 | Discovery never counts as acquisition or calls a model. Failed or incomplete scans never advance a checkpoint. Offline fixtures in CI |
+| **M3 · Subscriptions and collection** | M3.1 single-video acquisition; M3.2 incremental subscription Scan & Collect in existing SQLite state; M3.3 Subscriptions screen, then action cleanup | No per-video confirmation. Pending work survives limits and interruption. [Offline acceptance tests](IMPLEMENTATION_PLAN.md#offline-acceptance-tests-for-m32m33) |
 | **M4 · Batch analysis and digests** | User-initiated batch analysis from the queue (`finish_job` takes the runtime); weekly digests in the UI | Consent per batch. No automatic model retries |
 | **M5 · Collection-only scheduler** | Opt-in launchd install and remove; missed-run recovery | Shows the plist and asks before installing. Never runs a model. macOS CI made required |
 | Later | A local web UI over `services.py`, if wanted | Not designed now beyond keeping the services free of Textual types |

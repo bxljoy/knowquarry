@@ -54,7 +54,7 @@ def workspace_state(root):
                     db.execute("BEGIN")
                     db.execute(SCHEMA)
                     db.execute("PRAGMA user_version = 1")
-            elif version != 1:
+            elif version not in (1, 2):
                 raise Failure("Unsupported weekly database schema")
             yield db
 
@@ -160,7 +160,7 @@ def snapshot(root):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:  # No committed queue schema yet.
             return []
-        if version != 1:
+        if version not in (1, 2):
             raise Failure("Unsupported weekly database schema")
         return read_jobs(db)
 

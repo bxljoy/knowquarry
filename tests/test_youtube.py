@@ -10,12 +10,13 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from knowquarry import archive, services, youtube
+from knowquarry import archive, collection, services, weekly, youtube
 from knowquarry.youtube import Code
 
 VID = "AbCdEfGhI_0"
@@ -68,11 +69,22 @@ if "--verbose" in argv:
     sys.stderr.write(scenario["header"])
     sys.exit(2)
 time.sleep(scenario.get("sleep", 0))
+if "--flat-playlist" in argv:
+    listing = scenario["listings"][argv[-1]]
+    if "error" in listing:
+        sys.stderr.write(listing["error"])
+        sys.exit(1)
+    print(json.dumps(listing))
+    sys.exit(0)
 if "--dump-single-json" in argv:
+    vid = argv[-1].split("v=")[-1]
+    if vid in scenario.get("video_errors", {}):
+        sys.stderr.write(scenario["video_errors"][vid])
+        sys.exit(1)
     if "extract_error" in scenario:
         sys.stderr.write(scenario["extract_error"])
         sys.exit(1)
-    print(json.dumps(scenario["info"]))
+    print(json.dumps(scenario.get("videos", {}).get(vid, scenario.get("info"))))
     sys.exit(0)
 if "--load-info-json" in argv:
     if "download_error" in scenario:
@@ -553,3 +565,324 @@ def test_real_ytdlp_writes_embedded_subtitles_offline(tmp_path):
             youtube.environment(task / "home"),
         )
         assert raw == body.encode()
+
+
+OWNER = "UC" + "Z" * 22
+CHANNEL = "https://www.youtube.com/@example"
+OWNER_URL = f"https://www.youtube.com/channel/{OWNER}"
+TODAY = datetime(2026, 12, 17, tzinfo=UTC)
+
+
+def flat(vid, **extra):
+    return {
+        "id": vid,
+        "title": vid,
+        "url": youtube.watch_url(vid),
+        "channel_id": OWNER,
+    } | extra
+
+
+def full(vid, **extra):
+    return (
+        info(
+            ["en"],
+            ["en-orig"],
+            id=vid,
+            upload_date="20261212",
+            channel_id=OWNER,
+            duration=120,
+            live_status="not_live",
+        )
+        | extra
+    )
+
+
+def discovery(fake, entries, videos=None, **extra):
+    listing = {"_type": "playlist", "id": OWNER, "entries": entries}
+    return fake(
+        listings={CHANNEL: listing, OWNER_URL: listing}, videos=videos or {}, **extra
+    )
+
+
+def test_channel_collection_filters_and_never_uses_analyzed_queue(tmp_path, fake):
+    root = workspace(tmp_path)
+    normal, short, online, finished, unclear, date_missing, lengthy = [
+        f"video{i:06}" for i in range(7)
+    ]
+    collection.subscribe(
+        root, CHANNEL + "/videos", collection.Preferences(max_duration=300)
+    )
+    collection.subscribe(root, "@disabled", collection.Preferences(), enabled=False)
+    tool = discovery(
+        fake,
+        [
+            flat(normal),
+            flat(short, url=f"https://www.youtube.com/shorts/{short}"),
+            flat(online, live_status="is_upcoming"),
+            flat(finished),
+            flat(unclear, url=None),
+            flat(date_missing),
+            flat(lengthy, duration=400),
+        ],
+        {
+            normal: full(normal),
+            finished: full(finished, live_status="was_live"),
+            unclear: full(unclear),
+            date_missing: full(date_missing, upload_date=None),
+        },
+    )
+    previews = []
+    result = collection.collect(
+        root,
+        authorized=True,
+        now=TODAY,
+        confirm=lambda counts: previews.append(counts) or True,
+    )
+    assert len(previews) == 1 and previews[0]["completed"] == 0
+    assert result["discovered"] == 7 and result["subscriptions"] == 1
+    assert result["completed"] == result["eligible"] == 2
+    assert result["excluded"] == 3 and result["review"] == 2
+    assert result["reasons"]["shorts_status_unknown"] == 1
+    assert result["reasons"]["publication_date_unknown"] == 1
+    assert result["remaining"] == 2
+    assert weekly.snapshot(root) == [] and not (root / "analyses").exists()
+    saved = next((root / "sources" / "local").iterdir())
+    assert (saved / "original.vtt").read_bytes() == MANUAL.encode()
+    requests = [
+        argv
+        for argv in calls(tool)
+        if "--dump-single-json" in argv or "--load-info-json" in argv
+    ]
+    assert len([argv for argv in requests if "--load-info-json" in argv]) == 2
+    for argv in requests:
+        assert (
+            "--skip-download" in argv
+            and "--no-remote-components" in argv
+            and "--no-cookies" in argv
+        )
+        assert argv[argv.index("--fragment-retries") + 1] == "0"
+        assert "--sleep-requests" in argv
+    assert collection.subscriptions(root)[0]["enabled"] is False
+    assert (
+        next(row for row in collection.subscriptions(root) if row["enabled"])[
+            "checkpoint"
+        ]
+        == "2026-12-17"
+    )
+
+
+def test_collection_cap_persists_backlog_and_scope_without_downloading_on_decline(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    vids = [f"video{i:06}" for i in range(130)]
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    tool = discovery(
+        fake, [flat(vid) for vid in vids], {vid: full(vid) for vid in vids[:5]}
+    )
+    with pytest.raises(archive.Failure, match="Confirm permission"):
+        collection.collect(root, now=TODAY)
+    assert calls(tool) == []
+    dry = collection.collect(
+        root, authorized=True, now=TODAY, confirm=lambda _plan: False
+    )
+    assert (
+        dry["candidates"] == dry["remaining"] == 130
+        and dry["stop_reason"] == "declined"
+    )
+    assert not any("--load-info-json" in a for a in calls(tool))
+    first = collection.collect(root, authorized=True, now=TODAY, limit=2)
+    assert first["completed"] == 2 and first["remaining"] == 128
+    second = collection.collect(
+        root, authorized=True, now=TODAY, allowed_videos=[vids[3]]
+    )
+    assert second["completed"] == 1 and second["outside_authorized_scope"] == 127
+    assert second["already_acquired"] == 2
+    assert len([a for a in calls(tool) if "--load-info-json" in a]) == 3
+
+
+def test_collection_stops_on_block_and_does_not_repeat_archived_video(tmp_path, fake):
+    root = workspace(tmp_path)
+    first, blocked, last = "video000001", "video000002", "video000003"
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    # Simulate publication by the standalone acquisition before collection has any state.
+    fake(info=full(first))
+    youtube.acquire(root, youtube.Request(first))
+    tool = discovery(
+        fake,
+        [flat(vid) for vid in (first, blocked, last)],
+        {last: full(last)},
+        video_errors={blocked: "ERROR: HTTP Error 429: Too Many Requests"},
+    )
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert result["already_acquired"] == 1 and result["stop_reason"] == "rate_limited"
+    assert result["failed"] == 1 and result["remaining"] == 2
+    assert not any(youtube.watch_url(last) in argv for argv in calls(tool))
+    assert sum(youtube.watch_url(first) in argv for argv in calls(tool)) == 1
+
+
+def test_collection_incomplete_checkpoint_and_missed_scan_recovery(
+    tmp_path, fake, monkeypatch
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
+    discovery(fake, [])
+    collection.collect(root, authorized=True, discovery_only=True, now=TODAY)
+    future = TODAY.replace(day=29)
+    a, b = "video000001", "video000002"
+    discovery(
+        fake, [flat(a), flat(b)], {a: full(a, upload_date="20261218"), b: full(b)}
+    )
+    monkeypatch.setattr(collection, "SCAN_LIMIT", 1)
+    incomplete = collection.collect(root, authorized=True, now=future)
+    assert incomplete["incomplete_scans"] == 1 and incomplete["completed"] == 1
+    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-17"
+    monkeypatch.setattr(collection, "SCAN_LIMIT", 10)
+    scanned = collection.collect(root, authorized=True, discovery_only=True, now=future)
+    assert scanned["discovered"] == 2 and scanned["already_acquired"] == 1
+    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-29"
+
+
+def test_collection_cancel_keeps_completed_archives(tmp_path, fake):
+    root = workspace(tmp_path)
+    a, b, c = "video000001", "video000002", "video000003"
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    tool = discovery(
+        fake, [flat(vid) for vid in (a, b, c)], {vid: full(vid) for vid in (a, b, c)}
+    )
+    cancel = threading.Event()
+
+    def progress(stage, counts):
+        if counts["completed"] == 1:
+            assert stage == "collecting"
+            cancel.set()
+
+    result = collection.collect(
+        root, authorized=True, now=TODAY, cancel=cancel, progress=progress
+    )
+    assert (
+        result["completed"] == 1
+        and result["remaining"] == 2
+        and result["stop_reason"] == "cancelled"
+    )
+    assert not any(youtube.watch_url(c) in argv for argv in calls(tool))
+    resumed = collection.collect(root, authorized=True, now=TODAY)
+    assert resumed["already_acquired"] == 1 and resumed["completed"] == 2
+
+
+def test_collection_cli_subscription_migration_leaves_existing_queue(tmp_path, fake):
+    root = workspace(tmp_path)
+    discovery(fake, [])
+    with weekly.workspace_state(root) as db, db:
+        db.execute(
+            "INSERT INTO jobs(source_id, profile, title) VALUES ('source', 'general', 'Keep me')"
+        )
+
+    def command(*args):
+        return subprocess.run(
+            [KNOWQUARRY, "--workspace", str(root), *args],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    added = command("subscribe", "@Example", "--lookback", "14")
+    assert added.returncode == 0 and json.loads(added.stdout)["lookback_days"] == 14
+    denied = command("collect")
+    assert denied.returncode == 2 and "Confirm permission" in denied.stderr
+    result = command("collect", "--allow-collection", "--discovery-only")
+    assert result.returncode == 0 and json.loads(result.stdout)["subscriptions"] == 1
+    assert weekly.snapshot(root)[0]["title"] == "Keep me"
+    assert command("unsubscribe", "@example").returncode == 0
+    assert json.loads(command("subscriptions").stdout) == {"subscriptions": []}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://example.test/@creator",
+        "https://youtube.com/watch?v=video000001",
+        "https://user@youtube.com/@creator",
+        "https://youtube.com/@creator/../../playlist",
+        "https://youtube.com:bad/@creator",
+    ],
+)
+def test_collection_rejects_non_channel_urls(value):
+    with pytest.raises(youtube.AcquisitionError, match="Enter a YouTube channel"):
+        youtube.channel_url(value)
+
+
+def test_collection_deduplicates_channels_with_the_same_video_and_reports_unavailable(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    collection.subscribe(root, OWNER_URL, collection.Preferences())
+    a, b = "video000001", "video000002"
+    listing = [flat(a), flat(a), flat(b)]
+    tool = discovery(
+        fake, listing, {a: full(a), b: full(b, subtitles={}, automatic_captions={})}
+    )
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert (
+        result["discovered"] == 2
+        and result["completed"] == 1
+        and result["unavailable"] == 1
+    )
+    assert sum(youtube.watch_url(a) in argv for argv in calls(tool)) == 1
+    assert sum(youtube.watch_url(b) in argv for argv in calls(tool)) == 1
+    assert sum("--load-info-json" in argv for argv in calls(tool)) == 1
+
+
+def test_collection_processes_unseen_backlog_before_retrying_uncertain_earlier_video(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    a, b = "video000001", "video000002"
+    discovery(fake, [flat(a, url=None), flat(b)], {a: full(a), b: full(b)})
+    first = collection.collect(root, authorized=True, now=TODAY, limit=1)
+    assert first["review"] == 1 and first["remaining"] == 2
+    second = collection.collect(root, authorized=True, now=TODAY, limit=1)
+    assert second["completed"] == 1 and second["remaining"] == 1
+
+
+def test_discovery_block_leaves_checkpoint_and_does_not_contact_remaining_channels(
+    tmp_path, fake
+):
+    root = workspace(tmp_path)
+    collection.subscribe(root, "@a-blocked", collection.Preferences())
+    collection.subscribe(root, "@z-unvisited", collection.Preferences())
+    tool = fake(
+        listings={
+            "https://www.youtube.com/@a-blocked": {
+                "error": "Sign in to confirm you’re not a bot."
+            }
+        }
+    )
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert result["stop_reason"] == "bot_check"
+    assert all(sub["checkpoint"] is None for sub in collection.subscriptions(root))
+    assert len([argv for argv in calls(tool) if "--flat-playlist" in argv]) == 1
+
+
+def test_default_collection_requires_original_language_without_fallback(tmp_path, fake):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    vid = "video000001"
+    original_ar = info(
+        ["en"],
+        ["ar-orig"],
+        id=vid,
+        language="ar",
+        channel_id=OWNER,
+        upload_date="20261212",
+        live_status="not_live",
+    )
+    tool = discovery(
+        fake, [flat(vid)], {vid: original_ar}, files={"ar-orig": ASR, "en": MANUAL}
+    )
+    result = collection.collect(root, authorized=True, now=TODAY)
+    assert result["completed"] == 1
+    (download,) = [argv for argv in calls(tool) if "--load-info-json" in argv]
+    assert download[download.index("--sub-langs") + 1] == r"ar\-orig"

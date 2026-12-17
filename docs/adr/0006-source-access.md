@@ -122,3 +122,15 @@ This clarifies decision 3 of the first 2026-12-17 amendment. yt-dlp remains an o
 - running user-supplied commands. Only the fixed argument list above is run.
 
 Revisit if another installer or tool is proposed: each needs its own amendment.
+
+## Amendment 2026-12-17: subscription-level Scan & Collect
+
+Accepted. Supersedes any requirement to select or confirm each video before M3 acquisition. The source-access, tool isolation, stop conditions, and content rights boundaries above are unchanged.
+
+A **subscription** is a saved channel and its collection preferences. A **collection operation** is a user-started scan and subtitle acquisition for one subscription or all enabled subscriptions. Discovery identifies candidates; acquisition obtains subtitles only. Neither starts analysis.
+
+- **Authorize the scope once per operation, not once per video.** The action makes clear which subscriptions it covers, that it fetches subtitles, and that only content the user is permitted to acquire is in scope. Confirm the scope once when permission needs to be established or the batch warrants confirmation; for a large collection, show the aggregate plan before fetching subtitles. A saved subscription or a public video is not permission. If the necessary permission does not cover the whole channel, narrow the permitted scope or leave the uncovered items uncollected. A confirmation records the user's decision; it does not grant rights.
+- **Collect automatically within that scope.** Scan, filter, deduplicate, then acquire and archive eligible subtitles sequentially with the existing pacing. Preserve completed work and pending items across failures, cancellation, and operation limits. Stop the entire operation at the first access restriction, anti-bot block, or rate limit; do not retry or continue on to another subscription in that operation.
+- **Keep analysis separate.** Collected transcripts appear in the Library with their provenance. The existing per-source AI consent is unchanged; model-backed batches belong to M4. Unattended collection is not part of M3 and remains subject to source-access policy in M5.
+
+See the [M3 implementation and acceptance plan](../IMPLEMENTATION_PLAN.md#m3--subscription-collection-planned).
