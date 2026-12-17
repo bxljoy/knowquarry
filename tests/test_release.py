@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+import knowquarry
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".github" / "scripts"
 spec = importlib.util.spec_from_file_location("release_checks", SCRIPTS / "release.py")
@@ -185,6 +187,16 @@ def test_pypi_recovery_only_uploads_missing_files_and_refuses_conflicts(tmp_path
             release.pypi_missing((wheel, sdist), [entry | conflict])
 
 
+# The probe checks an installed wheel and refuses a package running from src/.
+INSTALLED_WHEEL = (
+    Path(knowquarry.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+)
+
+
+@pytest.mark.skipif(
+    not INSTALLED_WHEEL,
+    reason="Editable install: the release probe needs an installed wheel, as in CI",
+)
 def test_clean_install_probe_passes_and_rejects_resource_mismatch(tmp_path):
     version = release.project_version()
 
@@ -207,3 +219,16 @@ def test_clean_install_probe_passes_and_rejects_resource_mismatch(tmp_path):
     assert (
         failed.returncode != 0 and "AssertionError: skill/contract.md" in failed.stderr
     )
+
+
+def test_resources_prefer_packaged_files_then_the_checkout(tmp_path, monkeypatch):
+    from knowquarry import resources
+
+    package = tmp_path / "site" / "knowquarry"
+    (package / "skill").mkdir(parents=True)
+    monkeypatch.setattr(resources, "PACKAGE", package)
+    monkeypatch.setattr(resources, "CHECKOUT", ROOT)
+    assert resources.skill_dir() == package / "skill"  # A wheel's own copy wins.
+    assert resources.profiles_dir() == ROOT / "profiles"  # Editable source checkout.
+    monkeypatch.setattr(resources, "CHECKOUT", tmp_path)  # Not a checkout.
+    assert resources.profiles_dir() == package / "profiles"
