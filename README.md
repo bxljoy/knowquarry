@@ -111,7 +111,7 @@ knowquarry doctor   # its "youtube" entry reports yt-dlp, its age, EJS, the Java
 knowquarry acquire 'https://www.youtube.com/watch?v=VIDEO_ID' [--language en]
 ```
 
-In the interactive Library, choose **From YouTube**.
+In the interactive Library, choose **Add transcripts → Fetch one YouTube video**.
 
 - **What is fetched:** subtitles only, never video or audio. A manual track is preferred. The original-language automatic track is the fallback, and machine translations are never used.
 - **How yt-dlp is run:** no cookies, sign-in, proxies or PO tokens. External yt-dlp configuration, plugins and remote components are disabled. Requests are paced.
@@ -120,7 +120,11 @@ In the interactive Library, choose **From YouTube**.
 - **No analysis:** fetching never starts an analysis.
 - **JavaScript runtime:** yt-dlp needs one for full YouTube support: deno 2.3 or later, or Node.js 22 or later. KnowQuarry enables a compatible Node.js automatically when deno is missing.
 
-### Subscribe and collect (M3.2 CLI)
+### Subscribe and collect
+
+From the Dashboard, open **YouTube subscriptions** and select **Add channel**. Choose **All enabled channels** or **Selected channel**, then choose **Scan & Collect**. Confirm that you have permission for the displayed scope once; no per-video selection is required. During the run you can see elapsed time and actual counts, or choose **Cancel collection**. Completed transcripts stay saved. Choose **Open Library → Read transcript** to study one without analysis. **Analyze with AI** is separate and still requires explicit consent; for saved notes, **More actions → Evidence details** opens evidence separately.
+
+The same workflow is available from the CLI:
 
 ```sh
 knowquarry subscribe 'https://www.youtube.com/@CHANNEL_HANDLE'
@@ -134,7 +138,7 @@ Only use `--allow-collection` when you have permission covering the scan and the
 
 The first scan defaults to 30 days (`--lookback 7|14|30`), original-language subtitles (`--language` overrides), and excluding Shorts and active/upcoming streams. Set optional `--min-duration` or `--max-duration` in seconds. Use `--include-shorts` or `--include-live` to relax those filters; live subtitles that aren't ready still cannot be fetched. Unknown required metadata is reported, not silently excluded. Run `subscribe` again with your desired preferences to update a channel, or with `--disabled` to skip it in all-enabled collection. `unsubscribe` removes the subscription; it does not delete transcripts.
 
-The JSON summary separates candidates awaiting metadata checks from verified eligible videos and reports exclusions, existing archives, completed acquisitions, unavailable subtitles, failures, and work remaining. The default acquisition work limit is 30 candidate checks; rerun to continue. Ctrl+C cancels the operation without undoing completed archives. A bounded flat scan that cannot prove completion reports `incomplete_scans` and leaves the checkpoint unchanged. Any access restriction, anti-bot block, or rate limit stops further requests. The existing Library shows archived transcripts; the subscription TUI is M3.3.
+The JSON summary separates candidates awaiting metadata checks from verified eligible videos and reports exclusions, existing archives, completed acquisitions, unavailable subtitles, failures, and work remaining. The default acquisition work limit is 30 candidate checks; rerun to continue. Ctrl+C cancels the operation without undoing completed archives. A bounded flat scan that cannot prove completion reports `incomplete_scans` and leaves the checkpoint unchanged. Any access restriction, anti-bot block, or rate limit stops further requests.
 
 ## Local weekly workflow
 

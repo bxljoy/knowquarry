@@ -4,13 +4,13 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- Subscribe to YouTube channels and scan and collect authorized subtitles from the CLI, with filters, incremental checkpoints, and a resumable backlog. Collection never starts AI analysis.
+- Subscribe to YouTube channels and scan and collect authorized subtitles from the Dashboard or CLI, with filters, incremental checkpoints, and a resumable backlog. Collection never starts AI analysis. The Library groups secondary actions and can read archived transcripts directly.
 - Read clean learning notes in a built-in Markdown reader and inspect citations, validation, and run evidence separately. The Library offers Medium reasoning effort and per-run overrides when model support is known.
 - Add opt-in single-source analysis through Codex (ChatGPT login or explicit API-key mode) and Claude Code (API key and a per-run budget).
 - Add a terminal setup wizard, settings, dashboard, and a transcript Library that imports local files, runs offline previews or explicitly consented AI analysis, and opens archived notes.
 - Add a Library Queue view for offline weekly job status, failure details, archived notes, and requeueing.
 - Include caption metadata and distinguish background knowledge and assumptions in the learning-note contract.
-- Fetch one YouTube video's subtitles with the user's own yt-dlp (`knowquarry acquire`, Library **From YouTube**): subtitles only, no cookies or sign-in, original bytes archived with provenance. `doctor`, the wizard and the dashboard report yt-dlp, EJS and the JavaScript runtime. See the ADR 0006 amendment.
+- Fetch one YouTube video's subtitles with the user's own yt-dlp (`knowquarry acquire`, Library **Add transcripts → Fetch one YouTube video**): subtitles only, no cookies or sign-in, original bytes archived with provenance. `doctor`, the wizard and the dashboard report yt-dlp, EJS and the JavaScript runtime. See the ADR 0006 amendment.
 - Offer optional YouTube support in the setup wizard and Settings (`[youtube] enabled` in config.toml). A shared YouTube setup dialog, opened from the wizard, the dashboard and the Library, checks yt-dlp, EJS and the JavaScript runtime. If yt-dlp is missing and uv is available, it can run `uv tool install 'yt-dlp[default]'` after you confirm that exact command, and reports success only after verification. `doctor` adds a `next_step` hint.
 - Validate and attest release artifacts before publishing them from an explicitly published GitHub Release.
 

@@ -27,8 +27,9 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
-from .notes_ui import EvidenceScreen, NoteReader
+from .notes_ui import EvidenceScreen, NoteReader, TranscriptReader
 from .queue_ui import QueueScreen
+from .subscriptions_ui import SubscriptionsScreen
 from .tools_ui import YouTubeSetupScreen, ready
 
 
@@ -358,12 +359,42 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
         )
 
 
+class LibraryMenu(ModalScreen[str | None]):
+    BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    LibraryMenu { align: center middle; }
+    LibraryMenu > Vertical { width: 90%; max-width: 52; height: auto; border: round $accent; padding: 0 2; background: $surface; }
+    LibraryMenu Button { width: 100%; }
+    """
+
+    def __init__(self, title, actions):
+        super().__init__()
+        self.title = title
+        self.actions = actions
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.title, classes="title")
+            for action, label in self.actions:
+                yield Button(label, id=f"library-{action}")
+            yield Button("Cancel", id="library-menu-cancel")
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+    @on(Button.Pressed)
+    def choose(self, event):
+        action = event.button.id.removeprefix("library-")
+        self.dismiss(None if action == "menu-cancel" else action)
+
+
 class LibraryScreen(Screen):
     BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
     LibraryScreen DataTable { height: 1fr; }
     LibraryScreen #library-status { height: auto; margin: 1 0; }
+    LibraryScreen .buttons Button { width: auto; min-width: 0; }
     """
 
     def __init__(self, config):
@@ -378,20 +409,19 @@ class LibraryScreen(Screen):
         with Vertical():
             yield Label("Transcript Library", classes="title")
             yield Static(
-                "Select one transcript. Previews are offline extracts, not AI study guides."
+                "Select a transcript to read it or open a saved learning note."
             )
             yield DataTable(id="sources", cursor_type="row")
             yield Static("", id="library-status", markup=False)
             with Horizontal(classes="buttons"):
-                yield Button("Back", id="library-back")
-                yield Button("Import", id="library-import")
-                yield Button("From YouTube", id="library-youtube")
-                yield Button("Open note", id="library-open")
-                yield Button("Queue", id="library-queue")
+                yield Button("Add transcripts", id="library-add")
+                yield Button("Read transcript", id="library-read")
+                yield Button("More actions", id="library-more")
             with Horizontal(classes="buttons"):
-                yield Button("Run offline preview", id="library-preview")
-                yield Button("Evidence details", id="library-evidence")
-                if self.config.runtime != "mock":
+                yield Button("Open note", id="library-open", variant="primary")
+                if self.config.runtime == "mock":
+                    yield Button("Run offline preview", id="library-preview")
+                else:
                     yield Button(
                         "Analyze with AI", id="library-analyze", variant="primary"
                     )
@@ -456,35 +486,93 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
-        for action in ("back", "import", "youtube", "queue"):
+        for action in ("add", "more"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
-        self.query_one("#library-preview", Button).disabled = (
-            self.busy or source is None
+        self.query_one("#library-read", Button).disabled = self.busy or source is None
+        note_ready = source is not None and self.note_for(source) is not None
+        open_note = self.query_one("#library-open", Button)
+        open_note.disabled = self.busy or not note_ready
+        open_note.display = note_ready
+        study = self.query_one(
+            "#library-preview" if self.config.runtime == "mock" else "#library-analyze",
+            Button,
         )
-        if self.config.runtime != "mock":
-            self.query_one("#library-analyze", Button).disabled = (
-                self.busy or source is None
-            )
-        unavailable = self.busy or source is None or self.note_for(source) is None
-        self.query_one("#library-open", Button).disabled = unavailable
-        self.query_one("#library-evidence", Button).disabled = unavailable
+        study.disabled = self.busy or source is None
+        study.display = source is not None and (
+            not note_ready or self.config.runtime != "mock"
+        )
+        study.variant = "default" if note_ready else "primary"
+        self.query_one("#library-add", Button).variant = (
+            "primary" if source is None else "default"
+        )
 
-    @on(Button.Pressed, "#library-back")
+    @on(Button.Pressed, "#library-add")
+    def add_transcripts(self):
+        if not self.busy:
+            self.app.push_screen(
+                LibraryMenu(
+                    "Add transcripts",
+                    [
+                        ("import", "Import a local file"),
+                        ("youtube", "Fetch one YouTube video"),
+                        ("subscriptions", "YouTube subscriptions"),
+                    ],
+                ),
+                self.run_menu_action,
+            )
+
+    @on(Button.Pressed, "#library-more")
+    def more_actions(self):
+        if self.busy:
+            return
+        actions = []
+        if source := self.selection():
+            if self.note_for(source):
+                actions.append(("evidence", "Evidence details"))
+            if self.config.runtime != "mock" or self.note_for(source):
+                actions.append(("preview", "Run offline preview"))
+        actions.extend([("queue", "Open offline Queue"), ("back", "Back to Dashboard")])
+        self.app.push_screen(
+            LibraryMenu("More Library actions", actions), self.run_menu_action
+        )
+
+    def run_menu_action(self, action):
+        if action:
+            {
+                "import": self.choose_import,
+                "youtube": self.choose_youtube,
+                "subscriptions": self.open_subscriptions,
+                "evidence": self.open_evidence,
+                "preview": self.start_preview,
+                "queue": self.open_queue,
+                "back": self.action_back,
+            }[action]()
+
+    def open_subscriptions(self):
+        self.app.push_screen(
+            SubscriptionsScreen(self.config.workspace), lambda _: self.refresh_sources()
+        )
+
+    @on(Button.Pressed, "#library-read")
+    def read_transcript(self):
+        source = self.selection()
+        if source and not self.busy:
+            self.app.push_screen(
+                TranscriptReader(self.config.workspace, source.source_id)
+            )
+
     def action_back(self):
         if not self.busy:
             self.dismiss()
 
-    @on(Button.Pressed, "#library-queue")
     def open_queue(self):
         if not self.busy:
             self.app.push_screen(QueueScreen(self.config.workspace))
 
-    @on(Button.Pressed, "#library-import")
     def choose_import(self):
         if not self.busy:
             self.app.push_screen(ImportScreen(self.config.workspace), self.after_import)
 
-    @on(Button.Pressed, "#library-youtube")
     def choose_youtube(self):
         if not self.busy:
             self.status("Checking yt-dlp…")
@@ -620,7 +708,6 @@ class LibraryScreen(Screen):
             return
         self.app.push_screen(NoteReader(self.config.workspace, note.path))
 
-    @on(Button.Pressed, "#library-evidence")
     def open_evidence(self):
         source = self.selection()
         note = self.note_for(source) if source else None

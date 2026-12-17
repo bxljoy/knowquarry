@@ -11,13 +11,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_code, codex, weekly, youtube
+from . import claude_code, codex, collection, weekly, youtube
 from .analysis import analyze
-from .archive import Failure, bounded, digest, ingest, inside
+from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKERS = ("sources", "analyses", "weekly.sqlite3", "digests")
@@ -210,6 +211,51 @@ def workspace_root(path):
     if not root.is_dir():
         raise Failure("Workspace folder is unavailable. Check Settings.")
     return root
+
+
+@contextmanager
+def _subscription_workspace(workspace):
+    try:
+        yield workspace_root(workspace)
+    except (OSError, sqlite3.Error, json.JSONDecodeError) as exc:
+        raise Failure(
+            "Could not access subscription state. Check workspace access and try again."
+        ) from exc
+
+
+def list_subscriptions(workspace):
+    with _subscription_workspace(workspace) as root:
+        return collection.subscriptions(root)
+
+
+def save_subscription(workspace, url, preferences, *, enabled):
+    with _subscription_workspace(workspace) as root:
+        return collection.subscribe(root, url, preferences, enabled=enabled)
+
+
+def remove_subscription(workspace, url):
+    with _subscription_workspace(workspace) as root:
+        return collection.unsubscribe(root, url)
+
+
+def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
+    with _subscription_workspace(workspace) as root:
+        return collection.collect(
+            root,
+            url=url,
+            expected_channels=expected_channels,
+            authorized=True,
+            cancel=cancel,
+            progress=progress,
+        )
+
+
+def read_transcript(workspace, source_id):
+    root = workspace_root(workspace)
+    if not source_id.startswith("local:") or not HEX.fullmatch(source_id[6:]):
+        raise Failure("Invalid source ID.")
+    folder = inside(root, "sources", "local", source_id[6:])
+    return checked_bundle(folder, "transcript.md")["transcript.md"].decode("utf-8")
 
 
 def list_sources(workspace):

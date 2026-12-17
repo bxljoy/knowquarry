@@ -250,6 +250,38 @@ class EvidenceScreen(Screen):
         self.dismiss()
 
 
+class TranscriptReader(EvidenceScreen):
+    """Display an archived transcript without requiring a saved analysis."""
+
+    def __init__(self, workspace, source_id):
+        super().__init__(workspace, None)
+        self.source_id = source_id
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll():
+            yield Label("Archived transcript", classes="title")
+            yield Static("Reading transcript…", id="transcript-status", markup=False)
+            yield Markdown(id="reading-transcript", open_links=False)
+        with Horizontal():
+            yield Button("Back", id="evidence-back")
+        yield Footer()
+
+    @work
+    async def load_evidence(self):
+        status = self.query_one("#transcript-status", Static)
+        try:
+            text = await asyncio.to_thread(
+                services.read_transcript, self.workspace, self.source_id
+            )
+        except (Failure, OSError, ValueError, AttributeError):
+            status.update("Could not read the archived transcript.")
+            return
+        await self.query_one(Markdown).update(text)
+        status.display = False
+        self.query_one(VerticalScroll).focus()
+
+
 class OriginalTranscript(EvidenceScreen):
     def __init__(self, path):
         super().__init__(path.parent, path)

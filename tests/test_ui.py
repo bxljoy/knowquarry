@@ -18,6 +18,7 @@ from textual.widgets import (
     DataTable,
     DirectoryTree,
     Input,
+    Markdown,
     RadioButton,
     Select,
     Static,
@@ -27,6 +28,7 @@ from knowquarry import (
     archive,
     claude_code,
     codex,
+    collection,
     config,
     install,
     services,
@@ -40,10 +42,21 @@ from knowquarry.library_ui import (
     ImportScreen,
     LibraryScreen,
 )
-from knowquarry.notes_ui import EvidenceScreen, NoteReader, OpenNoteScreen
+from knowquarry.notes_ui import (
+    EvidenceScreen,
+    NoteReader,
+    OpenNoteScreen,
+    TranscriptReader,
+)
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
+from knowquarry.subscriptions_ui import (
+    CollectionScreen,
+    SubscriptionForm,
+    SubscriptionsScreen,
+)
+from knowquarry.tools_ui import YouTubeSetupScreen
 from knowquarry.ui import (
     ConfirmReplace,
     DashboardScreen,
@@ -458,7 +471,8 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         await pilot.click("#dashboard-library")
         assert isinstance(app.screen, LibraryScreen)
         assert "No transcripts" in text(app, "#library-status")
-        assert app.screen.query_one("#library-preview", Button).disabled
+        assert app.screen.query_one("#library-analyze", Button).disabled
+        await pilot.click("#library-add")
         await pilot.click("#library-import")
         assert isinstance(app.screen, ImportScreen)
         picker = app.screen.query_one("#file-picker", DirectoryTree)
@@ -479,11 +493,12 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
             "manual",
             "—",
         ]
+        await pilot.click("#library-more")
         await pilot.click("#library-preview")
         try:
             assert await asyncio.to_thread(started.wait, 2)
             assert "Running offline preview" in text(app, "#library-status")
-            assert app.screen.query_one("#library-preview", Button).disabled
+            assert app.screen.query_one("#library-more", Button).disabled
             await pilot.press("escape")
             assert isinstance(app.screen, LibraryScreen)
         finally:
@@ -533,6 +548,7 @@ def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkey
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-import")
         await pilot.click("#import-confirm")
         assert "absolute path" in text(app, "#import-error")
@@ -689,7 +705,7 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
             assert "Running Codex analysis" in text(app, "#library-status")
             assert "elapsed" in text(app, "#library-status")
             assert app.screen.query_one("#library-analyze", Button).disabled
-            assert app.screen.query_one("#library-preview", Button).disabled
+            assert app.screen.query_one("#library-more", Button).disabled
             await pilot.press("ctrl+q")
             assert isinstance(app.screen, LibraryScreen)
         finally:
@@ -698,6 +714,7 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
         await pilot.pause()
         assert "Partial note" in text(app, "#library-status")
         assert str(table.get_row_at(1)[-1]) == "Partial note"
+        await pilot.click("#library-more")
         await pilot.click("#library-evidence")
         assert isinstance(app.screen, EvidenceScreen)
         await app.workers.wait_for_complete()
@@ -825,6 +842,7 @@ def make_queue(tmp_path, workspace, rows):
 
 async def visit_queue(app, pilot):
     await pilot.click("#dashboard-library")
+    await pilot.click("#library-more")
     await pilot.click("#library-queue")
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -1040,6 +1058,7 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         assert isinstance(app.screen, AcquireScreen)
         assert "permission" in text(app, "#acquire-notice")
@@ -1059,6 +1078,7 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
         await pilot.pause()
         assert isinstance(app.screen, LibraryScreen)
         assert "No subtitles were fetched" in text(app, "#library-status")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         await fill(app, pilot, "fetched0000")
         await app.workers.wait_for_complete()
@@ -1292,6 +1312,7 @@ def test_library_youtube_entry_opens_setup_when_yt_dlp_is_missing(tmp_path):
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         await settle(app, pilot)
         assert isinstance(app.screen, YouTubeSetupScreen)
@@ -1484,3 +1505,241 @@ def test_install_does_not_report_ready_when_ejs_is_missing(tmp_path):
             size=(80, 24),
         )
     )
+
+
+def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
+    app, workspace = queue_app(tmp_path)
+    monkeypatch.setattr(youtube, "require_tooling", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        assert isinstance(app.screen, SubscriptionsScreen)
+        assert app.screen.query_one("#subscriptions-scan", Button).disabled
+        await pilot.click("#subscriptions-add")
+        assert isinstance(app.screen, SubscriptionForm)
+        form = app.screen
+        await pilot.click("#subscription-save")
+        assert "channel" in text(app, "#subscription-error").lower()
+        await pilot.pause(0.25)
+        form.query_one("#subscription-url", Input).value = "@Example"
+        form.query_one("#subscription-lookback", Select).value = 14
+        form.query_one("#subscription-language", Input).value = "fr"
+        form.query_one("#subscription-min", Input).value = "45"
+        form.query_one("#subscription-max", Input).value = "15"
+        await pilot.click("#subscription-save")
+        assert "Minimum duration" in text(app, "#subscription-error")
+        await pilot.pause(0.25)
+        form.query_one("#subscription-max", Input).value = "60"
+        form.query_one("#subscription-shorts", Select).value = False
+        form.query_one("#subscription-live", Select).value = False
+        await pilot.click("#subscription-save")
+        assert "Subscription saved" in text(app, "#subscriptions-status")
+        [row] = collection.subscriptions(workspace)
+        assert row["url"].endswith("/@example")
+        assert row["preferences"] == {
+            "lookback_days": 14,
+            "language": "fr",
+            "min_duration": 45,
+            "max_duration": 60,
+            "exclude_shorts": False,
+            "exclude_live": False,
+        }
+        await pilot.click("#subscriptions-edit")
+        assert app.screen.query_one("#subscription-url", Input).disabled
+        assert app.screen.query_one("#subscription-language", Input).value == "fr"
+        app.screen.query_one("#subscription-enabled", Select).value = False
+        await pilot.click("#subscription-save")
+        assert app.screen.query_one("#subscriptions-scan", Button).disabled
+        app.screen.query_one("#scan-scope", Select).value = "one"
+        await pilot.pause()
+        await pilot.click("#subscriptions-scan")
+        assert "paused; this run only" in text(app, "#collect-scope")
+        await pilot.press("escape")
+        await pilot.click("#subscriptions-remove")
+        await pilot.click("#keep-subscription")
+        assert len(collection.subscriptions(workspace)) == 1
+        await pilot.pause(0.25)
+        await pilot.click("#subscriptions-remove")
+        await pilot.click("#remove-subscription")
+        assert "were kept" in text(app, "#subscriptions-status")
+        assert not collection.subscriptions(workspace)
+
+    asyncio.run(drive(app, steps, size=(72, 24)))
+
+
+def test_subscription_collection_cancel_keeps_transcript_readable(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@first", collection.Preferences())
+    collection.subscribe(workspace, "@paused", collection.Preferences(), enabled=False)
+    [first, _] = collection.subscriptions(workspace)
+    captions = tmp_path / "captions.vtt"
+    captions.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nCollected caption text.\n")
+    calls = []
+    checking = Event()
+    owner = "UC" + "Z" * 22
+
+    def list_uploads(_tooling, channel, _limit, _cancel):
+        calls.append(channel)
+        return (
+            owner,
+            [{"id": vid, "kind": "video"} for vid in ("video000001", "video000002")],
+            True,
+        )
+
+    def collect_video(root, vid, _tooling, cancel, now, check):
+        calls.append(vid)
+        if vid == "video000002":
+            checking.set()
+            assert cancel.wait(10)
+            raise youtube.AcquisitionError(youtube.Code.CANCELLED, "Canceled.")
+        assert (
+            check(
+                {
+                    "id": vid,
+                    "channel_id": owner,
+                    "live_status": "not_live",
+                    "upload_date": now.strftime("%Y%m%d"),
+                }
+            )
+            is None
+        )
+        return {
+            "source_id": services.import_file(
+                root, services.ImportRequest(captions, title="Collected talk")
+            )
+        }
+
+    monkeypatch.setattr(youtube, "require_tooling", lambda: READY)
+    monkeypatch.setattr(youtube, "list_uploads", list_uploads)
+    monkeypatch.setattr(youtube, "collect_video", collect_video)
+    monkeypatch.setattr(services, "analyze_source", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        assert isinstance(app.screen, CollectionScreen)
+        assert "@first" in text(app, "#collect-scope") and "@paused" not in text(
+            app, "#collect-scope"
+        )
+        assert not calls
+        await pilot.press("escape")
+        assert not calls and isinstance(app.screen, SubscriptionsScreen)
+        await pilot.pause(0.25)
+        await pilot.click("#subscriptions-scan")
+        await pilot.click("#collect-start")
+        assert await asyncio.to_thread(checking.wait, 2)
+        assert "elapsed" in text(app, "#collect-stage") and "%" not in text(
+            app, "#collect-stage"
+        )
+        assert "Discovered: 2" in text(app, "#collect-summary")
+        assert "Collected: 1" in text(app, "#collect-summary")
+        assert "Candidate checks planned this run: 2" in text(app, "#collect-summary")
+        await pilot.press("escape", "ctrl+q")
+        assert isinstance(app.screen, CollectionScreen) and app.screen.busy
+        await pilot.click("#collect-cancel")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "canceled" in text(app, "#collect-stage")
+        assert "Remaining candidates: 1" in text(app, "#collect-summary")
+        await pilot.click("#collect-library")
+        assert isinstance(app.screen, LibraryScreen)
+        assert app.screen.query_one("#sources", DataTable).row_count == 1
+        await pilot.click("#library-read")
+        assert isinstance(app.screen, TranscriptReader)
+        await app.workers.wait_for_complete()
+        assert (
+            "Collected caption text."
+            in app.screen.query_one("#reading-transcript", Markdown).source
+        )
+
+    asyncio.run(drive(app, steps))
+    assert calls == [first["url"], "video000001", "video000002"]
+    assert not (workspace / "analyses").exists()
+
+
+def test_subscription_collection_selected_channel_reports_rate_limit(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@other", collection.Preferences())
+    selected = collection.subscribe(workspace, "@selected", collection.Preferences())
+    requested = []
+
+    def blocked(_tooling, url, _limit, _cancel):
+        requested.append(url)
+        raise youtube.AcquisitionError(youtube.Code.RATE_LIMITED, "Try later.")
+
+    monkeypatch.setattr(youtube, "require_tooling", lambda: READY)
+    monkeypatch.setattr(youtube, "list_uploads", blocked)
+    monkeypatch.setattr(youtube, "collect_video", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
+        await pilot.click("#library-subscriptions")
+        app.screen.query_one(DataTable).move_cursor(row=1)
+        app.screen.query_one("#scan-scope", Select).value = "one"
+        await pilot.pause()
+        await pilot.click("#subscriptions-scan")
+        assert "@selected" in text(app, "#collect-scope") and "@other" not in text(
+            app, "#collect-scope"
+        )
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Collection stopped" in text(app, "#collect-stage")
+        assert "rate-limiting" in text(app, "#collect-summary")
+        assert "Incomplete scans: 1" in text(app, "#collect-summary")
+        await pilot.click("#collect-library")
+        assert isinstance(app.screen, LibraryScreen)
+        await pilot.press("escape")
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(app, steps))
+    assert requested == [selected["url"]]
+
+
+def test_collection_refuses_channels_added_after_permission_preview(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@original", collection.Preferences())
+    monkeypatch.setattr(youtube, "require_tooling", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        assert "@original" in text(app, "#collect-scope")
+        collection.subscribe(workspace, "@new", collection.Preferences())
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        assert "scope changed" in text(app, "#collect-summary")
+        await pilot.click("#collect-back")
+        assert app.screen.query_one(DataTable).row_count == 2
+
+    asyncio.run(drive(app, steps))
+
+
+def test_subscription_missing_tool_offers_setup_without_installing(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@example", collection.Preferences())
+    monkeypatch.setattr(youtube, "detect", lambda: youtube.Tooling())
+    monkeypatch.setattr(youtube, "list_uploads", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "yt-dlp was not found" in text(app, "#collect-summary")
+        assert app.screen.query_one("#collect-setup", Button).has_focus
+        await pilot.click("#collect-setup")
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        await app.workers.wait_for_complete()
+
+    asyncio.run(drive(app, steps))

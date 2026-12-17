@@ -236,11 +236,13 @@ def collect(
     cancel=None,
     progress=None,
     confirm=None,
+    expected_channels=None,
     now=None,
 ):
     """Scan one or all enabled subscriptions; process only the explicitly authorized scope.
 
     If supplied, confirm is called once with the plan, before any subtitle request.
+    expected_channels pins the URLs shown in an operation-level authorization.
     Cancellation and stop conditions leave committed work and pending items intact.
     """
     if not authorized:
@@ -271,6 +273,12 @@ def collect(
                 "SELECT * FROM subscriptions WHERE (? IS NULL AND enabled=1) OR url=? ORDER BY url",
                 (target, target),
             ).fetchall()
+            if expected_channels is not None and {row["url"] for row in rows} != set(
+                expected_channels
+            ):
+                raise Failure(
+                    "The subscription scope changed. Go back and confirm the current channels."
+                )
             if target and not rows:
                 raise Failure("No subscription for that channel.")
             return _collect(
@@ -308,6 +316,7 @@ def _collect(
             "excluded",
             "already_acquired",
             "candidates",
+            "checks_planned",
             "eligible",
             "completed",
             "unavailable",
@@ -354,6 +363,7 @@ def _collect(
                 db, sub, settings[url], tooling, _day(now), cancel
             )
             seen.update(entry["id"] for entry in entries)
+            counts["discovered"] = len(seen)
             counts["incomplete_scans"] += not complete
         except youtube.AcquisitionError as exc:
             counts["incomplete_scans"] += 1
@@ -366,7 +376,6 @@ def _collect(
             ):
                 _set_stop(counts, exc.code)
                 break
-    counts["discovered"] = len(seen)
     pending = {}
     excluded, archived, restricted, unavailable = {}, set(), set(), set()
     archive_ids = _archives(root)
@@ -407,8 +416,11 @@ def _collect(
     counts["outside_authorized_scope"] = len(restricted - archived)
     counts["candidates"] = len(pending)
     counts["remaining"] = len(pending)
+    if not (counts["stop_reason"] or discovery_only):
+        counts["checks_planned"] = min(limit, len(pending))
     # These are pending candidates: exact dates/durations may still rule them out.
     counts["reasons"] = dict(reasons)
+    report("planning")
     if counts["stop_reason"] or discovery_only:
         return counts
     if pending and confirm and not confirm(counts | {"reasons": dict(reasons)}):

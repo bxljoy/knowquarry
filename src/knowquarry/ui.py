@@ -37,6 +37,7 @@ from textual.widgets import (
 from . import codex, config, install, resources, services, youtube
 from .archive import Failure
 from .library_ui import LibraryScreen
+from .subscriptions_ui import CollectionScreen, SubscriptionsScreen
 from .tools_ui import YouTubeSetupScreen, fully_ready, setup_label
 
 MODEL_DEFAULT = ""
@@ -615,6 +616,7 @@ class SetupScreen(Screen):
 class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
+        Binding("c", "subscriptions", "Subscriptions"),
         Binding("s", "setup", "Settings"),
         Binding("y", "youtube", "YouTube setup"),
         Binding("r", "refresh", "Refresh"),
@@ -624,10 +626,8 @@ class DashboardScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="dashboard-actions", classes="buttons"):
-            yield Button(
-                "Open transcript Library", id="dashboard-library", variant="primary"
-            )
-            yield Button("View dependencies", id="dashboard-youtube")
+            yield Button("Open Library", id="dashboard-library", variant="primary")
+            yield Button("YouTube subscriptions", id="dashboard-subscriptions")
         with VerticalScroll():
             yield Plain("", id="settings")
             yield Plain("", id="counts")
@@ -669,6 +669,17 @@ class DashboardScreen(Screen):
     def action_library(self):
         self.app.push_screen(LibraryScreen(self.app.config), self.library_closed)
 
+    @on(Button.Pressed, "#dashboard-subscriptions")
+    def action_subscriptions(self):
+        self.app.push_screen(
+            SubscriptionsScreen(self.app.config.workspace), self.subscriptions_closed
+        )
+
+    def subscriptions_closed(self, open_library):
+        self.refresh_summary()
+        if open_library:
+            self.action_library()
+
     def library_closed(self, _result):
         self.refresh_summary()
 
@@ -703,16 +714,12 @@ class DashboardScreen(Screen):
             plan = self.app.probes.install_plan(youtube.Tooling()) if missing else None
             label = "Install yt-dlp" if plan is not None else "Fix YouTube setup"
         if youtube_on and tools:
-            text += f"\nPress y or choose {label}."
+            text += f"\nPress y for YouTube setup ({label})."
         self.app.call_from_thread(self.query_one("#health", Static).update, text)
-        self.app.call_from_thread(
-            setattr, self.query_one("#dashboard-youtube", Button), "label", label
-        )
 
     def action_setup(self):
         self.app.push_screen(SetupScreen(self.app.config))
 
-    @on(Button.Pressed, "#dashboard-youtube")
     def action_youtube(self):
         self.app.push_screen(
             YouTubeSetupScreen(), lambda _tooling: self.action_refresh()
@@ -732,6 +739,7 @@ class KnowQuarryApp(App):
     #youtube-setup { width: 100%; max-width: 24; min-width: 0; margin: 1 0; }
     SetupScreen > .buttons Button { min-width: 0; width: auto; }
     #dashboard-actions { padding: 0 2; }
+    #dashboard-actions Button { width: auto; min-width: 0; }
     DashboardScreen VerticalScroll { height: 1fr; padding: 0 2; }
     #disclosure { margin: 1 0 0 0; }
     #counts, #health { margin: 1 0 0 0; }
@@ -749,6 +757,9 @@ class KnowQuarryApp(App):
         self.config = None
 
     async def action_quit(self):
+        if isinstance(self.screen, CollectionScreen) and self.screen.busy:
+            self.notify("Cancel collection or wait for it to finish before quitting.")
+            return
         if isinstance(self.screen, LibraryScreen) and self.screen.busy:
             self.notify("Wait for the current analysis to finish before quitting.")
             return
