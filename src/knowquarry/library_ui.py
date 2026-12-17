@@ -27,6 +27,7 @@ from textual.widgets import (
 from . import services, youtube
 from .archive import Failure
 from .queue_ui import QueueScreen
+from .tools_ui import YouTubeSetupScreen, ready
 
 
 def source_label(title):
@@ -440,9 +441,30 @@ class LibraryScreen(Screen):
     @on(Button.Pressed, "#library-youtube")
     def choose_youtube(self):
         if not self.busy:
-            self.app.push_screen(
-                AcquireScreen(self.config.workspace), self.after_acquire
-            )
+            self.status("Checking yt-dlp…")
+            self.check_youtube()
+
+    @work(thread=True, exclusive=True, group="youtube-check")
+    def check_youtube(self):
+        tooling = self.app.probes.youtube()
+        self.app.call_from_thread(self.youtube_checked, tooling)
+
+    def youtube_checked(self, tooling):
+        self.status("")
+        if ready(tooling):
+            self.open_acquire()
+        else:
+            # Same setup dialog as the wizard and dashboard; continue only once ready.
+            self.app.push_screen(YouTubeSetupScreen(), self.after_youtube_setup)
+
+    def after_youtube_setup(self, tooling):
+        if ready(tooling):
+            self.open_acquire()
+        else:
+            self.status("YouTube needs yt-dlp. Local imports work without it.")
+
+    def open_acquire(self):
+        self.app.push_screen(AcquireScreen(self.config.workspace), self.after_acquire)
 
     def after_acquire(self, outcome):
         if outcome is None:

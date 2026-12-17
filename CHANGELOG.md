@@ -9,6 +9,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 - Add a Library Queue view for offline weekly job status, failure details, archived notes, and requeueing.
 - Include caption metadata and distinguish background knowledge and assumptions in the learning-note contract.
 - Fetch one YouTube video's subtitles with the user's own yt-dlp (`knowquarry acquire`, Library **From YouTube**): subtitles only, no cookies or sign-in, original bytes archived with provenance. `doctor`, the wizard and the dashboard report yt-dlp, EJS and the JavaScript runtime. See the ADR 0006 amendment.
+- Offer optional YouTube support in the setup wizard and Settings (`[youtube] enabled` in config.toml). A shared YouTube setup dialog, opened from the wizard, the dashboard and the Library, checks yt-dlp, EJS and the JavaScript runtime. If yt-dlp is missing and uv is available, it can run `uv tool install 'yt-dlp[default]'` after you confirm that exact command, and reports success only after verification. `doctor` adds a `next_step` hint.
 - Validate and attest release artifacts before publishing them from an explicitly published GitHub Release.
 
 ## [0.1.0] — 2026-12-16

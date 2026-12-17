@@ -100,3 +100,25 @@ Based on the [yt-dlp reassessment](../../research/yt-dlp-reassessment.md). Decis
 - YouTube grants permission, publishes an acquisition API, or changes its Terms.
 - yt-dlp needs PO tokens or cookies for subtitles on its default clients. This provider then stops working rather than adding workarounds.
 - A licensed transcript or publisher source is preferred for a channel.
+
+## Amendment 2026-12-18: installation with explicit approval
+
+This clarifies decision 3 of the 2026-12-17 amendment. yt-dlp remains an optional external tool that the user installs and upgrades independently. It isn't a KnowQuarry package dependency, and local-file use never needs it.
+
+### Allowed
+
+- **One command, after approval.** The setup wizard, Settings, the dashboard and the Library's YouTube entry share one dialog. If yt-dlp is missing from PATH and uv is available, that dialog may run exactly `uv tool install 'yt-dlp[default]'`.
+  - The full command is shown first, and it runs only after the user confirms it.
+  - It runs without blocking the interface, shows its output, and can be canceled.
+  - It is reported as successful only if detection then finds a compatible yt-dlp.
+- **Manual instructions and skipping** are always available instead. A skipped setup can be enabled later in Settings without resetting the configuration.
+
+### Still prohibited
+
+- bundling yt-dlp, or making it a package dependency;
+- installing without the user confirming that exact command, or installing automatically;
+- replacing an existing installation, or upgrading one;
+- using sudo, changing PATH or shell configuration, or installing Node.js, deno or uv;
+- running user-supplied commands. Only the fixed argument list above is run.
+
+Revisit if another installer or tool is proposed: each needs its own amendment.

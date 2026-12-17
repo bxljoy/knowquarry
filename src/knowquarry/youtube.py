@@ -235,6 +235,13 @@ class Tooling:
                 f"{self.runtime.name} {self.runtime.version}" if self.runtime else None
             ),
             "ready": self.installed and self.accepts_options is True,
+            "next_step": (
+                None
+                if self.installed and self.accepts_options is True
+                else "uv tool install 'yt-dlp[default]'"
+                if not self.installed
+                else UPGRADE_HINT
+            ),
         }
 
 

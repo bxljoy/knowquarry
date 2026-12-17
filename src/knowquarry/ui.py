@@ -34,9 +34,11 @@ from textual.widgets import (
     Static,
 )
 
-from . import codex, config, resources, services
+from . import codex, config, install, resources, services, youtube
 from .archive import Failure
 from .library_ui import LibraryScreen
+from .tools_ui import YouTubeSetupScreen
+from .tools_ui import describe as describe_tools
 
 EVALUATED_MODEL = "gpt-6.2-sol"  # The model used in the v1 Codex evaluations.
 LANGUAGES = [
@@ -56,6 +58,7 @@ ENGINES = {
     "claude-code": "Claude Code (API key, billed per call)",
 }
 ICONS = {"ok": "✓", "warning": "!", "missing": "✗", "info": "·"}
+YOUTUBE_ROWS = {"yt-dlp", "yt-dlp (optional)", "JavaScript runtime", "yt-dlp EJS"}
 
 
 class Plain(Static):
@@ -81,6 +84,10 @@ class Probes:
     checks: Callable = services.environment_checks
     models: Callable = codex.list_models
     sign_in: Callable = codex_sign_in
+    youtube: Callable = youtube.detect
+    install_plan: Callable = install.ytdlp_plan
+    install_run: Callable = install.run
+    install_verify: Callable = install.verify
 
 
 def profile_focus(name):
@@ -108,6 +115,7 @@ def describe(cfg):
             f"Learning profile {cfg.profile}",
             f"Output language  {language}",
             f"Timeout          {cfg.timeout_seconds} s per analysis",
+            f"YouTube          {'On (uses your own yt-dlp)' if cfg.youtube else 'Off'}",
         ]
     )
 
@@ -163,6 +171,7 @@ class SetupScreen(Screen):
         "model",
         "profile",
         "language",
+        "youtube",
         "review",
     ]
 
@@ -172,6 +181,8 @@ class SetupScreen(Screen):
         self.notice = notice
         self.found = {"installed": False, "login": "unavailable"}
         self.models = None
+        self.checks = []
+        self.youtube_tooling = None  # Set once the YouTube dialog has checked.
         self.step = 0
 
     def compose(self) -> ComposeResult:
@@ -232,6 +243,21 @@ class SetupScreen(Screen):
                 yield Select(
                     options, id="language-choice", value=current, allow_blank=False
                 )
+            with VerticalScroll(id="youtube"):
+                yield Label("YouTube support (optional)", classes="title")
+                yield Plain(
+                    "Fetch subtitles from YouTube videos into your Library. This needs "
+                    "yt-dlp, a separate tool you install and upgrade yourself; local files "
+                    "work without it. Use it only for videos you have permission to acquire "
+                    "and use. You can change this later in Settings."
+                )
+                yield Checkbox(
+                    "Enable YouTube support",
+                    id="youtube-enabled",
+                    value=bool(e and e.youtube),
+                )
+                yield Plain("", id="youtube-status")
+                yield Button("Check or install yt-dlp…", id="youtube-setup")
             with VerticalScroll(id="review"):
                 yield Label("Review", classes="title")
                 yield Plain("", id="summary")
@@ -256,7 +282,7 @@ class SetupScreen(Screen):
         self.app.call_from_thread(self.show_checks, checks, found, models)
 
     def show_checks(self, checks, found, models):
-        self.found, self.models = found, models
+        self.found, self.models, self.checks = found, models, checks
         lines = []
         for check in checks:
             lines.append(f"{ICONS[check.status]} {check.name}: {check.detail}")
@@ -268,6 +294,36 @@ class SetupScreen(Screen):
         self.query_one("#next").disabled = False
         self.update_engine(initial=True)
         self.update_models()
+        self.update_youtube()
+
+    # YouTube
+
+    @on(Checkbox.Changed, "#youtube-enabled")
+    def update_youtube(self, _event=None):
+        enabled = self.query_one("#youtube-enabled", Checkbox).value
+        self.query_one("#youtube-setup").display = enabled
+        if not enabled:
+            text = (
+                "Off. Local transcripts work without it, and you can turn it on later."
+            )
+        elif self.youtube_tooling is not None:
+            text = describe_tools(self.youtube_tooling)
+        else:
+            rows = [c for c in self.checks if c.name in YOUTUBE_ROWS]
+            text = (
+                "\n".join(f"{ICONS[c.status]} {c.name}: {c.detail}" for c in rows)
+                or "Checking yt-dlp…"
+            )
+        self.query_one("#youtube-status", Static).update(text)
+
+    @on(Button.Pressed, "#youtube-setup")
+    def open_youtube_setup(self):
+        self.app.push_screen(YouTubeSetupScreen(), self.youtube_checked)
+
+    def youtube_checked(self, tooling):
+        if tooling is not None:
+            self.youtube_tooling = tooling
+        self.update_youtube()
 
     # Workspace
 
@@ -437,6 +493,7 @@ class SetupScreen(Screen):
             timeout_seconds=self.existing.timeout_seconds
             if self.existing
             else config.DEFAULT_TIMEOUT,
+            youtube=self.query_one("#youtube-enabled", Checkbox).value,
         )
 
     @on(Button.Pressed, "#save")
@@ -483,6 +540,7 @@ class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
         Binding("s", "setup", "Settings"),
+        Binding("y", "youtube", "YouTube setup"),
         Binding("r", "refresh", "Refresh"),
         Binding("q", "app.quit", "Quit"),
     ]
@@ -494,9 +552,11 @@ class DashboardScreen(Screen):
             yield Plain("", id="counts")
             yield Label("Recent notes", classes="title")
             yield DataTable(id="notes", cursor_type="row")
-            yield Button(
-                "Open transcript Library", id="dashboard-library", variant="primary"
-            )
+            with Horizontal(classes="buttons"):
+                yield Button(
+                    "Open transcript Library", id="dashboard-library", variant="primary"
+                )
+                yield Button("YouTube setup", id="dashboard-youtube")
             yield Plain("", id="health")
         yield Footer()
 
@@ -539,11 +599,18 @@ class DashboardScreen(Screen):
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
         checks, _ = self.app.probes.checks()
+        youtube_on = self.app.config.youtube
         attention = [
             c
             for c in checks
-            if c.status in ("warning", "missing") and "optional" not in c.name
+            if c.name not in YOUTUBE_ROWS
+            and c.status in ("warning", "missing")
+            and "optional" not in c.name
         ]
+        # YouTube rows matter only once YouTube support is enabled.
+        tools = [c for c in checks if c.name in YOUTUBE_ROWS and c.status != "ok"]
+        if youtube_on:
+            attention += tools
         text = (
             "Everything needed is in place."
             if not attention
@@ -551,10 +618,18 @@ class DashboardScreen(Screen):
                 f"{ICONS[c.status]} {c.name}: {c.detail}. {c.hint}" for c in attention
             )
         )
+        if youtube_on and tools:
+            text += "\nPress y or choose YouTube setup to check or install yt-dlp."
         self.app.call_from_thread(self.query_one("#health", Static).update, text)
 
     def action_setup(self):
         self.app.push_screen(SetupScreen(self.app.config))
+
+    @on(Button.Pressed, "#dashboard-youtube")
+    def action_youtube(self):
+        self.app.push_screen(
+            YouTubeSetupScreen(), lambda _tooling: self.action_refresh()
+        )
 
 
 class KnowQuarryApp(App):
