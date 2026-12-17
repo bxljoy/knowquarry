@@ -4,6 +4,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Subscribe to YouTube channels and scan and collect authorized subtitles from the CLI, with filters, incremental checkpoints, and a resumable backlog. Collection never starts AI analysis.
 - Read clean learning notes in a built-in Markdown reader and inspect citations, validation, and run evidence separately. The Library offers Medium reasoning effort and per-run overrides when model support is known.
 - Add opt-in single-source analysis through Codex (ChatGPT login or explicit API-key mode) and Claude Code (API key and a per-run budget).
 - Add a terminal setup wizard, settings, dashboard, and a transcript Library that imports local files, runs offline previews or explicitly consented AI analysis, and opens archived notes.

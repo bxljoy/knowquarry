@@ -3,12 +3,14 @@ import json
 import os
 import platform
 import shutil
+import signal
 import sqlite3
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
-from . import config, weekly, youtube
+from . import collection, config, weekly, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
@@ -31,6 +33,39 @@ def doctor(root, args):
 
 def acquire(root, args):
     return youtube.acquire(root, youtube.Request(args.url, args.language))
+
+
+def subscribe(root, args):
+    return collection.subscribe(
+        root,
+        args.url,
+        collection.Preferences(
+            lookback_days=args.lookback,
+            language=args.language,
+            min_duration=args.min_duration,
+            max_duration=args.max_duration,
+            exclude_shorts=not args.include_shorts,
+            exclude_live=not args.include_live,
+        ),
+        enabled=not args.disabled,
+    )
+
+
+def scan_collect(root, args):
+    cancel = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda _sig, _frame: cancel.set())
+    try:
+        return collection.collect(
+            root,
+            url=args.url,
+            authorized=args.allow_collection,
+            discovery_only=args.discovery_only,
+            allowed_videos=args.video,
+            limit=args.limit,
+            cancel=cancel,
+        )
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def interactive():
@@ -99,6 +134,58 @@ def main():
         "--language", help="Subtitle language, e.g. en. Default: the video's own"
     )
     fetch.set_defaults(run=acquire)
+    channel = commands.add_parser(
+        "subscribe", help="Save or update a YouTube channel subscription"
+    )
+    channel.add_argument("url")
+    channel.add_argument("--lookback", type=int, choices=[7, 14, 30], default=30)
+    channel.add_argument(
+        "--language", help="Preferred subtitle language (default: original)"
+    )
+    channel.add_argument("--min-duration", type=int, help="Minimum duration in seconds")
+    channel.add_argument("--max-duration", type=int, help="Maximum duration in seconds")
+    channel.add_argument("--include-shorts", action="store_true")
+    channel.add_argument("--include-live", action="store_true")
+    channel.add_argument(
+        "--disabled",
+        action="store_true",
+        help="Save without including it in all-enabled collection",
+    )
+    channel.set_defaults(run=subscribe)
+    commands.add_parser("subscriptions", help="List saved subscriptions").set_defaults(
+        run=lambda root, _args: {"subscriptions": collection.subscriptions(root)}
+    )
+    remove = commands.add_parser(
+        "unsubscribe",
+        help="Remove a subscription without deleting its archived transcripts",
+    )
+    remove.add_argument("url")
+    remove.set_defaults(run=lambda root, args: collection.unsubscribe(root, args.url))
+    collect = commands.add_parser(
+        "collect",
+        help="Scan and collect permitted YouTube subtitles, without model analysis",
+    )
+    collect.add_argument(
+        "url", nargs="?", help="One subscription (default: all enabled subscriptions)"
+    )
+    collect.add_argument(
+        "--allow-collection",
+        action="store_true",
+        help="Confirm permission to scan and acquire subtitles in the selected scope (ADR 0006)",
+    )
+    collect.add_argument(
+        "--video",
+        action="append",
+        help="Restrict acquisition to a permitted video URL or ID (repeatable)",
+    )
+    collect.add_argument("--discovery-only", action="store_true")
+    collect.add_argument(
+        "--limit",
+        type=int,
+        default=collection.COLLECTION_LIMIT,
+        help="Maximum candidate checks; remaining work is kept",
+    )
+    collect.set_defaults(run=scan_collect)
     note = commands.add_parser("analyze")
     note.add_argument("source_id")
     note.add_argument("--profile", default="general")

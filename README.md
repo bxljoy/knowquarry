@@ -120,6 +120,22 @@ In the interactive Library, choose **From YouTube**.
 - **No analysis:** fetching never starts an analysis.
 - **JavaScript runtime:** yt-dlp needs one for full YouTube support: deno 2.3 or later, or Node.js 22 or later. KnowQuarry enables a compatible Node.js automatically when deno is missing.
 
+### Subscribe and collect (M3.2 CLI)
+
+```sh
+knowquarry subscribe 'https://www.youtube.com/@CHANNEL_HANDLE'
+knowquarry subscriptions
+knowquarry collect 'https://www.youtube.com/@CHANNEL_HANDLE' --allow-collection
+# With no channel argument, collect from all enabled subscriptions:
+knowquarry collect --allow-collection
+```
+
+Only use `--allow-collection` when you have permission covering the scan and the selected subtitles. A saved subscription does not grant permission. If permission only covers particular videos, restrict acquisition with repeatable `--video VIDEO_ID` flags. Add `--discovery-only` to see the scan summary without fetching subtitles. Collection is sequential and never starts AI analysis.
+
+The first scan defaults to 30 days (`--lookback 7|14|30`), original-language subtitles (`--language` overrides), and excluding Shorts and active/upcoming streams. Set optional `--min-duration` or `--max-duration` in seconds. Use `--include-shorts` or `--include-live` to relax those filters; live subtitles that aren't ready still cannot be fetched. Unknown required metadata is reported, not silently excluded. Run `subscribe` again with your desired preferences to update a channel, or with `--disabled` to skip it in all-enabled collection. `unsubscribe` removes the subscription; it does not delete transcripts.
+
+The JSON summary separates candidates awaiting metadata checks from verified eligible videos and reports exclusions, existing archives, completed acquisitions, unavailable subtitles, failures, and work remaining. The default acquisition work limit is 30 candidate checks; rerun to continue. Ctrl+C cancels the operation without undoing completed archives. A bounded flat scan that cannot prove completion reports `incomplete_scans` and leaves the checkpoint unchanged. Any access restriction, anti-bot block, or rate limit stops further requests. The existing Library shows archived transcripts; the subscription TUI is M3.3.
+
 ## Local weekly workflow
 
 Import sources, load a publication-date catalog with `discover`, and run the mock

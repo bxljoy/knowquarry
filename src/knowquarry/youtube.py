@@ -86,6 +86,13 @@ BASE_OPTIONS = [
     "--skip-download",
     "--ignore-no-formats-error",
 ]
+# Collection must stop rather than let yt-dlp retry a refused request.
+NO_RETRIES = ("--retries", "0", "--extractor-retries", "0", "--fragment-retries", "0")
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+STOP_CODES = frozenset(
+    ("bot_check", "rate_limited", "access_denied", "login_required", "unavailable")
+)
+
 ENVIRONMENT = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
@@ -287,6 +294,53 @@ def video_id(text):
             "Enter a single YouTube video URL (watch, youtu.be, shorts or live) or its ID.",
         )
     return candidate
+
+
+def channel_url(text):
+    """Accept handles or YouTube channel URLs; construct the only destination we invoke."""
+    value = (text or "").strip()
+    if CHANNEL_ID.fullmatch(value):
+        value = f"https://www.youtube.com/channel/{value}"
+    elif value.startswith("@"):
+        value = f"https://www.youtube.com/{value}"
+    try:
+        url = urlsplit(value)
+        path = url.path.rstrip("/")
+        parts = path.split("/")[1:]
+        if (
+            url.scheme in ("http", "https")
+            and url.hostname in HOSTS
+            and not url.port
+            and url.username is None
+            and not url.query
+            and not url.fragment
+        ):
+            if (
+                len(parts) == 2
+                and parts[-1] in ("videos", "shorts", "streams", "featured")
+                and parts[0].startswith("@")
+            ):
+                parts.pop()
+            if len(parts) == 3 and parts[-1] in (
+                "videos",
+                "shorts",
+                "streams",
+                "featured",
+            ):
+                parts.pop()
+            if len(parts) == 1 and re.fullmatch(r"@[\w.-]{1,60}", parts[0]):
+                return f"https://www.youtube.com/{parts[0].lower()}"
+            if (
+                len(parts) == 2
+                and parts[0] == "channel"
+                and CHANNEL_ID.fullmatch(parts[1])
+            ):
+                return f"https://www.youtube.com/channel/{parts[1]}"
+    except ValueError:
+        pass
+    raise AcquisitionError(
+        Code.INVALID_URL, "Enter a YouTube channel URL, handle, or channel ID."
+    )
 
 
 def watch_url(vid):
@@ -603,6 +657,10 @@ def _text(value, limit=300):
 
 
 def _run(tooling, argv, timeout, limit, cancel, work, env):
+    if cancel is not None and cancel.is_set():
+        raise AcquisitionError(
+            Code.CANCELLED, "Canceled. Nothing was saved for this video."
+        )
     record = RunDiagnostics(stderr_limit=STDERR_LIMIT)
     try:
         output = run_process(
@@ -637,7 +695,7 @@ def _run(tooling, argv, timeout, limit, cancel, work, env):
     return record.exit_code, output, record.stderr
 
 
-def extract(tooling, url, work, env, cancel=None):
+def extract(tooling, url, work, env, cancel=None, *, collecting=False):
     """Video information as JSON. No media, no subtitle download yet."""
     exit_code, output, stderr = _run(
         tooling,
@@ -645,6 +703,7 @@ def extract(tooling, url, work, env, cancel=None):
             tooling.executable,
             *BASE_OPTIONS,
             *tooling.runtime_options,
+            *(NO_RETRIES if collecting else ()),
             "--dump-single-json",
             "--",
             url,
@@ -655,6 +714,8 @@ def extract(tooling, url, work, env, cancel=None):
         work,
         env,
     )
+    if collecting:
+        check_collection_stop(stderr)
     if exit_code != 0 or not output.strip():
         raise classify(stderr)
     try:
@@ -670,7 +731,7 @@ def extract(tooling, url, work, env, cancel=None):
     return info, output
 
 
-def download(tooling, info_path, track, work, env, cancel=None):
+def download(tooling, info_path, track, work, env, cancel=None, *, collecting=False):
     """Write one subtitle file from the saved information. Media is never requested."""
     exit_code, _, stderr = _run(
         tooling,
@@ -678,6 +739,7 @@ def download(tooling, info_path, track, work, env, cancel=None):
             tooling.executable,
             *BASE_OPTIONS,
             *tooling.runtime_options,
+            *(NO_RETRIES if collecting else ()),
             "--load-info-json",
             str(info_path),
             "--write-subs" if track.kind == "manual" else "--write-auto-subs",
@@ -697,6 +759,8 @@ def download(tooling, info_path, track, work, env, cancel=None):
         work,
         env,
     )
+    if collecting:
+        check_collection_stop(stderr)
     files = sorted(work.glob("subtitle.*.vtt"))
     if exit_code != 0 or len(files) != 1:
         raise classify(stderr, Code.NO_SUBTITLES)
@@ -709,16 +773,18 @@ def download(tooling, info_path, track, work, env, cancel=None):
         ) from None
 
 
-def acquire(root, request: Request, tooling=None, cancel=None, now=None):
-    """Fetch one video's subtitles with yt-dlp and archive the original bytes."""
-    vid = video_id(request.url)
-    language = (request.language or "").strip() or None
+def subtitle_language(language):
+    language = (language or "").strip() or None
     if language is not None and not re.fullmatch(
         r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", language
     ):
         raise AcquisitionError(
             Code.INVALID_URL, "Enter a language tag such as en or pt-BR."
         )
+    return language
+
+
+def require_tooling(tooling=None):
     tooling = tooling or detect()
     if not tooling.installed:
         raise AcquisitionError(
@@ -729,6 +795,20 @@ def acquire(root, request: Request, tooling=None, cancel=None, now=None):
             Code.TOOL_OUTDATED,
             "The installed yt-dlp doesn't support a required option. " + UPGRADE_HINT,
         )
+    return tooling
+
+
+def check_collection_stop(stderr):
+    error = classify(stderr)
+    if error.code in STOP_CODES:
+        raise error
+
+
+def acquire(root, request: Request, tooling=None, cancel=None, now=None):
+    """Fetch one video's subtitles with yt-dlp and archive the original bytes."""
+    vid = video_id(request.url)
+    language = subtitle_language(request.language)
+    tooling = require_tooling(tooling)
     try:
         with exclusive_run(
             root,
@@ -741,26 +821,54 @@ def acquire(root, request: Request, tooling=None, cancel=None, now=None):
         raise AcquisitionError(Code.BUSY, str(exc).split("] ", 1)[-1]) from None
 
 
-def _acquire(root, vid, language, tooling, cancel, now):
+def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
     url = watch_url(vid)
     with task_directory("knowquarry-ytdlp-") as task:
         env = environment(task / "home")
         work = task / "work"
-        info, raw_info = extract(tooling, url, work, env, cancel)
+        collecting = filter_video is not None
+        info, raw_info = extract(tooling, url, work, env, cancel, collecting=collecting)
         if info.get("id") != vid or info.get("_type", "video") != "video":
             raise AcquisitionError(
                 Code.EXTRACTION_FAILED,
                 "yt-dlp returned information for a different item.",
             )
+        if collecting:
+            language = filter_video(info)
+            if isinstance(language, tuple):
+                return language
+            language = subtitle_language(language)
         if info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
             raise AcquisitionError(
                 Code.NOT_READY,
                 "This live stream is upcoming, ongoing or still processing. Try again later.",
             )
+        if collecting and language is None:
+            # Original-language preference must not silently fall back to another language.
+            spoken = info.get("language")
+            originals = {
+                key.removesuffix("-orig")
+                for key, formats in _tracks(info.get("automatic_captions")).items()
+                if not _translated(formats) and _has_vtt(formats)
+            }
+            language = (
+                spoken
+                if isinstance(spoken, str) and spoken
+                else next(iter(originals))
+                if len(originals) == 1
+                else None
+            )
+            if language is None:
+                raise AcquisitionError(
+                    Code.NO_SUBTITLES,
+                    "The original subtitle language could not be verified.",
+                )
         track = choose_track(info, language)
         info_path = task / "info.json"
         info_path.write_bytes(raw_info)
-        raw = download(tooling, info_path, track, work, env, cancel)
+        raw = download(
+            tooling, info_path, track, work, env, cancel, collecting=collecting
+        )
     published = _published(info)
     fields = {
         "origin": url,
@@ -817,3 +925,113 @@ def _outcome(folder, meta, already):
         "language": meta.get("language"),
         "already_archived": already,
     }
+
+
+def list_uploads(tooling, url, limit, cancel=None):
+    """Flat metadata only; channel tabs may be nested. Never trust an entry as a URL to fetch."""
+    url = channel_url(url)
+    with task_directory("knowquarry-channel-") as task:
+        # Unlike acquisition, enumerate the channel's uploads instead of one watch URL.
+        options = [option for option in BASE_OPTIONS if option != "--no-playlist"]
+        code, raw, stderr = _run(
+            tooling,
+            [
+                tooling.executable,
+                *options,
+                *tooling.runtime_options,
+                *NO_RETRIES,
+                "--yes-playlist",
+                "--flat-playlist",
+                "--abort-on-error",
+                "--playlist-end",
+                str(limit + 1),
+                "--dump-single-json",
+                "--",
+                url,
+            ],
+            EXTRACT_TIMEOUT,
+            INFO_LIMIT,
+            cancel,
+            task / "work",
+            environment(task / "home"),
+        )
+    check_collection_stop(stderr)
+    if code != 0 or not raw.strip():
+        raise classify(stderr)
+    try:
+        info = json.loads(raw)
+        owner = next(
+            (
+                value
+                for value in (info.get("channel_id"), info.get("id"))
+                if isinstance(value, str) and CHANNEL_ID.fullmatch(value)
+            ),
+            None,
+        )
+        if owner is None or not isinstance(info.get("entries"), list):
+            raise ValueError
+    except (ValueError, AttributeError):
+        raise AcquisitionError(
+            Code.EXTRACTION_FAILED,
+            "Could not verify the uploads listing and channel identity.",
+        ) from None
+    entries = {}
+    complete = True
+
+    def walk(items):
+        nonlocal complete
+        if len(items) > limit:
+            complete = False
+        for item in items[:limit]:
+            if not isinstance(item, dict):
+                complete = False
+                continue
+            if isinstance(item.get("entries"), list):
+                walk(item["entries"])
+                continue
+            vid = item.get("id")
+            if not isinstance(vid, str) or not VIDEO_ID.fullmatch(vid):
+                complete = False
+                continue
+            if item.get("channel_id") not in (None, owner):
+                complete = False
+                continue
+            hint = item.get("url")
+            # yt-dlp emits /shorts/ for Shorts and /watch for regular flat entries.
+            # Bare IDs / absent or conflicting fields are not evidence of type.
+            kind = (
+                "short"
+                if hint == f"https://www.youtube.com/shorts/{vid}"
+                else "video"
+                if hint == watch_url(vid)
+                else None
+            )
+            if len(entries) >= limit and vid not in entries:
+                complete = False
+                continue
+            row = {
+                "id": vid,
+                "title": _text(item.get("title")) or vid,
+                "kind": kind,
+                "duration": item.get("duration"),
+                "live_status": item.get("live_status"),
+                "published_on": _published(item),
+            }
+            if vid not in entries or kind == "short":
+                entries[vid] = row
+
+    walk(info["entries"])
+    # Warnings may indicate a quietly skipped tab/page; don't claim exhaustive coverage.
+    if b"WARNING:" in stderr.upper():
+        complete = False
+    return owner, list(entries.values()), complete
+
+
+def collect_video(root, vid, tooling, cancel, now, filter_video):
+    """Validate metadata and then fetch the selected track in the same isolated task.
+
+    The collection operation owns the acquisition lock across discovery and this call.
+    """
+    return _acquire(
+        root, video_id(vid), None, tooling, cancel, now, filter_video=filter_video
+    )

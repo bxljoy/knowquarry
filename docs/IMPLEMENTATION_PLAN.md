@@ -63,9 +63,32 @@ See the [interactive experience](UX_PROPOSAL.md). Collection may be scheduled; m
 - [x] **M0:** source access research and [ADR 0006](adr/0006-source-access.md): discovery separate from acquisition.
 - [x] **M1:** setup wizard, `config.toml`, environment detection and a minimal dashboard. Offline UI tests and clean-wheel install tests.
 - [ ] **M2:** source library, file picker, analysis consent, progress and note access.
-- [ ] **M3:** subscriptions, incremental discovery and permitted acquisition.
+- [ ] **M3:** [subscription collection](#m3--subscription-collection-planned), including incremental discovery and automatic, authorized subtitle acquisition.
 - [ ] **M4:** user-initiated batch analysis and weekly digests in the UI.
 - [ ] **M5:** optional collection-only scheduler.
+
+## M3 · Subscription collection (planned)
+
+**User flow:** Subscribe → **Scan & Collect** → open collected transcripts in the Library. Discovery, filtering and acquisition remain separate in the code but are not separate required user actions. No per-video selection or confirmation. An optional discovery-only action is secondary.
+
+- **M3.1:** Reuse the single-video subtitle acquisition and immutable archive. The approved live smoke passed with an original-language automatic subtitle track; this does not establish permissions or language availability for other videos.
+- **M3.2:** Add subscription preferences, incremental discovery, and the collection operation to the existing SQLite state and yt-dlp integration. Reuse acquisition, normalizing and archive validation rather than building a batch ingestion pipeline. Store progress durably by video, and run sequentially using existing request pacing. Apply a bounded operation limit if needed; preserve eligible work beyond it for the next run. Do not fetch media or start analysis.
+- **M3.3:** Make **Scan & Collect** primary for one subscription and for all enabled subscriptions. Show aggregate counts and one collection-level confirmation when appropriate, not a row-by-row approval flow. Keep the TUI responsive and cancellable. Surface counts for discovered, excluded, already acquired, eligible, completed, unavailable subtitles, failures, and work remaining, as well as any items held for unknown metadata or permission. Consolidate Library and Dashboard actions after this flow exists.
+
+Each subscription has a channel URL, enabled state, an initial **7/14/30-day** window (**30** by default), subtitle language (**original** by default), optional minimum and maximum duration, and switches to exclude **Shorts** and **active/upcoming livestreams** (both on by default). Completed livestream recordings are eligible unless another filter excludes them. Do not infer Shorts status from duration alone. If a date or metadata required by an enabled filter is missing or unreliable, show the uncertainty and retain the item for review; do not silently exclude it or assume it passes. Use [ADR 0006](adr/0006-source-access.md) for collection authorization and stop conditions. A subtitle-language preference does not authorize choosing a machine-translated track.
+
+### Offline acceptance tests for M3.2–M3.3
+
+| Scenario | Expected result |
+|---|---|
+| New subscription and a scan of all enabled channels | Default 30-day window, original-language preference, Shorts and active/upcoming exclusions. A user can select 7 or 14 days, set duration bounds, and collect one channel or all enabled ones. Disabled channels aren't scanned by the all-enabled action. |
+| Mixed metadata and filters | Eligible videos and completed live recordings are collected; Shorts, active/upcoming streams and known out-of-range durations are excluded by enabled filters. Unknown dates, unknown Shorts status, or missing duration with an enabled bound stay visible as uncertain, not dropped. |
+| Large first scan with 100+ candidates | One aggregate collection plan and at most one confirmation; no per-video selection. The approved scope collects eligible subtitles sequentially. A declined operation fetches no subtitles. Uncovered items are not acquired just because a subscription exists. |
+| Repeat scan, overlaps, or duplicate subscriptions | One successful acquisition per video across the operation and workspace. Reconcile already-archived video provenance before fetching, including an archive published just before interruption. The Library still keys transcript artifacts by original bytes. |
+| Missed scan, capped scan, or discovery failure | Use the checkpoint plus overlap for catch-up; persist discovered candidates before advancing it. A failed, cancelled or incomplete scan cannot advance past unseen work. An acquisition cap does not drop the durable backlog. |
+| Unavailable subtitles, cancellation, or partial failure | Distinguish unavailable subtitles from failures and pending work. Completed archives survive and appear in the Library. The remaining eligible items are available on the next operation. |
+| Access restriction, anti-bot response or rate limit | Stop the whole operation with an actionable summary. No retries or access workarounds, and no requests for later queued videos or subscriptions. |
+| End-to-end collection and study | Fake yt-dlp produces original subtitle bytes with checksums, timestamps and provenance; the new transcript is readable in the Library. Collection never calls a model or creates model-backed work. Choosing to analyze later still requires explicit consent. |
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
