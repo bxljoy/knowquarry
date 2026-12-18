@@ -62,8 +62,8 @@ See the [interactive experience](UX_PROPOSAL.md). Collection may be scheduled; m
 
 - [x] **M0:** source access research and [ADR 0006](adr/0006-source-access.md): discovery separate from acquisition.
 - [x] **M1:** setup wizard, `config.toml`, environment detection and a minimal dashboard. Offline UI tests and clean-wheel install tests.
-- [ ] **M2:** source library, file picker, analysis consent, progress and note access.
-- [ ] **M3:** [subscription collection](#m3--subscription-collection-planned), including incremental discovery and automatic, authorized subtitle acquisition.
+- [x] **M2:** source library, file picker, analysis consent, progress and note access.
+- [x] **M3:** [subscription collection](#m3--subscription-collection-planned), including incremental discovery and automatic, authorized subtitle acquisition. Merged in PR #29 at `275126d`.
 - [ ] **M4:** user-initiated batch analysis and weekly digests in the UI.
 - [ ] **M5:** optional collection-only scheduler.
 
@@ -106,7 +106,9 @@ The maintainer reported these nine manual passes on [PR #29](https://github.com/
 - [x] Codex analysis of a newly acquired English transcript at Medium reasoning effort.
 - [x] Final learning-note quality and reading experience.
 
-Pending gates: targeted acceptance of language visibility, filtering, batch selection, and safe deletion; then explicit merge approval and the existing [release process](PUBLISHING.md). The package remains at 0.1.0 until authorized release preparation.
+The maintainer also passed the final targeted Library checks for language visibility, filtering, batch selection, deletion confirmation and safe deletion. PR #29 passed all applicable automated regression and packaging checks, merged with approval at `275126d`, and passed post-merge `main` CI. M3 is complete.
+
+Pending gates: approve the release-preparation PR and its merge, then explicitly approve the tag and publication through the existing [release process](PUBLISHING.md).
 
 **Known limits.** Initial YouTube discovery may need broad enumeration and per-video publication-date checks because yt-dlp does not guarantee reliable dates or ordering. Report incomplete coverage and keep the last complete checkpoint unchanged. Automatic captions can contain transcription errors. Trash restoration is manual at the filesystem level: restoring a bundle does not recreate the old Queue or acquisition records. There is no in-app restoration, permanent deletion, or automatic purge.
 
