@@ -11,13 +11,15 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_code, codex, weekly, youtube
+from . import claude_code, codex, collection, library_data, weekly, youtube
 from .analysis import analyze
-from .archive import Failure, bounded, digest, ingest, inside
+from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
+from .languages import language_key
 
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKERS = ("sources", "analyses", "weekly.sqlite3", "digests")
@@ -47,6 +49,7 @@ class Source:
     language: str
     caption_type: str
     note: Note | None
+    video_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -166,12 +169,15 @@ def _json(path, limit=512_000):
     return json.loads(bounded(path, limit))
 
 
-def recent_notes(root, limit=10):
+def recent_notes(root, limit=10, *, source_key=None):
     notes = []
     analyses = root / "analyses"
     if analyses.is_symlink() or not analyses.is_dir():
         return notes
-    for source in analyses.iterdir():
+    folders = (
+        analyses.iterdir() if source_key is None else (inside(analyses, source_key),)
+    )
+    for source in folders:
         if not HEX.fullmatch(source.name) or source.is_symlink() or not source.is_dir():
             continue
         try:
@@ -212,6 +218,86 @@ def workspace_root(path):
     return root
 
 
+@contextmanager
+def _subscription_workspace(workspace):
+    try:
+        yield workspace_root(workspace)
+    except (OSError, sqlite3.Error, json.JSONDecodeError) as exc:
+        raise Failure(
+            "Could not access subscription state. Check workspace access and try again."
+        ) from exc
+
+
+def list_subscriptions(workspace):
+    with _subscription_workspace(workspace) as root:
+        return collection.subscriptions(root)
+
+
+def save_subscription(workspace, url, preferences, *, enabled):
+    with _subscription_workspace(workspace) as root:
+        return collection.subscribe(root, url, preferences, enabled=enabled)
+
+
+def remove_subscription(workspace, url):
+    with _subscription_workspace(workspace) as root:
+        return collection.unsubscribe(root, url)
+
+
+def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
+    with _subscription_workspace(workspace) as root:
+        return collection.collect(
+            root,
+            url=url,
+            expected_channels=expected_channels,
+            reuse_discovery=True,
+            authorized=True,
+            cancel=cancel,
+            progress=progress,
+        )
+
+
+def transcript_folder(workspace, source_id):
+    return inside(workspace_root(workspace), "sources", "local", _source_key(source_id))
+
+
+def transcript_path(workspace, source_id):
+    folder = transcript_folder(workspace, source_id)
+    checked_bundle(folder, "transcript.md")
+    return inside(folder, "transcript.md")
+
+
+def recorded_video_duration(workspace, video):
+    """Use a verified acquisition's cached duration if the archive lacks it."""
+    vid, channel = video.get("id"), video.get("channel_id")
+    if (
+        video.get("provider") != "youtube"
+        or not isinstance(vid, str)
+        or not isinstance(channel, str)
+    ):
+        return None
+    try:
+        state = inside(workspace_root(workspace), "weekly.sqlite3")
+        if not state.is_file():
+            return None
+        with closing(
+            sqlite3.connect(state.as_uri() + "?mode=ro", uri=True, timeout=0.15)
+        ) as db:
+            rows = db.execute(
+                """SELECT i.facts FROM collection_items AS i JOIN subscriptions AS s ON s.url = i.subscription
+                                WHERE i.video_id=? AND s.channel_id=? AND i.state='acquired'""",
+                (vid, channel),
+            )
+            durations = {
+                seconds
+                for (facts,) in rows
+                if type(seconds := json.loads(facts).get("duration")) in (int, float)
+                and 0 < seconds < float("inf")
+            }
+    except (Failure, OSError, sqlite3.Error, ValueError, AttributeError):
+        return None  # Optional metadata: an unavailable cache must not block reading.
+    return next(iter(durations)) if len(durations) == 1 else None
+
+
 def list_sources(workspace):
     root = workspace_root(workspace)
     local = inside(root, "sources", "local")
@@ -237,6 +323,8 @@ def list_sources(workspace):
                 continue
             language = meta.get("language")
             caption_type = meta.get("caption_type")
+            video = meta.get("video") or {}
+            vid = video.get("id")
             sources.append(
                 Source(
                     source_id,
@@ -244,12 +332,22 @@ def list_sources(workspace):
                     language if isinstance(language, str) else "—",
                     caption_type if caption_type in ("manual", "auto") else "unknown",
                     latest.get(folder.name),
+                    vid
+                    if video.get("provider") == "youtube"
+                    and isinstance(vid, str)
+                    and youtube.VIDEO_ID.fullmatch(vid)
+                    else None,
                 )
             )
         except (Failure, OSError, ValueError, AttributeError):
             continue
     return sorted(
-        sources, key=lambda source: (source.title.casefold(), source.source_id)
+        sources,
+        key=lambda source: (
+            source.title.casefold(),
+            language_key(source.language),
+            source.source_id,
+        ),
     )
 
 
@@ -370,23 +468,84 @@ def _launch_note_command(argv):
     )
 
 
-def open_note(workspace, path, editor="system"):
-    path = note_path(workspace, path)
+def _open_markdown(path, editor):
     command = _note_command(editor)
     if not command:
         raise Failure(
-            "That note opener isn't available. Choose another or copy the path."
+            "That Markdown opener isn't available. Choose another or copy the path."
         )
     _launch_note_command([*command, str(path)])
 
 
-def reveal_note(workspace, path):
-    path = note_path(workspace, path)
+def open_note(workspace, path, editor="system"):
+    _open_markdown(note_path(workspace, path), editor)
+
+
+def open_transcript(workspace, source_id, editor="system"):
+    _open_markdown(transcript_path(workspace, source_id), editor)
+
+
+def _reveal_markdown(path):
     command = _note_command("system")
     if not command:
         raise Failure("No system file browser found. Copy the path instead.")
     args = ["-R", str(path)] if sys.platform == "darwin" else [str(path.parent)]
     _launch_note_command([*command, *args])
+
+
+def reveal_note(workspace, path):
+    _reveal_markdown(note_path(workspace, path))
+
+
+def reveal_transcript(workspace, source_id):
+    _reveal_markdown(transcript_path(workspace, source_id))
+
+
+def _source_key(source_id):
+    if not source_id.startswith("local:") or not HEX.fullmatch(source_id[6:]):
+        raise Failure("Invalid source ID.")
+    return source_id[6:]
+
+
+def reveal_source(workspace, source_id):
+    directory = inside(
+        workspace_root(workspace), "sources", "local", _source_key(source_id)
+    )
+    command = _note_command("system")
+    if not directory.is_dir() or not command:
+        raise Failure("No source folder or system file browser is available.")
+    _launch_note_command([*command, str(directory)])
+
+
+def preview_source_removal(workspace, source_ids):
+    ids = tuple(source_ids)
+    for sid in ids:
+        _source_key(sid)
+    try:
+        return library_data.preview_removal(workspace_root(workspace), ids)
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Failure("Could not verify the selected archives for deletion.") from exc
+
+
+def remove_sources(workspace, source_ids, *, reviewed=None):
+    ids = tuple(source_ids)
+    for sid in ids:
+        _source_key(sid)
+    return library_data.move_to_trash(
+        workspace_root(workspace), source_ids=ids, reviewed=reviewed
+    )
+
+
+def source_notes(workspace, source_id):
+    return recent_notes(
+        workspace_root(workspace), limit=None, source_key=_source_key(source_id)
+    )
+
+
+def remove_note(workspace, path):
+    return library_data.move_to_trash(
+        workspace_root(workspace), note=note_path(workspace, path)
+    )
 
 
 def workspace_summary(path):

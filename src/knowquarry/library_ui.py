@@ -27,9 +27,22 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
+from .library_manage_ui import (
+    ALL,
+    ChooseTranscripts,
+    ConfirmRemoval,
+    filtered_sources,
+    language_cell,
+    language_options,
+    language_width,
+    title_text,
+)
 from .notes_ui import EvidenceScreen, NoteReader
 from .queue_ui import QueueScreen
+from .subscriptions_ui import SubscriptionsScreen
+from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen, ready
+from .transcript_ui import TranscriptReader
 
 
 def source_label(title):
@@ -147,22 +160,34 @@ class AcquireScreen(ModalScreen[dict | None]):
     AcquireScreen #acquire-error { color: $error; }
     """
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, video_id=None):
         super().__init__()
         self.workspace = workspace
+        self.video_id = video_id
         self.cancel = None
         self.started = None
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("Add subtitles from a YouTube video", classes="title")
+            yield Label(
+                "Reacquire YouTube subtitles"
+                if self.video_id
+                else "Add subtitles from a YouTube video",
+                classes="title",
+            )
             with VerticalScroll():
                 yield Static(ACQUIRE_NOTICE, id="acquire-notice", markup=False)
-                yield Input(placeholder="YouTube video URL or ID", id="acquire-url")
+                if self.video_id:
+                    yield Static(
+                        "The existing transcript and notes will stay in the Library."
+                    )
                 yield Input(
-                    placeholder="Subtitle language (optional, e.g. en; default: the video's own)",
-                    id="acquire-language",
+                    value=youtube.watch_url(self.video_id) if self.video_id else "",
+                    disabled=self.video_id is not None,
+                    placeholder="YouTube video URL or ID",
+                    id="acquire-url",
                 )
+                yield SubtitleLanguage()
             yield Static("", id="acquire-status", markup=False)
             yield Static("", id="acquire-error", markup=False)
             with Horizontal(classes="buttons"):
@@ -171,7 +196,7 @@ class AcquireScreen(ModalScreen[dict | None]):
 
     def on_mount(self):
         self.progress = self.set_interval(1, self.show_progress, pause=True)
-        self.query_one("#acquire-url", Input).focus()
+        self.query_one("#subtitle-choice" if self.video_id else "#acquire-url").focus()
 
     @property
     def busy(self):
@@ -197,16 +222,16 @@ class AcquireScreen(ModalScreen[dict | None]):
         if self.busy:
             return
         url = self.query_one("#acquire-url", Input).value.strip()
-        language = self.query_one("#acquire-language", Input).value.strip() or None
         try:
             youtube.video_id(url)
+            language = self.query_one(SubtitleLanguage).selected_language()
         except Failure as exc:
             self.query_one("#acquire-error", Static).update(str(exc))
             return
         self.query_one("#acquire-error", Static).update("")
         self.cancel = threading.Event()
         self.started = monotonic()
-        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
+        for selector in ("#acquire-url", "SubtitleLanguage", "#acquire-confirm"):
             self.query_one(selector).disabled = True
         self.show_progress()
         self.progress.resume()
@@ -233,8 +258,10 @@ class AcquireScreen(ModalScreen[dict | None]):
         if canceled:
             self.dismiss(None)
             return
-        for selector in ("#acquire-url", "#acquire-language", "#acquire-confirm"):
-            self.query_one(selector).disabled = False
+        for selector in ("#acquire-url", "SubtitleLanguage", "#acquire-confirm"):
+            self.query_one(selector).disabled = (
+                selector == "#acquire-url" and self.video_id is not None
+            )
         self.query_one("#acquire-status", Static).update("")
         self.query_one("#acquire-error", Static).update(message)
 
@@ -358,18 +385,52 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
         )
 
 
+class LibraryMenu(ModalScreen[str | None]):
+    BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    LibraryMenu { align: center middle; }
+    LibraryMenu > Vertical { width: 90%; max-width: 52; height: auto; max-height: 92%; border: round $accent; padding: 0 2; background: $surface; }
+    LibraryMenu VerticalScroll { height: auto; max-height: 65vh; }
+    LibraryMenu Button { width: 100%; }
+    """
+
+    def __init__(self, title, actions):
+        super().__init__()
+        self.title = title
+        self.actions = actions
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.title, classes="title")
+            with VerticalScroll():
+                for action, label in self.actions:
+                    yield Button(label, id=f"library-{action}")
+            yield Button("Cancel", id="library-menu-cancel")
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+    @on(Button.Pressed)
+    def choose(self, event):
+        action = event.button.id.removeprefix("library-")
+        self.dismiss(None if action == "menu-cancel" else action)
+
+
 class LibraryScreen(Screen):
     BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
-    LibraryScreen DataTable { height: 1fr; }
+    LibraryScreen DataTable { height: 1fr; overflow-x: hidden; }
+    LibraryScreen #library-language { height: 3; }
     LibraryScreen #library-status { height: auto; margin: 1 0; }
+    LibraryScreen .buttons Button { width: auto; min-width: 0; }
     """
 
     def __init__(self, config):
         super().__init__()
         self.config = config
         self.sources = []
+        self.visible_sources = []
         self.results = {}
         self.running = None
 
@@ -377,30 +438,30 @@ class LibraryScreen(Screen):
         yield Header()
         with Vertical():
             yield Label("Transcript Library", classes="title")
-            yield Static(
-                "Select one transcript. Previews are offline extracts, not AI study guides."
+            yield Select(
+                language_options([]),
+                value=ALL,
+                allow_blank=False,
+                id="library-language",
+                tooltip="Subtitle language filter",
             )
             yield DataTable(id="sources", cursor_type="row")
             yield Static("", id="library-status", markup=False)
             with Horizontal(classes="buttons"):
-                yield Button("Back", id="library-back")
-                yield Button("Import", id="library-import")
-                yield Button("From YouTube", id="library-youtube")
-                yield Button("Open note", id="library-open")
-                yield Button("Queue", id="library-queue")
+                yield Button("Add transcripts", id="library-add")
+                yield Button("Read transcript", id="library-read")
+                yield Button("More actions", id="library-more")
             with Horizontal(classes="buttons"):
-                yield Button("Run offline preview", id="library-preview")
-                yield Button("Evidence details", id="library-evidence")
-                if self.config.runtime != "mock":
+                yield Button("Open note", id="library-open", variant="primary")
+                if self.config.runtime == "mock":
+                    yield Button("Run offline preview", id="library-preview")
+                else:
                     yield Button(
                         "Analyze with AI", id="library-analyze", variant="primary"
                     )
         yield Footer()
 
     def on_mount(self):
-        self.query_one("#sources", DataTable).add_columns(
-            "Title", "Language", "Captions", "Note"
-        )
         self.refresh_sources()
         self.progress = self.set_interval(1, self.show_progress, pause=True)
 
@@ -412,8 +473,8 @@ class LibraryScreen(Screen):
         self.query_one("#library-status", Static).update(text)
 
     def refresh_sources(self, select=None):
-        table = self.query_one("#sources", DataTable)
-        table.clear()
+        chosen = self.selection()
+        selected = select or (chosen.source_id if chosen else None)
         try:
             self.sources = services.list_sources(self.config.workspace)
         except Failure as exc:
@@ -428,27 +489,75 @@ class LibraryScreen(Screen):
                 if self.sources
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
-        for index, source in enumerate(self.sources):
+        control = self.query_one("#library-language", Select)
+        options = language_options(self.sources)
+        current = control.value
+        with control.prevent(Select.Changed):
+            control.set_options(options)
+            if current in {value for _, value in options}:
+                control.value = current
+            if (
+                selected
+                and select
+                and not any(
+                    s.source_id == selected
+                    for s in filtered_sources(self.sources, control.value)
+                )
+            ):
+                control.value = ALL  # Show the newly imported/reacquired archive.
+        self.render_sources(selected)
+
+    @on(Select.Changed, "#library-language")
+    def apply_language(self):
+        source = self.selection()
+        self.render_sources(source.source_id if source else None)
+
+    def on_resize(self):
+        if self.is_mounted:
+            self.apply_language()
+
+    def render_sources(self, select):
+        table = self.query_one("#sources", DataTable)
+        language = self.query_one("#library-language", Select).value
+        self.visible_sources = filtered_sources(self.sources, language)
+        table.clear(columns=True)
+        # Reserve cell padding, the fixed columns, and the vertical scrollbar.
+        lang_width = language_width(self.sources)
+        title_width = max(5, self.size.width - 4 - lang_width - 8 - 12 - 8 - 2)
+        table.add_column("Language", width=lang_width)
+        table.add_column("Title", width=title_width)
+        table.add_column("Captions", width=8)
+        table.add_column("Note", width=12)
+        target = 0
+        for index, source in enumerate(self.visible_sources):
             result = self.note_for(source)
             note = (
                 ("Partial note" if result.coverage == "partial" else "Ready")
                 if result
                 else "—"
             )
+            title = Text(title_text(source.title))
+            title.truncate(title_width, overflow="ellipsis")
+            lang = Text(language_cell(source.language))
+            lang.truncate(lang_width, overflow="ellipsis")
             table.add_row(
-                Text(source.title),
-                Text(source.language),
+                lang,
+                title,
                 source.caption_type,
                 Text(note),
                 key=source.source_id,
             )
             if source.source_id == select:
-                table.move_cursor(row=index)
+                target = index
+        if self.visible_sources:
+            table.move_cursor(row=target)
         self.update_buttons()
 
     def selection(self):
         row = self.query_one("#sources", DataTable).cursor_row
-        return self.sources[row] if 0 <= row < len(self.sources) else None
+        return (
+            self.visible_sources[row] if 0 <= row < len(self.visible_sources) else None
+        )
 
     def note_for(self, source):
         return self.results.get(source.source_id, source.note)
@@ -456,64 +565,231 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
-        for action in ("back", "import", "youtube", "queue"):
-            self.query_one(f"#library-{action}", Button).disabled = self.busy
-        self.query_one("#library-preview", Button).disabled = (
-            self.busy or source is None
+        self.query_one("#library-language", Select).disabled = (
+            self.busy or not self.sources
         )
-        if self.config.runtime != "mock":
-            self.query_one("#library-analyze", Button).disabled = (
-                self.busy or source is None
-            )
-        unavailable = self.busy or source is None or self.note_for(source) is None
-        self.query_one("#library-open", Button).disabled = unavailable
-        self.query_one("#library-evidence", Button).disabled = unavailable
+        for action in ("add", "more"):
+            self.query_one(f"#library-{action}", Button).disabled = self.busy
+        self.query_one("#library-read", Button).disabled = self.busy or source is None
+        note_ready = source is not None and self.note_for(source) is not None
+        open_note = self.query_one("#library-open", Button)
+        open_note.disabled = self.busy or not note_ready
+        open_note.display = note_ready
+        study = self.query_one(
+            "#library-preview" if self.config.runtime == "mock" else "#library-analyze",
+            Button,
+        )
+        study.disabled = self.busy or source is None
+        study.display = source is not None and (
+            not note_ready or self.config.runtime != "mock"
+        )
+        study.variant = "default" if note_ready else "primary"
+        self.query_one("#library-add", Button).variant = (
+            "primary" if source is None else "default"
+        )
 
-    @on(Button.Pressed, "#library-back")
+    @on(Button.Pressed, "#library-add")
+    def add_transcripts(self):
+        if not self.busy:
+            self.app.push_screen(
+                LibraryMenu(
+                    "Add transcripts",
+                    [
+                        ("import", "Import a local file"),
+                        ("youtube", "Fetch one YouTube video"),
+                        ("subscriptions", "YouTube subscriptions"),
+                    ],
+                ),
+                self.run_menu_action,
+            )
+
+    @on(Button.Pressed, "#library-more")
+    def more_actions(self):
+        if self.busy:
+            return
+        actions = [("queue", "Open offline Queue")]
+        if source := self.selection():
+            if self.note_for(source):
+                actions.append(("evidence", "Evidence details"))
+                actions.append(("delete-note", "Delete learning note"))
+            if self.config.runtime != "mock" or self.note_for(source):
+                actions.append(("preview", "Run offline preview"))
+            actions.append(("reveal", "Reveal transcript in file browser"))
+            if source.video_id:
+                actions.append(("reacquire", "Reacquire subtitles in another language"))
+            actions.extend(
+                [
+                    ("delete-source", "Delete transcript and analyses"),
+                    ("delete-many", "Select transcripts to delete…"),
+                ]
+            )
+        actions.append(("back", "Back to Dashboard"))
+        self.app.push_screen(
+            LibraryMenu("More Library actions", actions), self.run_menu_action
+        )
+
+    def run_menu_action(self, action):
+        if action:
+            {
+                "import": self.choose_import,
+                "youtube": self.choose_youtube,
+                "subscriptions": self.open_subscriptions,
+                "evidence": self.open_evidence,
+                "preview": self.start_preview,
+                "queue": self.open_queue,
+                "reveal": self.reveal_source,
+                "reacquire": self.reacquire_source,
+                "delete-note": self.ask_delete_note,
+                "delete-source": self.ask_delete_source,
+                "delete-many": self.choose_deletion,
+                "back": self.action_back,
+            }[action]()
+
+    def reveal_source(self):
+        if source := self.selection():
+            try:
+                services.reveal_source(self.config.workspace, source.source_id)
+            except (Failure, OSError) as exc:
+                self.status(str(exc))
+
+    def reacquire_source(self):
+        if (source := self.selection()) and source.video_id:
+            self.check_youtube(source.video_id)
+
+    def ask_delete_note(self):
+        if not (source := self.selection()):
+            return
+        try:
+            notes = services.source_notes(self.config.workspace, source.source_id)
+        except (Failure, OSError) as exc:
+            self.status(str(exc))
+            return
+        if not notes:
+            self.status("No saved learning note is available for this transcript.")
+            return
+
+        def review(note):
+            title = f"{source_label(source.title)} · {note.runtime} · {note.modified:%Y-%m-%d %H:%M}"
+            self.app.push_screen(
+                ConfirmRemoval([title], note=True),
+                lambda ok: self.apply_removal(ok, (source.source_id,), note.path),
+            )
+
+        if len(notes) == 1:
+            review(notes[0])
+        else:
+            self.app.push_screen(
+                LibraryMenu(
+                    "Choose a learning note to delete",
+                    [
+                        (
+                            str(i),
+                            Text(
+                                f"{note.modified:%Y-%m-%d %H:%M} · {note.runtime} · {note.path.parent.name[:8]}"
+                            ),
+                        )
+                        for i, note in enumerate(notes)
+                    ],
+                ),
+                lambda action: (
+                    review(notes[int(action)]) if action is not None else None
+                ),
+            )
+
+    def ask_delete_source(self):
+        if source := self.selection():
+            self.review_deletion((source.source_id,))
+
+    def choose_deletion(self):
+        self.app.push_screen(ChooseTranscripts(self.sources), self.review_deletion)
+
+    def review_deletion(self, ids):
+        if ids:
+            try:
+                reviewed = services.preview_source_removal(self.config.workspace, ids)
+            except Failure as exc:
+                self.status(str(exc))
+                return
+            self.app.push_screen(
+                ConfirmRemoval(reviewed),
+                lambda ok: self.apply_removal(ok, ids, reviewed=reviewed),
+            )
+
+    def apply_removal(self, confirmed, ids, note=None, *, reviewed=None):
+        if not confirmed:
+            return
+        try:
+            if note:
+                trash = services.remove_note(self.config.workspace, note)
+            else:
+                trash = services.remove_sources(
+                    self.config.workspace, ids, reviewed=reviewed
+                )
+        except (Failure, OSError) as exc:
+            self.status(str(exc))
+            return
+        for sid in ids:
+            self.results.pop(sid, None)
+        self.refresh_sources(select=ids[0] if note else None)
+        self.status(f"Moved to Library Trash ({trash.parent.name}/{trash.name}).")
+
+    def open_subscriptions(self):
+        self.app.push_screen(
+            SubscriptionsScreen(self.config.workspace), lambda _: self.refresh_sources()
+        )
+
+    @on(Button.Pressed, "#library-read")
+    def read_transcript(self):
+        source = self.selection()
+        if source and not self.busy:
+            self.app.push_screen(
+                TranscriptReader(self.config.workspace, source.source_id)
+            )
+
     def action_back(self):
         if not self.busy:
             self.dismiss()
 
-    @on(Button.Pressed, "#library-queue")
     def open_queue(self):
         if not self.busy:
             self.app.push_screen(QueueScreen(self.config.workspace))
 
-    @on(Button.Pressed, "#library-import")
     def choose_import(self):
         if not self.busy:
             self.app.push_screen(ImportScreen(self.config.workspace), self.after_import)
 
-    @on(Button.Pressed, "#library-youtube")
     def choose_youtube(self):
         if not self.busy:
             self.status("Checking yt-dlp…")
             self.check_youtube()
 
     @work(thread=True, exclusive=True, group="youtube-check")
-    def check_youtube(self):
+    def check_youtube(self, video_id=None):
         tooling = self.app.probes.youtube()
         plan = self.app.probes.install_plan(tooling) if not ready(tooling) else None
-        self.app.call_from_thread(self.youtube_checked, tooling, plan)
+        self.app.call_from_thread(self.youtube_checked, tooling, plan, video_id)
 
-    def youtube_checked(self, tooling, plan):
+    def youtube_checked(self, tooling, plan, video_id):
         self.status("")
         if ready(tooling):
-            self.open_acquire()
+            self.open_acquire(video_id)
         else:
             # Same setup dialog as the wizard and dashboard; continue only once ready.
             self.app.push_screen(
-                YouTubeSetupScreen("library", tooling, plan), self.after_youtube_setup
+                YouTubeSetupScreen("library", tooling, plan),
+                lambda found: self.after_youtube_setup(found, video_id),
             )
 
-    def after_youtube_setup(self, tooling):
+    def after_youtube_setup(self, tooling, video_id):
         if ready(tooling):
-            self.open_acquire()
+            self.open_acquire(video_id)
         else:
             self.status("YouTube needs yt-dlp. Local imports work without it.")
 
-    def open_acquire(self):
-        self.app.push_screen(AcquireScreen(self.config.workspace), self.after_acquire)
+    def open_acquire(self, video_id=None):
+        self.app.push_screen(
+            AcquireScreen(self.config.workspace, video_id), self.after_acquire
+        )
 
     def after_acquire(self, outcome):
         if outcome is None:
@@ -620,7 +896,6 @@ class LibraryScreen(Screen):
             return
         self.app.push_screen(NoteReader(self.config.workspace, note.path))
 
-    @on(Button.Pressed, "#library-evidence")
     def open_evidence(self):
         source = self.selection()
         note = self.note_for(source) if source else None

@@ -75,20 +75,42 @@ See the [interactive experience](UX_PROPOSAL.md). Collection may be scheduled; m
 - **M3.2:** Add subscription preferences, incremental discovery, and the collection operation to the existing SQLite state and yt-dlp integration. Reuse acquisition, normalizing and archive validation rather than building a batch ingestion pipeline. Store progress durably by video, and run sequentially using existing request pacing. Apply a bounded operation limit if needed; preserve eligible work beyond it for the next run. Do not fetch media or start analysis.
 - **M3.3:** Make **Scan & Collect** primary for one subscription and for all enabled subscriptions. Show aggregate counts and one collection-level confirmation when appropriate, not a row-by-row approval flow. Keep the TUI responsive and cancellable. Surface counts for discovered, excluded, already acquired, eligible, completed, unavailable subtitles, failures, and work remaining, as well as any items held for unknown metadata or permission. Consolidate Library and Dashboard actions after this flow exists.
 
-Each subscription has a channel URL, enabled state, an initial **7/14/30-day** window (**30** by default), subtitle language (**original** by default), optional minimum and maximum duration, and switches to exclude **Shorts** and **active/upcoming livestreams** (both on by default). Completed livestream recordings are eligible unless another filter excludes them. Do not infer Shorts status from duration alone. If a date or metadata required by an enabled filter is missing or unreliable, show the uncertainty and retain the item for review; do not silently exclude it or assume it passes. Use [ADR 0006](adr/0006-source-access.md) for collection authorization and stop conditions. A subtitle-language preference does not authorize choosing a machine-translated track.
+Each subscription has a channel URL, enabled state, an initial **7/14/30-day** window (**30** by default), subtitle language (**English** for new subscriptions; **Original** remains explicit and existing choices are preserved), optional minimum and maximum duration, and switches to exclude **Shorts** and **active/upcoming livestreams** (both on by default). Completed livestream recordings are eligible unless another filter excludes them. Do not infer Shorts status from duration alone. If a date or metadata required by an enabled filter is missing or unreliable, show the uncertainty and retain the item for review; do not silently exclude it or assume it passes. Use [ADR 0006](adr/0006-source-access.md) for collection authorization and stop conditions. A subtitle-language preference does not authorize choosing a machine-translated track.
 
 ### Offline acceptance tests for M3.2–M3.3
 
 | Scenario | Expected result |
 |---|---|
-| New subscription and a scan of all enabled channels | Default 30-day window, original-language preference, Shorts and active/upcoming exclusions. A user can select 7 or 14 days, set duration bounds, and collect one channel or all enabled ones. Disabled channels aren't scanned by the all-enabled action. |
+| New subscription and a scan of all enabled channels | Default 30-day window, English subtitle preference for new subscriptions, Shorts and active/upcoming exclusions. A user can select 7 or 14 days, set duration bounds, and collect one channel or all enabled ones. Disabled channels aren't scanned by the all-enabled action. |
 | Mixed metadata and filters | Eligible videos and completed live recordings are collected; Shorts, active/upcoming streams and known out-of-range durations are excluded by enabled filters. Unknown dates, unknown Shorts status, or missing duration with an enabled bound stay visible as uncertain, not dropped. |
 | Large first scan with 100+ candidates | One aggregate collection plan and at most one confirmation; no per-video selection. The approved scope collects eligible subtitles sequentially. A declined operation fetches no subtitles. Uncovered items are not acquired just because a subscription exists. |
-| Repeat scan, overlaps, or duplicate subscriptions | One successful acquisition per video across the operation and workspace. Reconcile already-archived video provenance before fetching, including an archive published just before interruption. The Library still keys transcript artifacts by original bytes. |
+| Repeat scan, overlaps, or duplicate subscriptions | Deduplicate by video and requested subtitle language across the operation and workspace. Reconcile already-archived video provenance before fetching, including an archive published just before interruption. The Library still keys transcript artifacts by original bytes. |
 | Missed scan, capped scan, or discovery failure | Use the checkpoint plus overlap for catch-up; persist discovered candidates before advancing it. A failed, cancelled or incomplete scan cannot advance past unseen work. An acquisition cap does not drop the durable backlog. |
+| Language conflict or translations | Prefer native manual then native automatic captions in the requested language. Decline translated or conflicting tracks; no unrelated fallback. Reacquisition can archive a different language while keeping the first transcript. |
+| Library deletion | One analysis bundle can be moved to Trash without its transcript. Batch transcript deletion removes only selected unshared bundles and reconciles collection and Queue state; the originals can be reacquired. |
 | Unavailable subtitles, cancellation, or partial failure | Distinguish unavailable subtitles from failures and pending work. Completed archives survive and appear in the Library. The remaining eligible items are available on the next operation. |
 | Access restriction, anti-bot response or rate limit | Stop the whole operation with an actionable summary. No retries or access workarounds, and no requests for later queued videos or subscriptions. |
 | End-to-end collection and study | Fake yt-dlp produces original subtitle bytes with checksums, timestamps and provenance; the new transcript is readable in the Library. Collection never calls a model or creates model-backed work. Choosing to analyze later still requires explicit consent. |
+
+## v0.2.0 · Manual acceptance and feature freeze
+
+The maintainer reported these nine manual passes on [PR #29](https://github.com/bxljoy/knowquarry/pull/29). They are not pending repeat tests unless a regression affects them:
+
+- [x] Transcript Reading view usability.
+- [x] Timed segments, search, and scrolling.
+- [x] English subtitle acquisition with **Scan & Collect**.
+- [x] Automatic continuation past the 30-candidate batch boundary.
+- [x] Cancellation, resumption, deduplication, and state persistence.
+- [x] Batch deletion of unwanted Arabic transcripts.
+- [x] Subscription and Library persistence after restarting.
+- [x] Codex analysis of a newly acquired English transcript at Medium reasoning effort.
+- [x] Final learning-note quality and reading experience.
+
+Pending gates: targeted acceptance of language visibility, filtering, batch selection, and safe deletion; then explicit merge approval and the existing [release process](PUBLISHING.md). The package remains at 0.1.0 until authorized release preparation.
+
+**Known limits.** Initial YouTube discovery may need broad enumeration and per-video publication-date checks because yt-dlp does not guarantee reliable dates or ordering. Report incomplete coverage and keep the last complete checkpoint unchanged. Automatic captions can contain transcription errors. Trash restoration is manual at the filesystem level: restoring a bundle does not recreate the old Queue or acquisition records. There is no in-app restoration, permanent deletion, or automatic purge.
+
+**Frozen scope.** Stabilize existing v0.2.0 functionality; allow only release-blocking correctness, data-loss, security, or core usability fixes. Batch AI analysis (M4), scheduled collection (M5), more Library filters or sorting options, advanced knowledge management, additional providers, complete Trash management, and further discovery optimization are deferred.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.

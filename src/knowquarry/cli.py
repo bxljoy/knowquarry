@@ -41,13 +41,16 @@ def subscribe(root, args):
         args.url,
         collection.Preferences(
             lookback_days=args.lookback,
-            language=args.language,
+            language=youtube.DEFAULT_LANGUAGE
+            if args.language is None
+            else args.language,
             min_duration=args.min_duration,
             max_duration=args.max_duration,
             exclude_shorts=not args.include_shorts,
             exclude_live=not args.include_live,
         ),
         enabled=not args.disabled,
+        preserve_language=args.language is None,
     )
 
 
@@ -131,7 +134,9 @@ def main():
     )
     fetch.add_argument("url", help="YouTube video URL or ID")
     fetch.add_argument(
-        "--language", help="Subtitle language, e.g. en. Default: the video's own"
+        "--language",
+        default=youtube.DEFAULT_LANGUAGE,
+        help="Subtitle language tag or original (default: en)",
     )
     fetch.set_defaults(run=acquire)
     channel = commands.add_parser(
@@ -140,7 +145,8 @@ def main():
     channel.add_argument("url")
     channel.add_argument("--lookback", type=int, choices=[7, 14, 30], default=30)
     channel.add_argument(
-        "--language", help="Preferred subtitle language (default: original)"
+        "--language",
+        help="Subtitle language tag or original (default for new subscriptions: en)",
     )
     channel.add_argument("--min-duration", type=int, help="Minimum duration in seconds")
     channel.add_argument("--max-duration", type=int, help="Maximum duration in seconds")
@@ -182,8 +188,7 @@ def main():
     collect.add_argument(
         "--limit",
         type=int,
-        default=collection.COLLECTION_LIMIT,
-        help="Maximum candidate checks; remaining work is kept",
+        help="Optional stop after this many candidate checks (default: process all pending work)",
     )
     collect.set_defaults(run=scan_collect)
     note = commands.add_parser("analyze")

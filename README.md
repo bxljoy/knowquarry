@@ -64,6 +64,8 @@ In a terminal, `knowquarry` opens a short setup wizard the first time. It checks
 
 To try the Library from a source install, choose **Open transcript Library** on the dashboard. Import an authorized local transcript using the file picker or an absolute path, select its row, and choose **Run offline preview**. Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. The preview always uses the extractive mock, even if Settings names a remote engine.
 
+For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
+
 With Codex or Claude Code configured, **Analyze with AI** uses the saved model, profile, and output language for the selected transcript. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Codex uses ChatGPT login; Claude Code requires an explicit USD budget for each run. Canceling the prompt sends nothing, and failures are not retried automatically. In the Library, known supported models start at Medium reasoning effort and offer per-run overrides. A provider default or model with unknown support leaves effort to the provider. The requested setting is recorded; effective effort is unknown unless the provider reports it.
 
 Choose **Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
@@ -111,16 +113,20 @@ knowquarry doctor   # its "youtube" entry reports yt-dlp, its age, EJS, the Java
 knowquarry acquire 'https://www.youtube.com/watch?v=VIDEO_ID' [--language en]
 ```
 
-In the interactive Library, choose **From YouTube**.
+In the interactive Library, choose **Add transcripts → Fetch one YouTube video**.
 
-- **What is fetched:** subtitles only, never video or audio. A manual track is preferred. The original-language automatic track is the fallback, and machine translations are never used.
+- **What is fetched:** subtitles only, never video or audio. English is the default. Choose Original language or another language explicitly. Native manual captions are preferred, then native automatic captions in the requested language. Machine translations and unrelated-language fallbacks are never used.
 - **How yt-dlp is run:** no cookies, sign-in, proxies or PO tokens. External yt-dlp configuration, plugins and remote components are disabled. Requests are paced.
 - **Failures:** a bot check, rate limit or refusal stops the run without retrying.
 - **What is stored:** the original VTT bytes, archived like an import (`local:<sha256>`) with the video URL, channel, upload date, track and yt-dlp version. Rolling automatic captions are collapsed in the readable transcript only.
 - **No analysis:** fetching never starts an analysis.
 - **JavaScript runtime:** yt-dlp needs one for full YouTube support: deno 2.3 or later, or Node.js 22 or later. KnowQuarry enables a compatible Node.js automatically when deno is missing.
 
-### Subscribe and collect (M3.2 CLI)
+### Subscribe and collect
+
+From the Dashboard, open **YouTube subscriptions** and select **Add channel**. Choose **All enabled channels** or **Selected channel**, then choose **Scan & Collect**. Confirm that you have permission for the displayed scope once; no per-video selection is required. During the run you can see elapsed time and actual counts, or choose **Cancel collection**. Completed transcripts stay saved. Choose **Open Library → Read transcript** to study one without analysis. **Analyze with AI** is separate and still requires explicit consent; for saved notes, **More actions → Evidence details** opens evidence separately.
+
+The same workflow is available from the CLI:
 
 ```sh
 knowquarry subscribe 'https://www.youtube.com/@CHANNEL_HANDLE'
@@ -132,9 +138,11 @@ knowquarry collect --allow-collection
 
 Only use `--allow-collection` when you have permission covering the scan and the selected subtitles. A saved subscription does not grant permission. If permission only covers particular videos, restrict acquisition with repeatable `--video VIDEO_ID` flags. Add `--discovery-only` to see the scan summary without fetching subtitles. Collection is sequential and never starts AI analysis.
 
-The first scan defaults to 30 days (`--lookback 7|14|30`), original-language subtitles (`--language` overrides), and excluding Shorts and active/upcoming streams. Set optional `--min-duration` or `--max-duration` in seconds. Use `--include-shorts` or `--include-live` to relax those filters; live subtitles that aren't ready still cannot be fetched. Unknown required metadata is reported, not silently excluded. Run `subscribe` again with your desired preferences to update a channel, or with `--disabled` to skip it in all-enabled collection. `unsubscribe` removes the subscription; it does not delete transcripts.
+The first scan defaults to 30 days (`--lookback 7|14|30`), English subtitles (`--language original` or a language tag overrides for new subscriptions), and excluding Shorts and active/upcoming streams. Set optional `--min-duration` or `--max-duration` in seconds. Use `--include-shorts` or `--include-live` to relax those filters; live subtitles that aren't ready still cannot be fetched. Unknown required metadata is reported, not silently excluded. Run `subscribe` again with your desired preferences to update a channel; omitting `--language` retains its existing setting. Use `--disabled` to skip it in all-enabled collection. `unsubscribe` removes the subscription; it does not delete transcripts.
 
-The JSON summary separates candidates awaiting metadata checks from verified eligible videos and reports exclusions, existing archives, completed acquisitions, unavailable subtitles, failures, and work remaining. The default acquisition work limit is 30 candidate checks; rerun to continue. Ctrl+C cancels the operation without undoing completed archives. A bounded flat scan that cannot prove completion reports `incomplete_scans` and leaves the checkpoint unchanged. Any access restriction, anti-bot block, or rate limit stops further requests. The existing Library shows archived transcripts; the subscription TUI is M3.3.
+The summary separates entries enumerated from videos verified to be in-window and from transcripts collected. A run processes pending work in paced batches after one authorization; the CLI optionally accepts `--limit` to stop early. Canceling keeps completed archives and pending work. Recent TUI runs can resume saved discovery without re-listing the channel. Between complete scans, a bounded recent scan can find new uploads; truncated scans do not advance the checkpoint. Approximate dates only prioritize checks. If yt-dlp cannot establish full coverage or an exact date, the result remains incomplete or unverified. Any access restriction, anti-bot block, or rate limit stops further requests.
+
+**Library → More actions** can reveal an archive folder, reacquire YouTube subtitles in another language, or move a note or selected transcripts and their analyses to the workspace’s `.trash` folder. Reacquiring leaves the old transcript and analyses in place. Removing a learning note keeps its transcript; removing a transcript clears its associated collection and queue references. Shared content used by another video or a local import is not removed by these actions. Removing a subscription keeps its archives.
 
 ## Local weekly workflow
 

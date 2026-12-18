@@ -97,7 +97,8 @@ def source_context(meta):
 def analyze(root, args):
     adapter = RUNTIMES.get(args.provider) if args.candidate is None else None
     if adapter is None:
-        return _analyze(root, args, None, None)
+        with runtime.exclusive_run(root, "Analysis"):
+            return _analyze(root, args, None, None)
     options = adapter.Options.from_args(args)
     with runtime.exclusive_run(root, adapter.LABEL):
         return _analyze(root, args, adapter, options)

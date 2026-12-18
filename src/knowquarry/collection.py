@@ -1,16 +1,20 @@
 """User-initiated channel discovery and subtitle collection. Never calls a model."""
 
 import json
-from collections import Counter
-from dataclasses import asdict, dataclass
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from time import sleep
 
 from . import archive, weekly, youtube
 from .archive import Failure
 from .runtime import RuntimeFailure, exclusive_run
 
 SCAN_LIMIT = 2000
-COLLECTION_LIMIT = 30
+BATCH_SIZE = 30
+BATCH_PAUSE = 1
+RECENT_SCAN_LIMIT = 100
+SCAN_REUSE = timedelta(minutes=15)
 OVERLAP = timedelta(days=2)
 SCHEMA = """
 BEGIN;
@@ -32,7 +36,7 @@ COMMIT;
 @dataclass(frozen=True)
 class Preferences:
     lookback_days: int = 30
-    language: str | None = None  # None means original, not English fallback.
+    language: str | None = youtube.DEFAULT_LANGUAGE  # None explicitly means original.
     min_duration: int | None = None
     max_duration: int | None = None
     exclude_shorts: bool = True
@@ -50,16 +54,28 @@ class Preferences:
             and self.min_duration > self.max_duration
         ):
             raise Failure("Minimum duration cannot exceed maximum duration.")
-        if self.language is not None:
-            youtube.subtitle_language(self.language)
+        object.__setattr__(self, "language", youtube.subtitle_language(self.language))
 
 
 def _migrate(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 1:
         db.executescript(SCHEMA)
+        version = 2
+    if version == 2:
+        with db:
+            db.execute("BEGIN")
+            db.execute("ALTER TABLE subscriptions ADD COLUMN last_scan_at TEXT")
+            db.execute(
+                "ALTER TABLE subscriptions ADD COLUMN last_scan_complete INTEGER"
+            )
+            db.execute("ALTER TABLE subscriptions ADD COLUMN scan_from TEXT")
+            db.execute("PRAGMA user_version = 3")
 
 
-def subscribe(root, url, preferences: Preferences, enabled=True):
+def subscribe(
+    root, url, preferences: Preferences, enabled=True, *, preserve_language=False
+):
     url = youtube.channel_url(url)
     with weekly.workspace_state(root) as db:
         _migrate(db)
@@ -67,6 +83,10 @@ def subscribe(root, url, preferences: Preferences, enabled=True):
             previous = db.execute(
                 "SELECT preferences FROM subscriptions WHERE url = ?", (url,)
             ).fetchone()
+            if previous and preserve_language:
+                preferences = replace(
+                    preferences, language=json.loads(previous[0])["language"]
+                )
             config = json.dumps(asdict(preferences), sort_keys=True)
             db.execute(
                 """INSERT INTO subscriptions (url, preferences, enabled) VALUES (?, ?, ?)
@@ -113,14 +133,20 @@ def _day(now):
 
 def _cutoff(subscription, prefs, today):
     first = today - timedelta(days=prefs.lookback_days - 1)
-    if subscription["checkpoint"] is None:
-        return first.isoformat()
-    return (date.fromisoformat(subscription["checkpoint"]) - OVERLAP).isoformat()
+    cutoff = (
+        first
+        if subscription["checkpoint"] is None
+        else date.fromisoformat(subscription["checkpoint"]) - OVERLAP
+    )
+    previous = subscription["scan_from"]
+    return min(cutoff.isoformat(), previous) if previous else cutoff.isoformat()
 
 
-def _scan(db, sub, prefs, tooling, today, cancel):
+def _scan(db, sub, prefs, tooling, now, cancel, *, recent):
     channel = sub["channel_id"] or sub["url"]
-    owner, rows, complete = youtube.list_uploads(tooling, channel, SCAN_LIMIT, cancel)
+    today = _day(now)
+    cap = min(SCAN_LIMIT, RECENT_SCAN_LIMIT) if recent else SCAN_LIMIT
+    owner, rows, complete = youtube.list_uploads(tooling, channel, cap, cancel)
     if sub["channel_id"] is not None and sub["channel_id"] != owner:
         raise youtube.AcquisitionError(
             youtube.Code.ACCESS_DENIED,
@@ -146,8 +172,17 @@ def _scan(db, sub, prefs, tooling, today, cancel):
             )
         if not (cancel and cancel.is_set()):
             db.execute(
-                "UPDATE subscriptions SET channel_id=?, checkpoint=CASE WHEN ? THEN ? ELSE checkpoint END WHERE url=?",
-                (owner, complete, today.isoformat(), sub["url"]),
+                """UPDATE subscriptions SET channel_id=?, checkpoint=CASE WHEN ? THEN ? ELSE checkpoint END,
+                   last_scan_at=?, last_scan_complete=?, scan_from=? WHERE url=?""",
+                (
+                    owner,
+                    complete,
+                    today.isoformat(),
+                    now.isoformat(),
+                    complete,
+                    None if complete else cutoff,
+                    sub["url"],
+                ),
             )
     return owner, rows, complete
 
@@ -186,9 +221,9 @@ def _decision(facts, prefs, cutoff, *, final=False):
 
 
 def _archives(root):
-    """Index archived video provenance to recover a published file after interruption."""
+    """Index checked source metadata; archive identity remains the raw content hash."""
     directory = archive.inside(root, "sources", "local")
-    result = {}
+    by_source, by_video = {}, defaultdict(set)
     if directory.is_dir():
         for folder in directory.iterdir():
             try:
@@ -196,28 +231,26 @@ def _archives(root):
                     archive.inside(directory, folder.name), "metadata.json"
                 )
                 metadata = json.loads(raw["metadata.json"])
+                sid = metadata["source_id"]
+                if sid != f"local:{folder.name}":
+                    continue
+                by_source[sid] = metadata
                 video = metadata.get("video") or {}
                 if video.get("provider") == "youtube" and youtube.VIDEO_ID.fullmatch(
                     video.get("id", "")
                 ):
-                    result[video["id"]] = metadata["source_id"]
+                    by_video[video["id"]].add(sid)
             except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
-    return result
+    return by_source, by_video
 
 
 def _save_state(db, url, vid, state, reason=None, source_id=None):
     with db:
-        if state == "acquired":
-            db.execute(
-                "UPDATE collection_items SET state=?, reason=NULL, source_id=? WHERE video_id=?",
-                (state, source_id, vid),
-            )
-        else:
-            db.execute(
-                "UPDATE collection_items SET state=?, reason=?, source_id=NULL WHERE subscription=? AND video_id=?",
-                (state, reason, url, vid),
-            )
+        db.execute(
+            "UPDATE collection_items SET state=?, reason=?, source_id=? WHERE subscription=? AND video_id=?",
+            (state, reason, source_id, url, vid),
+        )
 
 
 def _set_stop(summary, code):
@@ -232,22 +265,25 @@ def collect(
     authorized=False,
     discovery_only=False,
     allowed_videos=None,
-    limit=COLLECTION_LIMIT,
+    limit=None,
+    reuse_discovery=False,
     cancel=None,
     progress=None,
     confirm=None,
+    expected_channels=None,
     now=None,
 ):
     """Scan one or all enabled subscriptions; process only the explicitly authorized scope.
 
     If supplied, confirm is called once with the plan, before any subtitle request.
+    expected_channels pins the URLs shown in an operation-level authorization.
     Cancellation and stop conditions leave committed work and pending items intact.
     """
     if not authorized:
         raise Failure(
             "Confirm permission for the selected YouTube collection scope before scanning."
         )
-    if not 1 <= limit <= 100:
+    if limit is not None and not 1 <= limit <= 100:
         raise Failure("Collection limit must be between 1 and 100.")
     allowed = (
         None
@@ -271,6 +307,12 @@ def collect(
                 "SELECT * FROM subscriptions WHERE (? IS NULL AND enabled=1) OR url=? ORDER BY url",
                 (target, target),
             ).fetchall()
+            if expected_channels is not None and {row["url"] for row in rows} != set(
+                expected_channels
+            ):
+                raise Failure(
+                    "The subscription scope changed. Go back and confirm the current channels."
+                )
             if target and not rows:
                 raise Failure("No subscription for that channel.")
             return _collect(
@@ -280,6 +322,8 @@ def collect(
                 discovery_only,
                 allowed,
                 limit,
+                reuse_discovery,
+                target is not None,
                 cancel,
                 progress,
                 confirm,
@@ -296,6 +340,8 @@ def _collect(
     discovery_only,
     allowed,
     limit,
+    reuse_discovery,
+    one_channel,
     cancel,
     progress,
     confirm,
@@ -308,6 +354,13 @@ def _collect(
             "excluded",
             "already_acquired",
             "candidates",
+            "checks_planned",
+            "checked",
+            "in_window",
+            "unverified",
+            "cached_scans",
+            "targeted_scans",
+            "recent_scans",
             "eligible",
             "completed",
             "unavailable",
@@ -348,13 +401,53 @@ def _collect(
             _set_stop(counts, "cancelled")
             break
         url = sub["url"]
+        if one_channel and allowed and not discovery_only and owners[url]:
+            known = {
+                row[0]
+                for row in db.execute(
+                    "SELECT video_id FROM collection_items WHERE subscription=?", (url,)
+                )
+            }
+            if allowed <= known:
+                # Explicit recovery of known videos requires no channel re-listing.
+                counts["targeted_scans"] += 1
+                continue
+        if (
+            reuse_discovery
+            and not discovery_only
+            and sub["last_scan_at"]
+            and timedelta(0)
+            <= now - datetime.fromisoformat(sub["last_scan_at"])
+            < (
+                timedelta(days=1)
+                if db.execute(
+                    "SELECT 1 FROM collection_items WHERE subscription=? AND state IN ('pending', 'failed', 'review') LIMIT 1",
+                    (url,),
+                ).fetchone()
+                else SCAN_REUSE
+            )
+        ):
+            counts["cached_scans"] += 1
+            counts["incomplete_scans"] += not sub["last_scan_complete"]
+            continue
+        # A recent prefix is useful, but a truncated listing cannot prove the rest
+        # of the ordering. Periodically verify wider coverage on a user-started scan.
+        recent = bool(
+            not discovery_only
+            and sub["checkpoint"]
+            and timedelta(0)
+            <= _day(now) - date.fromisoformat(sub["checkpoint"])
+            < OVERLAP
+        )
         report("scanning")
         try:
             owners[url], entries, complete = _scan(
-                db, sub, settings[url], tooling, _day(now), cancel
+                db, sub, settings[url], tooling, now, cancel, recent=recent
             )
             seen.update(entry["id"] for entry in entries)
+            counts["discovered"] = len(seen)
             counts["incomplete_scans"] += not complete
+            counts["recent_scans"] += recent and not complete
         except youtube.AcquisitionError as exc:
             counts["incomplete_scans"] += 1
             counts["scan_errors"].append({"url": url, "code": str(exc.code)})
@@ -366,35 +459,75 @@ def _collect(
             ):
                 _set_stop(counts, exc.code)
                 break
-    counts["discovered"] = len(seen)
     pending = {}
     excluded, archived, restricted, unavailable = {}, set(), set(), set()
-    archive_ids = _archives(root)
+    sources, video_sources = _archives(root)
+    original_receipts = defaultdict(set)
+    for link in db.execute(
+        "SELECT video_id, source_id, reason FROM collection_items WHERE source_id IS NOT NULL"
+    ):
+        if link["source_id"] in sources:
+            video_sources[link["video_id"]].add(link["source_id"])
+            if link["reason"] == "original_verified":
+                original_receipts[link["video_id"]].add(link["source_id"])
     reasons = Counter()
+    in_window = set()
+    unverified = set()
+    unattempted = set()
+    today = _day(now).isoformat()
     for row in db.execute(
         "SELECT * FROM collection_items ORDER BY (state != 'pending'), rowid"
     ):
         url, vid = row["subscription"], row["video_id"]
         if url not in settings:
             continue
-        if vid in archive_ids or row["state"] == "acquired":
-            archived.add(vid)
-            if vid in archive_ids and row["state"] != "acquired":
-                _save_state(db, url, vid, "acquired", source_id=archive_ids[vid])
+        facts = json.loads(row["facts"])
+        published = facts.get("published_on")
+        if published and row["cutoff"] <= published <= today:
+            in_window.add(vid)
+        wanted = settings[url].language
+        item = (vid, wanted.lower() if wanted else None)
+        existing = next(
+            (
+                sid
+                for sid in sorted(video_sources[vid])
+                if (wanted is None and sid in original_receipts[vid])
+                or youtube.archive_matches_language(sources[sid], wanted)
+            ),
+            None,
+        )
+        if existing:
+            archived.add(item)
+            if (allowed is None or vid in allowed) and (
+                row["state"] != "acquired" or row["source_id"] != existing
+            ):
+                _save_state(
+                    db,
+                    url,
+                    vid,
+                    "acquired",
+                    "original_verified" if existing in original_receipts[vid] else None,
+                    existing,
+                )
             continue
         if allowed is not None and vid not in allowed:
-            restricted.add(vid)
+            restricted.add(item)
             continue
-        facts = json.loads(row["facts"])
+        if row["state"] == "acquired":
+            _save_state(db, url, vid, "pending")
         decision = _decision(facts, settings[url], row["cutoff"])
         if decision:
-            excluded[vid] = decision[1]
+            excluded[item] = decision[1]
             _save_state(db, url, vid, *decision)
         # Don't automatically retry known missing captions until preferences change.
         elif row["state"] == "unavailable":
-            unavailable.add(vid)
+            unavailable.add(item)
         elif owners[url] is not None:
-            pending.setdefault(vid, []).append((url, row["cutoff"], facts))
+            if row["state"] in ("pending", "acquired"):
+                unattempted.add(item)
+            if not published or published > today:
+                unverified.add(item)
+            pending.setdefault(item, []).append((url, row["cutoff"], facts))
     counts["already_acquired"] = len(archived)
     counts["unavailable"] = len(unavailable - pending.keys() - archived)
     excluded = {
@@ -407,18 +540,37 @@ def _collect(
     counts["outside_authorized_scope"] = len(restricted - archived)
     counts["candidates"] = len(pending)
     counts["remaining"] = len(pending)
+    counts["in_window"] = len(in_window)
+    counts["unverified"] = len(unverified)
+    if not (counts["stop_reason"] or discovery_only):
+        counts["checks_planned"] = min(limit, len(pending)) if limit else len(pending)
     # These are pending candidates: exact dates/durations may still rule them out.
     counts["reasons"] = dict(reasons)
+    report("planning")
     if counts["stop_reason"] or discovery_only:
         return counts
     if pending and confirm and not confirm(counts | {"reasons": dict(reasons)}):
         return _set_stop(counts, "declined")
-    for vid, matches in list(pending.items())[:limit]:
+
+    def priority(entry):
+        item, matches = entry
+        recent = any(
+            facts.get("published_on") and cutoff <= facts["published_on"] <= today
+            for _, cutoff, facts in matches
+        )
+        approx = max(
+            (facts.get("approx_timestamp") or 0 for _, _, facts in matches), default=0
+        )
+        return (item not in unattempted, -int(recent), -approx)
+
+    work = sorted(pending.items(), key=priority)[:limit]
+    for index, (item, matches) in enumerate(work):
+        vid, _wanted = item
         if cancel and cancel.is_set():
             return _set_stop(counts, "cancelled")
         chosen = None
 
-        def filter_video(info, matches=matches, vid=vid):
+        def filter_video(info, matches=matches, vid=vid, item=item):
             nonlocal chosen
             first = None
             for url, cutoff, flat in matches:
@@ -432,10 +584,14 @@ def _collect(
                         "live_status": info.get("live_status")
                         or flat.get("live_status"),
                     }
-                    if (
-                        facts.get("published_on")
-                        and facts["published_on"] > _day(now).isoformat()
-                    ):
+                    published = facts.get("published_on")
+                    if published and published <= today:
+                        unverified.discard(item)
+                        counts["unverified"] = len(unverified)
+                        if published >= cutoff:
+                            in_window.add(vid)
+                            counts["in_window"] = len(in_window)
+                    if published and published > today:
                         result = ("review", "publication_date_in_future")
                     else:
                         result = _decision(facts, settings[url], cutoff, final=True)
@@ -455,6 +611,14 @@ def _collect(
 
         # When overlapping subscriptions have different preferences, choose the language
         # from the matching subscription before selecting a track, without fetching twice.
+        if index % BATCH_SIZE == 0:
+            counts["batch"] = index // BATCH_SIZE + 1
+            if index:
+                report("between_batches")
+                if cancel is None:
+                    sleep(BATCH_PAUSE)
+                elif cancel.wait(BATCH_PAUSE):
+                    return _set_stop(counts, "cancelled")
         report("collecting")
         try:
             result = youtube.collect_video(
@@ -463,6 +627,7 @@ def _collect(
         except youtube.AcquisitionError as exc:
             if exc.code == youtube.Code.CANCELLED:
                 return _set_stop(counts, exc.code)
+            counts["checked"] += 1
             state = "unavailable" if exc.code == youtube.Code.NO_SUBTITLES else "failed"
             _save_state(db, chosen or matches[0][0], vid, state, str(exc.code))
             counts[state] += 1
@@ -477,6 +642,7 @@ def _collect(
             ):
                 return _set_stop(counts, exc.code)
         else:
+            counts["checked"] += 1
             if isinstance(result, tuple):
                 state, reason = result
                 counts[state] += 1
@@ -484,8 +650,20 @@ def _collect(
                 if state == "excluded":
                     counts["remaining"] -= 1
             else:
-                _save_state(db, chosen, vid, "acquired", source_id=result["source_id"])
-                counts["completed"] += 1
+                for url, _, _ in matches:
+                    _save_state(
+                        db,
+                        url,
+                        vid,
+                        "acquired",
+                        "original_verified" if _wanted is None else None,
+                        result["source_id"],
+                    )
+                counts[
+                    "already_acquired"
+                    if result.get("already_archived")
+                    else "completed"
+                ] += 1
                 counts["remaining"] -= 1
             counts["reasons"] = dict(reasons)
     return counts

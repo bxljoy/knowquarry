@@ -21,12 +21,14 @@ from textual.widgets import (
     RadioButton,
     Select,
     Static,
+    TextArea,
 )
 
 from knowquarry import (
     archive,
     claude_code,
     codex,
+    collection,
     config,
     install,
     services,
@@ -40,10 +42,21 @@ from knowquarry.library_ui import (
     ImportScreen,
     LibraryScreen,
 )
-from knowquarry.notes_ui import EvidenceScreen, NoteReader, OpenNoteScreen
+from knowquarry.notes_ui import (
+    EvidenceScreen,
+    NoteReader,
+    OpenNoteScreen,
+)
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
+from knowquarry.subscriptions_ui import (
+    CollectionScreen,
+    SubscriptionForm,
+    SubscriptionsScreen,
+)
+from knowquarry.tools_ui import YouTubeSetupScreen
+from knowquarry.transcript_ui import TranscriptReader
 from knowquarry.ui import (
     ConfirmReplace,
     DashboardScreen,
@@ -458,7 +471,8 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         await pilot.click("#dashboard-library")
         assert isinstance(app.screen, LibraryScreen)
         assert "No transcripts" in text(app, "#library-status")
-        assert app.screen.query_one("#library-preview", Button).disabled
+        assert app.screen.query_one("#library-analyze", Button).disabled
+        await pilot.click("#library-add")
         await pilot.click("#library-import")
         assert isinstance(app.screen, ImportScreen)
         picker = app.screen.query_one("#file-picker", DirectoryTree)
@@ -474,16 +488,17 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         assert isinstance(app.screen, LibraryScreen)
         table = app.screen.query_one("#sources", DataTable)
         assert [str(cell) for cell in table.get_row_at(0)] == [
-            "[bold] example",
             "en",
+            "[bold] example",
             "manual",
             "—",
         ]
+        await pilot.click("#library-more")
         await pilot.click("#library-preview")
         try:
             assert await asyncio.to_thread(started.wait, 2)
             assert "Running offline preview" in text(app, "#library-status")
-            assert app.screen.query_one("#library-preview", Button).disabled
+            assert app.screen.query_one("#library-more", Button).disabled
             await pilot.press("escape")
             assert isinstance(app.screen, LibraryScreen)
         finally:
@@ -533,6 +548,7 @@ def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkey
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-import")
         await pilot.click("#import-confirm")
         assert "absolute path" in text(app, "#import-error")
@@ -689,7 +705,7 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
             assert "Running Codex analysis" in text(app, "#library-status")
             assert "elapsed" in text(app, "#library-status")
             assert app.screen.query_one("#library-analyze", Button).disabled
-            assert app.screen.query_one("#library-preview", Button).disabled
+            assert app.screen.query_one("#library-more", Button).disabled
             await pilot.press("ctrl+q")
             assert isinstance(app.screen, LibraryScreen)
         finally:
@@ -698,6 +714,7 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
         await pilot.pause()
         assert "Partial note" in text(app, "#library-status")
         assert str(table.get_row_at(1)[-1]) == "Partial note"
+        await pilot.click("#library-more")
         await pilot.click("#library-evidence")
         assert isinstance(app.screen, EvidenceScreen)
         await app.workers.wait_for_complete()
@@ -825,6 +842,9 @@ def make_queue(tmp_path, workspace, rows):
 
 async def visit_queue(app, pilot):
     await pilot.click("#dashboard-library")
+    await pilot.click("#library-more")
+    app.screen.query_one("#library-queue").scroll_visible(immediate=True)
+    await pilot.pause()
     await pilot.click("#library-queue")
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -1040,6 +1060,7 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         assert isinstance(app.screen, AcquireScreen)
         assert "permission" in text(app, "#acquire-notice")
@@ -1059,6 +1080,7 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
         await pilot.pause()
         assert isinstance(app.screen, LibraryScreen)
         assert "No subtitles were fetched" in text(app, "#library-status")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         await fill(app, pilot, "fetched0000")
         await app.workers.wait_for_complete()
@@ -1069,8 +1091,8 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
         assert "Nothing was sent" in status
         table = app.screen.query_one("#sources", DataTable)
         assert [str(c) for c in table.get_row_at(0)][:3] == [
-            "Fetched [talk]",
             "en",
+            "Fetched [talk]",
             "auto",
         ]
 
@@ -1292,6 +1314,7 @@ def test_library_youtube_entry_opens_setup_when_yt_dlp_is_missing(tmp_path):
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
         await pilot.click("#library-youtube")
         await settle(app, pilot)
         assert isinstance(app.screen, YouTubeSetupScreen)
@@ -1484,3 +1507,682 @@ def test_install_does_not_report_ready_when_ejs_is_missing(tmp_path):
             size=(80, 24),
         )
     )
+
+
+def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
+    app, workspace = queue_app(tmp_path)
+    monkeypatch.setattr(youtube, "require_tooling", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        assert isinstance(app.screen, SubscriptionsScreen)
+        assert app.screen.query_one("#subscriptions-scan", Button).disabled
+        await pilot.click("#subscriptions-add")
+        assert isinstance(app.screen, SubscriptionForm)
+        form = app.screen
+        await pilot.click("#subscription-save")
+        assert "channel" in text(app, "#subscription-error").lower()
+        await pilot.pause(0.25)
+        form.query_one("#subscription-url", Input).value = "@Example"
+        form.query_one("#subscription-lookback", Select).value = 14
+        form.query_one("#subtitle-choice", Select).value = "other"
+        form.query_one("#subtitle-other", Input).value = "fr"
+        form.query_one("#subscription-min", Input).value = "45"
+        form.query_one("#subscription-max", Input).value = "15"
+        await pilot.click("#subscription-save")
+        assert "Minimum duration" in text(app, "#subscription-error")
+        await pilot.pause(0.25)
+        form.query_one("#subscription-max", Input).value = "60"
+        form.query_one("#subscription-shorts", Select).value = False
+        form.query_one("#subscription-live", Select).value = False
+        await pilot.click("#subscription-save")
+        assert "Subscription saved" in text(app, "#subscriptions-status")
+        [row] = collection.subscriptions(workspace)
+        assert row["url"].endswith("/@example")
+        assert row["preferences"] == {
+            "lookback_days": 14,
+            "language": "fr",
+            "min_duration": 45,
+            "max_duration": 60,
+            "exclude_shorts": False,
+            "exclude_live": False,
+        }
+        await pilot.click("#subscriptions-edit")
+        assert app.screen.query_one("#subscription-url", Input).disabled
+        assert app.screen.query_one("#subtitle-other", Input).value == "fr"
+        app.screen.query_one("#subscription-enabled", Select).value = False
+        await pilot.click("#subscription-save")
+        assert app.screen.query_one("#subscriptions-scan", Button).disabled
+        app.screen.query_one("#scan-scope", Select).value = "one"
+        await pilot.pause()
+        await pilot.click("#subscriptions-scan")
+        assert "paused; this run only" in text(app, "#collect-scope")
+        await pilot.press("escape")
+        await pilot.click("#subscriptions-remove")
+        await pilot.click("#keep-subscription")
+        assert len(collection.subscriptions(workspace)) == 1
+        await pilot.pause(0.25)
+        await pilot.click("#subscriptions-remove")
+        await pilot.click("#remove-subscription")
+        assert "were kept" in text(app, "#subscriptions-status")
+        assert not collection.subscriptions(workspace)
+
+    asyncio.run(drive(app, steps, size=(72, 24)))
+
+
+def test_subscription_collection_cancel_keeps_transcript_readable(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@first", collection.Preferences())
+    collection.subscribe(workspace, "@paused", collection.Preferences(), enabled=False)
+    [first, _] = collection.subscriptions(workspace)
+    captions = tmp_path / "captions.vtt"
+    captions.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nCollected caption text.\n")
+    calls = []
+    checking = Event()
+    owner = "UC" + "Z" * 22
+
+    def list_uploads(_tooling, channel, _limit, _cancel):
+        calls.append(channel)
+        return (
+            owner,
+            [{"id": vid, "kind": "video"} for vid in ("video000001", "video000002")],
+            True,
+        )
+
+    def collect_video(root, vid, _tooling, cancel, now, check):
+        calls.append(vid)
+        if vid == "video000002":
+            checking.set()
+            assert cancel.wait(10)
+            raise youtube.AcquisitionError(youtube.Code.CANCELLED, "Canceled.")
+        assert (
+            check(
+                {
+                    "id": vid,
+                    "channel_id": owner,
+                    "live_status": "not_live",
+                    "upload_date": now.strftime("%Y%m%d"),
+                }
+            )
+            == "en"
+        )
+        return {
+            "source_id": services.import_file(
+                root, services.ImportRequest(captions, title="Collected talk")
+            )
+        }
+
+    monkeypatch.setattr(youtube, "require_tooling", lambda: READY)
+    monkeypatch.setattr(youtube, "list_uploads", list_uploads)
+    monkeypatch.setattr(youtube, "collect_video", collect_video)
+    monkeypatch.setattr(services, "analyze_source", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        assert isinstance(app.screen, CollectionScreen)
+        assert "@first" in text(app, "#collect-scope") and "@paused" not in text(
+            app, "#collect-scope"
+        )
+        assert not calls
+        await pilot.press("escape")
+        assert not calls and isinstance(app.screen, SubscriptionsScreen)
+        await pilot.pause(0.25)
+        await pilot.click("#subscriptions-scan")
+        await pilot.click("#collect-start")
+        assert await asyncio.to_thread(checking.wait, 2)
+        assert "elapsed" in text(app, "#collect-stage") and "%" not in text(
+            app, "#collect-stage"
+        )
+        assert "Entries enumerated this run: 2" in text(app, "#collect-summary")
+        assert "Newly collected: 1" in text(app, "#collect-summary")
+        assert "Verified in-window videos: 1" in text(app, "#collect-summary")
+        await pilot.press("escape", "ctrl+q")
+        assert isinstance(app.screen, CollectionScreen) and app.screen.busy
+        await pilot.click("#collect-cancel")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "canceled" in text(app, "#collect-stage")
+        assert "Remaining candidates: 1" in text(app, "#collect-summary")
+        await pilot.click("#collect-library")
+        assert isinstance(app.screen, LibraryScreen)
+        assert app.screen.query_one("#sources", DataTable).row_count == 1
+        await pilot.click("#library-read")
+        assert isinstance(app.screen, TranscriptReader)
+        await app.workers.wait_for_complete()
+        assert (
+            "Collected caption text."
+            in app.screen.query_one("#reading-transcript", TextArea).text
+        )
+
+    asyncio.run(drive(app, steps))
+    assert calls == [first["url"], "video000001", "video000002"]
+    assert not (workspace / "analyses").exists()
+
+
+def test_subscription_collection_selected_channel_reports_rate_limit(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@other", collection.Preferences())
+    selected = collection.subscribe(workspace, "@selected", collection.Preferences())
+    requested = []
+
+    def blocked(_tooling, url, _limit, _cancel):
+        requested.append(url)
+        raise youtube.AcquisitionError(youtube.Code.RATE_LIMITED, "Try later.")
+
+    monkeypatch.setattr(youtube, "require_tooling", lambda: READY)
+    monkeypatch.setattr(youtube, "list_uploads", blocked)
+    monkeypatch.setattr(youtube, "collect_video", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.click("#library-add")
+        await pilot.click("#library-subscriptions")
+        app.screen.query_one(DataTable).move_cursor(row=1)
+        app.screen.query_one("#scan-scope", Select).value = "one"
+        await pilot.pause()
+        await pilot.click("#subscriptions-scan")
+        assert "@selected" in text(app, "#collect-scope") and "@other" not in text(
+            app, "#collect-scope"
+        )
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Collection blocked" in text(app, "#collect-stage")
+        assert "rate-limiting" in text(app, "#collect-summary")
+        assert "Incomplete scans: 1" in text(app, "#collect-summary")
+        await pilot.click("#collect-library")
+        assert isinstance(app.screen, LibraryScreen)
+        await pilot.press("escape")
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(app, steps))
+    assert requested == [selected["url"]]
+
+
+def test_collection_refuses_channels_added_after_permission_preview(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@original", collection.Preferences())
+    monkeypatch.setattr(youtube, "require_tooling", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        assert "@original" in text(app, "#collect-scope")
+        collection.subscribe(workspace, "@new", collection.Preferences())
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        assert "scope changed" in text(app, "#collect-summary")
+        await pilot.click("#collect-back")
+        assert app.screen.query_one(DataTable).row_count == 2
+
+    asyncio.run(drive(app, steps))
+
+
+def test_subscription_missing_tool_offers_setup_without_installing(
+    tmp_path, monkeypatch
+):
+    app, workspace = queue_app(tmp_path)
+    collection.subscribe(workspace, "@example", collection.Preferences())
+    monkeypatch.setattr(youtube, "detect", lambda: youtube.Tooling())
+    monkeypatch.setattr(youtube, "list_uploads", never)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "yt-dlp was not found" in text(app, "#collect-summary")
+        assert app.screen.query_one("#collect-setup", Button).has_focus
+        await pilot.click("#collect-setup")
+        assert isinstance(app.screen, YouTubeSetupScreen)
+        await app.workers.wait_for_complete()
+
+    asyncio.run(drive(app, steps))
+
+
+def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path):
+    app, workspace = queue_app(tmp_path)
+    first, second, kept = ["A transcript", "B transcript", "C transcript"]
+    ids = make_queue(
+        tmp_path,
+        workspace,
+        [(title, "general", "2026-12-17") for title in (first, second, kept)],
+    )
+    note = services.analyze_source(
+        workspace, services.AnalysisRequest(ids[first], "general", 10)
+    )
+    kept_note = services.analyze_source(
+        workspace, services.AnalysisRequest(ids[kept], "general", 10)
+    )
+    with weekly.workspace_state(workspace) as db, db:
+        db.execute(
+            "UPDATE jobs SET state='completed', note=? WHERE source_id=?",
+            (str(note.path.relative_to(workspace)), ids[first]),
+        )
+
+    async def menu(app, pilot, action):
+        await pilot.click("#library-more")
+        item = app.screen.query_one(f"#library-{action}")
+        item.scroll_visible(immediate=True)
+        await pilot.pause()
+        assert await pilot.click(item)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await menu(app, pilot, "delete-note")
+        assert note.path.exists()
+        await pilot.click("#library-keep")
+        assert note.path.exists()
+        await menu(app, pilot, "delete-note")
+        await pilot.click("#library-confirm-removal")
+        assert not note.path.exists()
+        assert app.screen.query_one(DataTable).row_count == 3
+        assert not any(
+            job["source_id"] == ids[first] for job in weekly.snapshot(workspace)
+        )
+        await menu(app, pilot, "delete-many")
+        await pilot.press("space", "down", "space")
+        assert app.screen.selected == {ids[first], ids[second]}
+        await pilot.click("#library-multi-review")
+        assert app.screen.query_one("#library-confirm-removal")
+        await pilot.click("#library-confirm-removal")
+        assert app.screen.query_one(DataTable).row_count == 1
+        assert "Moved to Library Trash" in text(app, "#library-status")
+
+    asyncio.run(drive(app, steps, size=(80, 24)))
+    assert kept_note.path.exists()
+    assert [job["source_id"] for job in weekly.snapshot(workspace)] == [ids[kept]]
+    assert len(list((workspace / ".trash").glob("*/sources/local/*/original.txt"))) == 2
+    assert (
+        len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 1
+    )
+
+
+def test_transcript_reader_full_height_local_navigation_modes_and_restart_of_selection(
+    tmp_path, monkeypatch
+):
+    import socket
+
+    from textual.events import MouseScrollDown
+    from textual.widgets import Footer, Header
+
+    from knowquarry import transcript_view
+    from knowquarry.transcript_ui import OpenTranscriptScreen
+
+    app, workspace = queue_app(tmp_path)
+    archive.store(
+        workspace.resolve(),
+        b"An unrelated archived source.",
+        {"format": ".txt", "title": "A different source"},
+    )
+    title = "Workshop on robust terminal applications — reading a long archive title in a narrow terminal"
+    body = {
+        "segments": [
+            {
+                "startMs": i * 2_500,
+                "endMs": i * 2_500 + 2_400,
+                "text": f"Caption number {i:04d} in its original words. "
+                + ("Unique FIND token. " if i in (232, 706) else "")
+                + (
+                    "A very long line " + "of detail " * 30 + "which wraps. "
+                    if i == 0
+                    else ""
+                ),
+            }
+            for i in range(1_050)
+        ]
+    }
+    url = youtube.watch_url("GURwzKssTnk")
+    result = archive.store(
+        workspace.resolve(),
+        json.dumps(body).encode(),
+        {
+            "format": ".json",
+            "title": title,
+            "language": "en",
+            "caption_type": "auto",
+            "video": {
+                "channel": "Example Research Workshop",
+                "duration_seconds": 2625,
+                "url": url,
+            },
+        },
+    )
+    saved = Path(result["directory"])
+    snapshot = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in saved.iterdir()}
+    original_read = transcript_view.read
+    loads, opened, commands = [], [], []
+
+    def read_once(root, sid):
+        loads.append(sid)
+        return original_read(root, sid)
+
+    monkeypatch.setattr(transcript_view, "read", read_once)
+    monkeypatch.setattr(services, "analyze_source", never)
+    monkeypatch.setattr(services, "acquire_video", never)
+    monkeypatch.setattr(youtube, "acquire", never)
+    monkeypatch.setattr(socket, "create_connection", never)
+    monkeypatch.setattr(app, "open_url", opened.append)
+    monkeypatch.setattr(
+        services,
+        "_note_command",
+        lambda editor: ["/fake/open"] if editor == "system" else None,
+    )
+    monkeypatch.setattr(services, "_launch_note_command", commands.append)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        table = app.screen.query_one(DataTable)
+        table.move_cursor(row=1)
+        await pilot.pause()
+        await pilot.click("#library-read")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        reader = app.screen
+        assert isinstance(reader, TranscriptReader)
+        view = reader.viewport
+        heading = reader.query_one("#transcript-title")
+        details = reader.query_one("#transcript-details")
+        toolbar = reader.query_one("#transcript-actions")
+        footer = reader.query_one(Footer)
+        assert reader.query_one(Header).region.y == 0 and heading.region.height == 2
+        assert "1,050 segments" in text(app, "#transcript-details")
+        assert "English" in text(app, "#transcript-details") and "Video 43:45" in text(
+            app, "#transcript-details"
+        )
+        assert (
+            view.region.y == details.region.bottom
+            and view.region.bottom == toolbar.region.y
+        )
+        assert footer.region.bottom == 20 and view.region.height >= 8
+        assert reader.query_one("#transcript-video").region.right <= 60
+        assert (
+            max(view.wrapped_document.height, 0) > view.document.line_count
+        )  # long lines wrap
+        assert (
+            view.text.startswith("00:00  Caption number 0000")
+            and "s0001" not in view.text
+        )
+        await pilot.press("down")
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y > 0
+        before = view.scroll_offset.y
+        view.post_message(MouseScrollDown(view, 8, 3, 0, 1, 0, False, False, False))
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y > before
+        await pilot.press("pagedown")
+        await pilot.pause(0.3)
+        assert heading.region.y == 1 and footer.region.bottom == 20
+        anchor = reader._anchor()
+        await pilot.press("t")
+        assert "s0001  00:00:00.000–00:00:02.400" in view.text
+        assert view.document.line_count == 1_050 and "\n\n" not in view.text
+        assert reader._anchor() == anchor
+        await pilot.press("end")
+        await pilot.pause(0.3)
+        at_end = reader._anchor()
+        assert at_end > 1_020
+        await pilot.press("pageup", "up")
+        await pilot.pause(0.3)
+        assert reader._anchor() < at_end
+        await pilot.press("home")
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y == 0
+        await pilot.press("ctrl+f")
+        assert reader.query_one("#transcript-search", Input).has_focus
+        reader.query_one("#transcript-search", Input).value = "unique find TOKEN"
+        await pilot.press("enter")
+        assert "Match 1 of 2" in text(app, "#transcript-match")
+        assert view.selected_text == "Unique FIND token"
+        await pilot.press("f3")
+        assert "Match 2 of 2" in text(app, "#transcript-match")
+        assert view.selection.start[0] == 706
+        await pilot.press("shift+f3")
+        assert view.selection.start[0] == 232
+        await pilot.press("t")
+        assert reader.blocks and reader.blocks[0].prefix == "00:00  "
+        before_resize = view.region.height
+        await pilot.resize_terminal(112, 34)
+        await pilot.pause()
+        assert view.region.height > before_resize and footer.region.bottom == 34
+        await pilot.click("#transcript-video")
+        await pilot.click("#transcript-external")
+        assert isinstance(app.screen, OpenTranscriptScreen)
+        await pilot.click("#note-confirm")
+        assert isinstance(app.screen, TranscriptReader)
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen)
+        assert (
+            table.cursor_row == 1
+            and app.screen.selection().source_id == result["source_id"]
+        )
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+    assert loads == [result["source_id"]]
+    assert commands == [["/fake/open", str(saved / "transcript.md")]]
+    assert opened == [url]
+    assert snapshot == {
+        p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in saved.iterdir()
+    }
+
+
+def test_library_language_and_safe_batch_selection_in_a_narrow_terminal(
+    tmp_path, monkeypatch
+):
+    import socket
+
+    from textual.containers import VerticalScroll
+
+    from knowquarry.library_manage_ui import (
+        CheckList,
+        ChooseTranscripts,
+        ConfirmRemoval,
+    )
+
+    app, workspace = queue_app(tmp_path)
+    title = "Same long recording title for both language variants — longer than the whole terminal"
+
+    def source(i, language, title=title):
+        return archive.store(
+            workspace.resolve(),
+            f"Synthetic caption number {i}.".encode(),
+            {
+                "format": ".txt",
+                "title": title,
+                "language": language,
+                "caption_type": "auto",
+            },
+        )["source_id"]
+
+    ar = [
+        source(
+            i,
+            "ar",
+            title
+            if i == 0
+            else f"Workshop transcript {i:02} — another synthetic title",
+        )
+        for i in range(24)
+    ]
+    en = source(24, "en")
+    fr = source(25, "fr")
+    unknown = source(26, None)
+
+    def bundle(sid, key):
+        directory = workspace / "analyses" / sid[6:] / (key * 64)
+        archive.publish(
+            directory,
+            {
+                "learning-notes.md": b"Synthetic note",
+                "analysis.json": b"{}",
+                "manifest.json": b'{"runtime":"offline"}',
+                "validation.json": b"{}",
+            },
+        )
+        return directory
+
+    removed_notes = [bundle(ar[0], "a"), bundle(ar[0], "b"), bundle(ar[1], "a")]
+    kept_notes = [bundle(en, "c"), bundle(fr, "d")]
+    collection.subscribe(workspace.resolve(), "@example", collection.Preferences())
+    with weekly.workspace_state(workspace.resolve()) as db, db:
+        db.execute("UPDATE subscriptions SET checkpoint='2026-12-17'")
+
+    def snapshot():
+        return {
+            p.relative_to(workspace): p.read_bytes()
+            for p in workspace.rglob("*")
+            if p.is_file()
+        }
+
+    before = snapshot()
+    monkeypatch.setattr(socket, "create_connection", never)
+    monkeypatch.setattr(collection, "collect", never)
+    monkeypatch.setattr(youtube, "acquire", never)
+    monkeypatch.setattr(services, "analyze_source", never)
+
+    async def open_batch(app, pilot):
+        await pilot.pause(0.25)
+        await pilot.click("#library-more")
+        button = app.screen.query_one("#library-delete-many")
+        button.scroll_visible(immediate=True)
+        await pilot.pause()
+        assert await pilot.click(button)
+        assert isinstance(app.screen, ChooseTranscripts)
+        assert app.screen.selected == set()
+        return app.screen.query_one("#batch-language", Select)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        library = app.screen
+        table = library.query_one(DataTable)
+        language = library.query_one("#library-language", Select)
+        assert language.value == "" and table.row_count == 27
+        assert [str(table.get_row_at(i)[0]) for i in range(4)] == [
+            "ar",
+            "en",
+            "fr",
+            "Unknown",
+        ]
+        assert str(table.get_row_at(0)[1]).endswith("…")
+        assert str(table.get_row_at(0)[1]) == str(table.get_row_at(1)[1])
+        for tag, size, label in (
+            ("en", 1, "English (1)"),
+            ("ar", 24, "Arabic (24)"),
+            ("fr", 1, "French (1)"),
+            ("und", 1, "Unknown (1)"),
+        ):
+            language.value = tag
+            await pilot.pause()
+            assert table.row_count == size
+            assert (
+                label.replace(" ", "&#160;") in app.export_screenshot()
+                or label.replace(" ", "\u00a0") in app.export_screenshot()
+            )
+        language.value = ""
+        await pilot.pause()
+        narrow_title = str(table.get_row_at(0)[1])
+        await pilot.resize_terminal(92, 24)
+        await pilot.pause()
+        assert len(str(table.get_row_at(0)[1])) > len(narrow_title)
+        await pilot.resize_terminal(60, 20)
+        await pilot.pause()
+        assert table.max_scroll_x == 0
+
+        choice = await open_batch(app, pilot)
+        rows = app.screen.query_one(CheckList)
+        assert "[ ] ar" in str(rows.get_option_at_index(0).prompt)
+        assert "[ ] en" in str(rows.get_option_at_index(1).prompt)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        assert app.screen.selected == set(ar)
+        assert "[✓] ar" in str(rows.get_option_at_index(0).prompt)
+        choice.value = "en"
+        await pilot.pause()
+        assert "24 selected · 24 hidden" in text(app, "#batch-count")
+        assert await pilot.click(rows, offset=(1, 0))
+        assert app.screen.selected == set(ar) | {en}
+        await pilot.click("#library-clear-selection")
+        assert app.screen.selected == set() and "0 selected" in text(
+            app, "#batch-count"
+        )
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen) and snapshot() == before
+
+        choice = await open_batch(app, pilot)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        choice.value = "en"
+        await pilot.pause()
+        await pilot.pause(0.25)
+        await pilot.click("#library-select-visible")
+        await pilot.click("#library-multi-review")
+        assert isinstance(app.screen, ConfirmRemoval)
+        assert "Transcripts: 25 · Saved analysis bundles: 4" in text(
+            app, "#removal-counts"
+        )
+        detail = text(app, "#removal-detail")
+        assert (
+            "Arabic (24)" in detail
+            and "English (1)" in detail
+            and f"en · {title}" in detail
+        )
+        assert app.screen.query_one("#removal-items", VerticalScroll).max_scroll_y > 0
+        assert app.screen.query_one("#library-keep").has_focus
+        assert app.screen.query_one("#library-confirm-removal").region.bottom <= 20
+        await pilot.press("enter")  # The default keeps items.
+        assert isinstance(app.screen, LibraryScreen) and snapshot() == before
+
+        choice = await open_batch(app, pilot)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        await pilot.click("#library-multi-review")
+        assert "Transcripts: 24 · Saved analysis bundles: 3" in text(
+            app, "#removal-counts"
+        )
+        await pilot.click("#library-confirm-removal")
+        assert table.row_count == 3
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+    assert {s.source_id for s in services.list_sources(workspace)} == {en, fr, unknown}
+    assert all(not path.exists() for path in removed_notes)
+    assert all(path.is_dir() for path in kept_notes)
+    assert all(
+        (workspace / rel).read_bytes() == data
+        for rel, data in before.items()
+        if any(key in rel.parts for key in (en[6:], fr[6:], unknown[6:]))
+    )
+    assert services.list_subscriptions(workspace)[0]["checkpoint"] == "2026-12-17"
+    assert (
+        len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 3
+    )
+
+
+def test_removal_rejects_an_analysis_added_after_review(tmp_path):
+    workspace = tmp_path.resolve()
+    sid = archive.store(
+        workspace,
+        b"Transcript to review.",
+        {"format": ".txt", "title": "Reviewed", "language": "ar"},
+    )["source_id"]
+    collection.subscribe(workspace, "@example", collection.Preferences())
+    reviewed = services.preview_source_removal(workspace, [sid])
+    assert not reviewed[0].analyses
+    note = workspace / "analyses" / sid[6:] / ("a" * 64)
+    archive.publish(note, {"learning-notes.md": b"New note"})
+    state = (workspace / "weekly.sqlite3").read_bytes()
+    with pytest.raises(Failure, match="selection changed"):
+        services.remove_sources(workspace, [sid], reviewed=reviewed)
+    assert services.list_sources(workspace)[0].source_id == sid and note.is_dir()
+    assert not (workspace / ".trash").exists()
+    assert (workspace / "weekly.sqlite3").read_bytes() == state

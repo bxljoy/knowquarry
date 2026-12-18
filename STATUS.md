@@ -1,4 +1,4 @@
-# Usability · M2 Library and weekly Queue
+# v0.2.0 · feature freeze and release stabilization
 
 **Interactive experience approved on 2026-12-16.** The plan is `uv tool install knowquarry`, then `knowquarry`, which opens a setup wizard and then a dashboard built with Textual. The existing CLI stays. See the [interactive experience](docs/UX_PROPOSAL.md).
 
@@ -6,7 +6,9 @@ M0 [source access research](research/source-access.md) and [ADR 0006](docs/adr/0
 
 M1 adds the setup wizard, `~/.config/knowquarry/config.toml`, environment and Codex sign-in detection, and a minimal dashboard. Textual is now a runtime dependency. Offline CI drives the UI headlessly and installs the built wheel in a clean environment on Linux (Python 3.11 and 3.12) and macOS. No model calls.
 
-The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Its Queue view shows saved offline jobs, attempts and failures, opens their notes, and requeues failed or waiting profiles without starting work. M3.1 single-video YouTube subtitle acquisition passed an authorized live smoke test in a scratch workspace. M3.2 adds the CLI subscription and Scan & Collect path; the subscription TUI is M3.3. Model-backed batches remain in M4.
+The Library imports local transcripts, runs offline previews, and opens archived Markdown notes. It supports single-source Codex or Claude Code analysis with explicit consent and elapsed-time progress. Its Queue view shows saved offline jobs, attempts and failures, opens their notes, and requeues failed or waiting profiles without starting work. M3.1 single-video YouTube subtitle acquisition passed an authorized live smoke test in a scratch workspace. M3.2 adds the CLI subscription and Scan & Collect path. M3.3 adds subscription management and cancellable Scan & Collect to the TUI, with an explicit authorization for the whole scope and direct access to readable transcripts in the Library. The maintainer reported all [nine manual M3 acceptance checks](docs/IMPLEMENTATION_PLAN.md#v020--manual-acceptance-and-feature-freeze) passed on [PR #29](https://github.com/bxljoy/knowquarry/pull/29). The only pending product acceptance is the targeted Library language and deletion retest. Keep the PR open until that passes; merge and release remain separate approvals.
+
+**Feature scope is frozen.** Stabilization is limited to release-blocking correctness, data-loss, security, and core usability fixes. Initial yt-dlp discovery can require broad enumeration and individual date checks; incomplete coverage is reported and does not advance the checkpoint. Automatic captions may be inaccurate. Workspace Trash supports manual file restoration, not complete restoration of Queue or acquisition state in the app. Batch AI analysis (M4), scheduled collection (M5), and additional Library filters, sorting, and advanced management are deferred.
 
 # Phase 4 · merged
 
