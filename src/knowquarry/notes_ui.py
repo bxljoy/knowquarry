@@ -34,6 +34,18 @@ class OpenNoteScreen(ModalScreen[str | None]):
     OpenNoteScreen Button { width: 1fr; min-width: 0; margin-right: 1; }
     """
 
+    document_name = "learning note"
+    disclosure = "Open the archived Markdown file, which may use the older citation-heavy format. To read the clean version, return to the reader."
+
+    def open_document(self, *args):
+        return services.open_note(*args)
+
+    def reveal_document(self, *args):
+        return services.reveal_note(*args)
+
+    def document_path(self, *args):
+        return services.note_path(*args)
+
     def __init__(self, workspace, path):
         super().__init__()
         self.workspace = workspace
@@ -44,11 +56,9 @@ class OpenNoteScreen(ModalScreen[str | None]):
         preferred = self.app.config.note_editor
         available = preferred in {editor for _, editor in choices}
         with Vertical():
-            yield Label("Open learning note with…", classes="title")
+            yield Label(f"Open {self.document_name} with…", classes="title")
             with VerticalScroll():
-                yield Static(
-                    "Open the archived Markdown file, which may use the older citation-heavy format. To read the clean version, return to the reader."
-                )
+                yield Static(self.disclosure)
                 yield Select(
                     choices,
                     value=preferred if available else "system",
@@ -66,7 +76,11 @@ class OpenNoteScreen(ModalScreen[str | None]):
                 yield Button("Copy path", id="note-copy")
             with Horizontal():
                 yield Button("Cancel", id="note-cancel")
-                yield Button("Open note", id="note-confirm", variant="primary")
+                yield Button(
+                    "Open file" if self.document_name == "transcript" else "Open note",
+                    id="note-confirm",
+                    variant="primary",
+                )
 
     def on_mount(self):
         self.query_one("#note-cancel", Button).focus()
@@ -85,9 +99,9 @@ class OpenNoteScreen(ModalScreen[str | None]):
         editor = self.query_one("#note-editor", Select).value
         try:
             if editor == "system":
-                services.open_note(self.workspace, self.path)
+                self.open_document(self.workspace, self.path)
             else:
-                services.open_note(self.workspace, self.path, editor)
+                self.open_document(self.workspace, self.path, editor)
         except Failure as exc:
             self.show(str(exc))
         except OSError:
@@ -111,25 +125,25 @@ class OpenNoteScreen(ModalScreen[str | None]):
                         "Asked the editor to open the note, but could not save your preference."
                     )
                     return
-            self.dismiss("Asked the editor to open the learning note.")
+            self.dismiss(f"Asked the editor to open the {self.document_name}.")
 
     @on(Button.Pressed, "#note-reveal")
     def reveal(self):
         try:
-            services.reveal_note(self.workspace, self.path)
+            self.reveal_document(self.workspace, self.path)
         except Failure as exc:
             self.show(str(exc))
         except OSError:
             self.show("Could not open the file browser. Use Copy path instead.")
         else:
-            self.dismiss("Asked the file browser to show the learning note.")
+            self.dismiss(f"Asked the file browser to show the {self.document_name}.")
 
     @on(Button.Pressed, "#note-copy")
     def copy(self):
         try:
-            path = services.note_path(self.workspace, self.path)
+            path = self.document_path(self.workspace, self.path)
         except (Failure, OSError):
-            self.show("The archived note is unavailable.")
+            self.show(f"The archived {self.document_name} is unavailable.")
         else:
             self.app.copy_to_clipboard(str(path))
             self.show(f"Note path sent to the terminal clipboard:\n{path}")
@@ -248,38 +262,6 @@ class EvidenceScreen(Screen):
     @on(Button.Pressed, "#evidence-back")
     def action_back(self):
         self.dismiss()
-
-
-class TranscriptReader(EvidenceScreen):
-    """Display an archived transcript without requiring a saved analysis."""
-
-    def __init__(self, workspace, source_id):
-        super().__init__(workspace, None)
-        self.source_id = source_id
-
-    def compose(self) -> ComposeResult:
-        yield Header()
-        with VerticalScroll():
-            yield Label("Archived transcript", classes="title")
-            yield Static("Reading transcript…", id="transcript-status", markup=False)
-            yield Markdown(id="reading-transcript", open_links=False)
-        with Horizontal():
-            yield Button("Back", id="evidence-back")
-        yield Footer()
-
-    @work
-    async def load_evidence(self):
-        status = self.query_one("#transcript-status", Static)
-        try:
-            text = await asyncio.to_thread(
-                services.read_transcript, self.workspace, self.source_id
-            )
-        except (Failure, OSError, ValueError, AttributeError):
-            status.update("Could not read the archived transcript.")
-            return
-        await self.query_one(Markdown).update(text)
-        status.display = False
-        self.query_one(VerticalScroll).focus()
 
 
 class OriginalTranscript(EvidenceScreen):

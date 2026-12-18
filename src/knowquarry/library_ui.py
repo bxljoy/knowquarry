@@ -28,11 +28,12 @@ from textual.widgets import (
 from . import services, youtube
 from .archive import Failure
 from .library_manage_ui import ChooseTranscripts, ConfirmRemoval
-from .notes_ui import EvidenceScreen, NoteReader, TranscriptReader
+from .notes_ui import EvidenceScreen, NoteReader
 from .queue_ui import QueueScreen
 from .subscriptions_ui import SubscriptionsScreen
 from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen, ready
+from .transcript_ui import TranscriptReader
 
 
 def source_label(title):

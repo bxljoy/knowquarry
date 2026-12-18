@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -255,10 +255,46 @@ def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
         )
 
 
-def read_transcript(workspace, source_id):
-    root = workspace_root(workspace)
-    folder = inside(root, "sources", "local", _source_key(source_id))
-    return checked_bundle(folder, "transcript.md")["transcript.md"].decode("utf-8")
+def transcript_folder(workspace, source_id):
+    return inside(workspace_root(workspace), "sources", "local", _source_key(source_id))
+
+
+def transcript_path(workspace, source_id):
+    folder = transcript_folder(workspace, source_id)
+    checked_bundle(folder, "transcript.md")
+    return inside(folder, "transcript.md")
+
+
+def recorded_video_duration(workspace, video):
+    """Use a verified acquisition's cached duration if the archive lacks it."""
+    vid, channel = video.get("id"), video.get("channel_id")
+    if (
+        video.get("provider") != "youtube"
+        or not isinstance(vid, str)
+        or not isinstance(channel, str)
+    ):
+        return None
+    try:
+        state = inside(workspace_root(workspace), "weekly.sqlite3")
+        if not state.is_file():
+            return None
+        with closing(
+            sqlite3.connect(state.as_uri() + "?mode=ro", uri=True, timeout=0.15)
+        ) as db:
+            rows = db.execute(
+                """SELECT i.facts FROM collection_items AS i JOIN subscriptions AS s ON s.url = i.subscription
+                                WHERE i.video_id=? AND s.channel_id=? AND i.state='acquired'""",
+                (vid, channel),
+            )
+            durations = {
+                seconds
+                for (facts,) in rows
+                if type(seconds := json.loads(facts).get("duration")) in (int, float)
+                and 0 < seconds < float("inf")
+            }
+    except (Failure, OSError, sqlite3.Error, ValueError, AttributeError):
+        return None  # Optional metadata: an unavailable cache must not block reading.
+    return next(iter(durations)) if len(durations) == 1 else None
 
 
 def list_sources(workspace):
@@ -426,23 +462,37 @@ def _launch_note_command(argv):
     )
 
 
-def open_note(workspace, path, editor="system"):
-    path = note_path(workspace, path)
+def _open_markdown(path, editor):
     command = _note_command(editor)
     if not command:
         raise Failure(
-            "That note opener isn't available. Choose another or copy the path."
+            "That Markdown opener isn't available. Choose another or copy the path."
         )
     _launch_note_command([*command, str(path)])
 
 
-def reveal_note(workspace, path):
-    path = note_path(workspace, path)
+def open_note(workspace, path, editor="system"):
+    _open_markdown(note_path(workspace, path), editor)
+
+
+def open_transcript(workspace, source_id, editor="system"):
+    _open_markdown(transcript_path(workspace, source_id), editor)
+
+
+def _reveal_markdown(path):
     command = _note_command("system")
     if not command:
         raise Failure("No system file browser found. Copy the path instead.")
     args = ["-R", str(path)] if sys.platform == "darwin" else [str(path.parent)]
     _launch_note_command([*command, *args])
+
+
+def reveal_note(workspace, path):
+    _reveal_markdown(note_path(workspace, path))
+
+
+def reveal_transcript(workspace, source_id):
+    _reveal_markdown(transcript_path(workspace, source_id))
 
 
 def _source_key(source_id):

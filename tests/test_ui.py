@@ -18,10 +18,10 @@ from textual.widgets import (
     DataTable,
     DirectoryTree,
     Input,
-    Markdown,
     RadioButton,
     Select,
     Static,
+    TextArea,
 )
 
 from knowquarry import (
@@ -46,7 +46,6 @@ from knowquarry.notes_ui import (
     EvidenceScreen,
     NoteReader,
     OpenNoteScreen,
-    TranscriptReader,
 )
 from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
@@ -57,6 +56,7 @@ from knowquarry.subscriptions_ui import (
     SubscriptionsScreen,
 )
 from knowquarry.tools_ui import YouTubeSetupScreen
+from knowquarry.transcript_ui import TranscriptReader
 from knowquarry.ui import (
     ConfirmReplace,
     DashboardScreen,
@@ -1654,7 +1654,7 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
         await app.workers.wait_for_complete()
         assert (
             "Collected caption text."
-            in app.screen.query_one("#reading-transcript", Markdown).source
+            in app.screen.query_one("#reading-transcript", TextArea).text
         )
 
     asyncio.run(drive(app, steps))
@@ -1807,3 +1807,171 @@ def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path)
     assert (
         len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 1
     )
+
+
+def test_transcript_reader_full_height_local_navigation_modes_and_restart_of_selection(
+    tmp_path, monkeypatch
+):
+    import socket
+
+    from textual.events import MouseScrollDown
+    from textual.widgets import Footer, Header
+
+    from knowquarry import transcript_view
+    from knowquarry.transcript_ui import OpenTranscriptScreen
+
+    app, workspace = queue_app(tmp_path)
+    archive.store(
+        workspace.resolve(),
+        b"An unrelated archived source.",
+        {"format": ".txt", "title": "A different source"},
+    )
+    title = "Workshop on robust terminal applications — reading a long archive title in a narrow terminal"
+    body = {
+        "segments": [
+            {
+                "startMs": i * 2_500,
+                "endMs": i * 2_500 + 2_400,
+                "text": f"Caption number {i:04d} in its original words. "
+                + ("Unique FIND token. " if i in (232, 706) else "")
+                + (
+                    "A very long line " + "of detail " * 30 + "which wraps. "
+                    if i == 0
+                    else ""
+                ),
+            }
+            for i in range(1_050)
+        ]
+    }
+    url = youtube.watch_url("GURwzKssTnk")
+    result = archive.store(
+        workspace.resolve(),
+        json.dumps(body).encode(),
+        {
+            "format": ".json",
+            "title": title,
+            "language": "en",
+            "caption_type": "auto",
+            "video": {
+                "channel": "Example Research Workshop",
+                "duration_seconds": 2625,
+                "url": url,
+            },
+        },
+    )
+    saved = Path(result["directory"])
+    snapshot = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in saved.iterdir()}
+    original_read = transcript_view.read
+    loads, opened, commands = [], [], []
+
+    def read_once(root, sid):
+        loads.append(sid)
+        return original_read(root, sid)
+
+    monkeypatch.setattr(transcript_view, "read", read_once)
+    monkeypatch.setattr(services, "analyze_source", never)
+    monkeypatch.setattr(services, "acquire_video", never)
+    monkeypatch.setattr(youtube, "acquire", never)
+    monkeypatch.setattr(socket, "create_connection", never)
+    monkeypatch.setattr(app, "open_url", opened.append)
+    monkeypatch.setattr(
+        services,
+        "_note_command",
+        lambda editor: ["/fake/open"] if editor == "system" else None,
+    )
+    monkeypatch.setattr(services, "_launch_note_command", commands.append)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        table = app.screen.query_one(DataTable)
+        table.move_cursor(row=1)
+        await pilot.pause()
+        await pilot.click("#library-read")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        reader = app.screen
+        assert isinstance(reader, TranscriptReader)
+        view = reader.viewport
+        heading = reader.query_one("#transcript-title")
+        details = reader.query_one("#transcript-details")
+        toolbar = reader.query_one("#transcript-actions")
+        footer = reader.query_one(Footer)
+        assert reader.query_one(Header).region.y == 0 and heading.region.height == 2
+        assert "1,050 segments" in text(app, "#transcript-details")
+        assert "English" in text(app, "#transcript-details") and "Video 43:45" in text(
+            app, "#transcript-details"
+        )
+        assert (
+            view.region.y == details.region.bottom
+            and view.region.bottom == toolbar.region.y
+        )
+        assert footer.region.bottom == 20 and view.region.height >= 8
+        assert reader.query_one("#transcript-video").region.right <= 60
+        assert (
+            max(view.wrapped_document.height, 0) > view.document.line_count
+        )  # long lines wrap
+        assert (
+            view.text.startswith("00:00  Caption number 0000")
+            and "s0001" not in view.text
+        )
+        await pilot.press("down")
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y > 0
+        before = view.scroll_offset.y
+        view.post_message(MouseScrollDown(view, 8, 3, 0, 1, 0, False, False, False))
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y > before
+        await pilot.press("pagedown")
+        await pilot.pause(0.3)
+        assert heading.region.y == 1 and footer.region.bottom == 20
+        anchor = reader._anchor()
+        await pilot.press("t")
+        assert "s0001  00:00:00.000–00:00:02.400" in view.text
+        assert view.document.line_count == 1_050 and "\n\n" not in view.text
+        assert reader._anchor() == anchor
+        await pilot.press("end")
+        await pilot.pause(0.3)
+        at_end = reader._anchor()
+        assert at_end > 1_020
+        await pilot.press("pageup", "up")
+        await pilot.pause(0.3)
+        assert reader._anchor() < at_end
+        await pilot.press("home")
+        await pilot.pause(0.3)
+        assert view.scroll_offset.y == 0
+        await pilot.press("ctrl+f")
+        assert reader.query_one("#transcript-search", Input).has_focus
+        reader.query_one("#transcript-search", Input).value = "unique find TOKEN"
+        await pilot.press("enter")
+        assert "Match 1 of 2" in text(app, "#transcript-match")
+        assert view.selected_text == "Unique FIND token"
+        await pilot.press("f3")
+        assert "Match 2 of 2" in text(app, "#transcript-match")
+        assert view.selection.start[0] == 706
+        await pilot.press("shift+f3")
+        assert view.selection.start[0] == 232
+        await pilot.press("t")
+        assert reader.blocks and reader.blocks[0].prefix == "00:00  "
+        before_resize = view.region.height
+        await pilot.resize_terminal(112, 34)
+        await pilot.pause()
+        assert view.region.height > before_resize and footer.region.bottom == 34
+        await pilot.click("#transcript-video")
+        await pilot.click("#transcript-external")
+        assert isinstance(app.screen, OpenTranscriptScreen)
+        await pilot.click("#note-confirm")
+        assert isinstance(app.screen, TranscriptReader)
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen)
+        assert (
+            table.cursor_row == 1
+            and app.screen.selection().source_id == result["source_id"]
+        )
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+    assert loads == [result["source_id"]]
+    assert commands == [["/fake/open", str(saved / "transcript.md")]]
+    assert opened == [url]
+    assert snapshot == {
+        p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in saved.iterdir()
+    }
