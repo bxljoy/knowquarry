@@ -2,6 +2,8 @@
 
 import importlib.metadata
 import json
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -60,6 +62,25 @@ assert result["covered"] == 1 and result["coverage"] == "partial"
 # config.dumps is the configuration template, and it must round-trip on a clean install.
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory)
+    # This script runs on the clean wheel and again on the exact PyPI install.
+    command = Path(sys.executable).with_name("knowquarry")
+    env = os.environ | {"HOME": str(home), "XDG_CONFIG_HOME": str(home / "xdg")}
+    for flag in ("--version", "-V"):
+        result = subprocess.run(
+            [str(command), flag],
+            cwd=home,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        assert (result.stdout, result.stderr) == (f"knowquarry {version}\n", ""), result
+    assert not any(home.iterdir()), (
+        "Version commands wrote workspace or configuration files"
+    )
+
     settings = config.Config(workspace=home / "workspace")
     location = home / "config.toml"
     config.save(settings, location)
@@ -72,5 +93,5 @@ with tempfile.TemporaryDirectory() as directory:
         raise AssertionError("Configuration accepted an unrecognized credential field")
 
 print(
-    f"Installed {version}: {len(resources)} bundled files, schemas, and configuration verified"
+    f"Installed {version}: {len(resources)} bundled files, schemas, version flags, and configuration verified"
 )
