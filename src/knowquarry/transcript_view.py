@@ -5,27 +5,9 @@ import math
 from dataclasses import dataclass
 
 from . import archive
+from .languages import language_name
 from .note_render import source_url
 from .services import recorded_video_duration, transcript_folder
-
-LANGUAGE_NAMES = {
-    "ar": "Arabic",
-    "de": "German",
-    "en": "English",
-    "es": "Spanish",
-    "fr": "French",
-    "hi": "Hindi",
-    "it": "Italian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "nl": "Dutch",
-    "pt": "Portuguese",
-    "ru": "Russian",
-    "sv": "Swedish",
-    "uk": "Ukrainian",
-    "vi": "Vietnamese",
-    "zh": "Chinese",
-}
 
 
 def compact_time(ms):
@@ -35,16 +17,6 @@ def compact_time(ms):
 
 def _text(value):
     return " ".join(value.split()) if isinstance(value, str) else ""
-
-
-def _language(value):
-    tag = _text(value)
-    code = tag.lower().split("-")[0]
-    if name := LANGUAGE_NAMES.get(code):
-        return name if tag.lower() == code else f"{name} ({tag})"
-    return (
-        tag if code not in ("", "und", "mul", "zxx", "unknown") else "Language unknown"
-    )
 
 
 @dataclass(frozen=True)
@@ -165,7 +137,7 @@ def read(workspace, source_id):
     publisher = _text(
         video.get("channel") or metadata.get("publisher") or metadata.get("channel")
     )
-    language = _language(metadata.get("language"))
+    language = language_name(metadata.get("language"), unknown="Language unknown")
     captions = {
         "manual": "Manual captions",
         "auto": "Auto captions (may contain errors)",

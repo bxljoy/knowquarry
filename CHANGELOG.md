@@ -6,6 +6,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 - Subscribe to YouTube channels and scan and collect authorized subtitles from the Dashboard or CLI, with filters, incremental checkpoints, and a resumable backlog. Collection never starts AI analysis. The Library groups secondary actions and can read archived transcripts directly.
 - Prefer native English subtitles for new acquisition, with an explicit Original option and no translated or unrelated fallback. Collect in paced batches without repeated approval, and report unverified discovery separately from saved transcripts.
+- Filter the Library and batch-deletion list by subtitle language. Check the selected language variants and associated analysis count before moving anything to recoverable Library Trash. Restoration is manual and does not restore prior database state.
 - Reveal an archive, reacquire subtitles in another language, and move individual notes or selected transcripts and analyses to recoverable Library Trash.
 - Read clean learning notes in a built-in Markdown reader and inspect citations, validation, and run evidence separately. The Library offers Medium reasoning effort and per-run overrides when model support is known.
 - Add opt-in single-source analysis through Codex (ChatGPT login or explicit API-key mode) and Claude Code (API key and a per-run budget).

@@ -488,8 +488,8 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
         assert isinstance(app.screen, LibraryScreen)
         table = app.screen.query_one("#sources", DataTable)
         assert [str(cell) for cell in table.get_row_at(0)] == [
-            "[bold] example",
             "en",
+            "[bold] example",
             "manual",
             "—",
         ]
@@ -1091,8 +1091,8 @@ def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatc
         assert "Nothing was sent" in status
         table = app.screen.query_one("#sources", DataTable)
         assert [str(c) for c in table.get_row_at(0)][:3] == [
-            "Fetched [talk]",
             "en",
+            "Fetched [talk]",
             "auto",
         ]
 
@@ -1789,11 +1789,8 @@ def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path)
             job["source_id"] == ids[first] for job in weekly.snapshot(workspace)
         )
         await menu(app, pilot, "delete-many")
-        from textual.widgets import SelectionList
-
-        selected = app.screen.query_one(SelectionList)
-        selected.select(ids[first]).select(ids[second])
-        await pilot.pause()
+        await pilot.press("space", "down", "space")
+        assert app.screen.selected == {ids[first], ids[second]}
         await pilot.click("#library-multi-review")
         assert app.screen.query_one("#library-confirm-removal")
         await pilot.click("#library-confirm-removal")
@@ -1975,3 +1972,217 @@ def test_transcript_reader_full_height_local_navigation_modes_and_restart_of_sel
     assert snapshot == {
         p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in saved.iterdir()
     }
+
+
+def test_library_language_and_safe_batch_selection_in_a_narrow_terminal(
+    tmp_path, monkeypatch
+):
+    import socket
+
+    from textual.containers import VerticalScroll
+
+    from knowquarry.library_manage_ui import (
+        CheckList,
+        ChooseTranscripts,
+        ConfirmRemoval,
+    )
+
+    app, workspace = queue_app(tmp_path)
+    title = "Same long recording title for both language variants — longer than the whole terminal"
+
+    def source(i, language, title=title):
+        return archive.store(
+            workspace.resolve(),
+            f"Synthetic caption number {i}.".encode(),
+            {
+                "format": ".txt",
+                "title": title,
+                "language": language,
+                "caption_type": "auto",
+            },
+        )["source_id"]
+
+    ar = [
+        source(
+            i,
+            "ar",
+            title
+            if i == 0
+            else f"Workshop transcript {i:02} — another synthetic title",
+        )
+        for i in range(24)
+    ]
+    en = source(24, "en")
+    fr = source(25, "fr")
+    unknown = source(26, None)
+
+    def bundle(sid, key):
+        directory = workspace / "analyses" / sid[6:] / (key * 64)
+        archive.publish(
+            directory,
+            {
+                "learning-notes.md": b"Synthetic note",
+                "analysis.json": b"{}",
+                "manifest.json": b'{"runtime":"offline"}',
+                "validation.json": b"{}",
+            },
+        )
+        return directory
+
+    removed_notes = [bundle(ar[0], "a"), bundle(ar[0], "b"), bundle(ar[1], "a")]
+    kept_notes = [bundle(en, "c"), bundle(fr, "d")]
+    collection.subscribe(workspace.resolve(), "@example", collection.Preferences())
+    with weekly.workspace_state(workspace.resolve()) as db, db:
+        db.execute("UPDATE subscriptions SET checkpoint='2026-12-17'")
+
+    def snapshot():
+        return {
+            p.relative_to(workspace): p.read_bytes()
+            for p in workspace.rglob("*")
+            if p.is_file()
+        }
+
+    before = snapshot()
+    monkeypatch.setattr(socket, "create_connection", never)
+    monkeypatch.setattr(collection, "collect", never)
+    monkeypatch.setattr(youtube, "acquire", never)
+    monkeypatch.setattr(services, "analyze_source", never)
+
+    async def open_batch(app, pilot):
+        await pilot.pause(0.25)
+        await pilot.click("#library-more")
+        button = app.screen.query_one("#library-delete-many")
+        button.scroll_visible(immediate=True)
+        await pilot.pause()
+        assert await pilot.click(button)
+        assert isinstance(app.screen, ChooseTranscripts)
+        assert app.screen.selected == set()
+        return app.screen.query_one("#batch-language", Select)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        library = app.screen
+        table = library.query_one(DataTable)
+        language = library.query_one("#library-language", Select)
+        assert language.value == "" and table.row_count == 27
+        assert [str(table.get_row_at(i)[0]) for i in range(4)] == [
+            "ar",
+            "en",
+            "fr",
+            "Unknown",
+        ]
+        assert str(table.get_row_at(0)[1]).endswith("…")
+        assert str(table.get_row_at(0)[1]) == str(table.get_row_at(1)[1])
+        for tag, size, label in (
+            ("en", 1, "English (1)"),
+            ("ar", 24, "Arabic (24)"),
+            ("fr", 1, "French (1)"),
+            ("und", 1, "Unknown (1)"),
+        ):
+            language.value = tag
+            await pilot.pause()
+            assert table.row_count == size
+            assert (
+                label.replace(" ", "&#160;") in app.export_screenshot()
+                or label.replace(" ", "\u00a0") in app.export_screenshot()
+            )
+        language.value = ""
+        await pilot.pause()
+        narrow_title = str(table.get_row_at(0)[1])
+        await pilot.resize_terminal(92, 24)
+        await pilot.pause()
+        assert len(str(table.get_row_at(0)[1])) > len(narrow_title)
+        await pilot.resize_terminal(60, 20)
+        await pilot.pause()
+        assert table.max_scroll_x == 0
+
+        choice = await open_batch(app, pilot)
+        rows = app.screen.query_one(CheckList)
+        assert "[ ] ar" in str(rows.get_option_at_index(0).prompt)
+        assert "[ ] en" in str(rows.get_option_at_index(1).prompt)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        assert app.screen.selected == set(ar)
+        assert "[✓] ar" in str(rows.get_option_at_index(0).prompt)
+        choice.value = "en"
+        await pilot.pause()
+        assert "24 selected · 24 hidden" in text(app, "#batch-count")
+        assert await pilot.click(rows, offset=(1, 0))
+        assert app.screen.selected == set(ar) | {en}
+        await pilot.click("#library-clear-selection")
+        assert app.screen.selected == set() and "0 selected" in text(
+            app, "#batch-count"
+        )
+        await pilot.press("escape")
+        assert isinstance(app.screen, LibraryScreen) and snapshot() == before
+
+        choice = await open_batch(app, pilot)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        choice.value = "en"
+        await pilot.pause()
+        await pilot.pause(0.25)
+        await pilot.click("#library-select-visible")
+        await pilot.click("#library-multi-review")
+        assert isinstance(app.screen, ConfirmRemoval)
+        assert "Transcripts: 25 · Saved analysis bundles: 4" in text(
+            app, "#removal-counts"
+        )
+        detail = text(app, "#removal-detail")
+        assert (
+            "Arabic (24)" in detail
+            and "English (1)" in detail
+            and f"en · {title}" in detail
+        )
+        assert app.screen.query_one("#removal-items", VerticalScroll).max_scroll_y > 0
+        assert app.screen.query_one("#library-keep").has_focus
+        assert app.screen.query_one("#library-confirm-removal").region.bottom <= 20
+        await pilot.press("enter")  # The default keeps items.
+        assert isinstance(app.screen, LibraryScreen) and snapshot() == before
+
+        choice = await open_batch(app, pilot)
+        choice.value = "ar"
+        await pilot.pause()
+        await pilot.click("#library-select-visible")
+        await pilot.click("#library-multi-review")
+        assert "Transcripts: 24 · Saved analysis bundles: 3" in text(
+            app, "#removal-counts"
+        )
+        await pilot.click("#library-confirm-removal")
+        assert table.row_count == 3
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+    assert {s.source_id for s in services.list_sources(workspace)} == {en, fr, unknown}
+    assert all(not path.exists() for path in removed_notes)
+    assert all(path.is_dir() for path in kept_notes)
+    assert all(
+        (workspace / rel).read_bytes() == data
+        for rel, data in before.items()
+        if any(key in rel.parts for key in (en[6:], fr[6:], unknown[6:]))
+    )
+    assert services.list_subscriptions(workspace)[0]["checkpoint"] == "2026-12-17"
+    assert (
+        len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 3
+    )
+
+
+def test_removal_rejects_an_analysis_added_after_review(tmp_path):
+    workspace = tmp_path.resolve()
+    sid = archive.store(
+        workspace,
+        b"Transcript to review.",
+        {"format": ".txt", "title": "Reviewed", "language": "ar"},
+    )["source_id"]
+    collection.subscribe(workspace, "@example", collection.Preferences())
+    reviewed = services.preview_source_removal(workspace, [sid])
+    assert not reviewed[0].analyses
+    note = workspace / "analyses" / sid[6:] / ("a" * 64)
+    archive.publish(note, {"learning-notes.md": b"New note"})
+    state = (workspace / "weekly.sqlite3").read_bytes()
+    with pytest.raises(Failure, match="selection changed"):
+        services.remove_sources(workspace, [sid], reviewed=reviewed)
+    assert services.list_sources(workspace)[0].source_id == sid and note.is_dir()
+    assert not (workspace / ".trash").exists()
+    assert (workspace / "weekly.sqlite3").read_bytes() == state

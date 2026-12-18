@@ -3,14 +3,67 @@
 import json
 import sqlite3
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import weekly
-from .archive import Failure, checked_bundle, encode, inside
+from .archive import Failure, checked_bundle, digest, encode, inside
+
+
+@dataclass(frozen=True)
+class RemovalItem:
+    source_id: str
+    title: str
+    language: str | None
+    fingerprint: str
+    analyses: tuple[str, ...]
+
+
+def preview_removal(root, source_ids):
+    items = []
+    for sid in dict.fromkeys(source_ids):
+        source = inside(root, "sources", "local", sid[6:])
+        if not source.is_dir():
+            raise Failure(
+                "A selected transcript is no longer available. Refresh the Library."
+            )
+        raw = checked_bundle(source, "metadata.json")["metadata.json"]
+        meta = json.loads(raw)
+        if meta.get("source_id") != sid or not isinstance(meta.get("title"), str):
+            raise Failure(
+                "Could not verify a selected transcript. No items were moved."
+            )
+        group = inside(root, "analyses", sid[6:])
+        bundles = (
+            tuple(
+                sorted(
+                    item.name
+                    for item in group.iterdir()
+                    if len(item.name) == 64
+                    and all(c in "0123456789abcdef" for c in item.name)
+                    and inside(group, item.name).is_dir()
+                )
+            )
+            if group.is_dir()
+            else ()
+        )
+        language = meta.get("language")
+        items.append(
+            RemovalItem(
+                sid,
+                meta["title"],
+                language if isinstance(language, str) else None,
+                digest(raw),
+                bundles,
+            )
+        )
+    return tuple(items)
+
+
 from .runtime import RuntimeFailure, exclusive_run
 
 
-def move_to_trash(root, *, source_ids=(), note=None):
+def move_to_trash(root, *, source_ids=(), note=None, reviewed=None):
     # Callers validate and resolve source IDs and notes before taking writer locks.
     source_ids = tuple(dict.fromkeys(source_ids))
     if bool(source_ids) == bool(note):
@@ -26,7 +79,7 @@ def move_to_trash(root, *, source_ids=(), note=None):
             weekly.workspace_state(root) as db,
             exclusive_run(root, "Library", message="Wait for analysis to finish."),
         ):
-            return _move(root, db, source_ids, note)
+            return _move(root, db, source_ids, note, reviewed)
     except RuntimeFailure as exc:
         raise Failure(str(exc)) from None
     except (OSError, sqlite3.Error, ValueError, AttributeError) as exc:
@@ -35,14 +88,16 @@ def move_to_trash(root, *, source_ids=(), note=None):
         ) from exc
 
 
-def _move(root, db, source_ids, note):
+def _move(root, db, source_ids, note, reviewed):
     paths = []
-    for sid in source_ids:
+    planned = preview_removal(root, source_ids)
+    if reviewed is not None and planned != reviewed:
+        raise Failure(
+            "The deletion selection changed. Review it again; nothing was moved."
+        )
+    for item in planned:
+        sid = item.source_id
         source = inside(root, "sources", "local", sid[6:])
-        if not source.is_dir():
-            raise Failure(
-                "A selected transcript is no longer available. Refresh the Library."
-            )
         if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
             linked = {
                 row[0]
@@ -61,9 +116,9 @@ def _move(root, db, source_ids, note):
                         "A selected transcript is shared with another video or a local import. It was kept unchanged."
                     )
         paths.append(source)
-        analyses = inside(root, "analyses", sid[6:])
-        if analyses.exists():
-            paths.append(analyses)
+        paths.extend(
+            inside(root, "analyses", sid[6:], bundle) for bundle in item.analyses
+        )
     if note:
         if not note.is_file():
             raise Failure("The selected learning note is no longer available.")

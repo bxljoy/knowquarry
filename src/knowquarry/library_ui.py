@@ -27,7 +27,16 @@ from textual.widgets import (
 
 from . import services, youtube
 from .archive import Failure
-from .library_manage_ui import ChooseTranscripts, ConfirmRemoval
+from .library_manage_ui import (
+    ALL,
+    ChooseTranscripts,
+    ConfirmRemoval,
+    filtered_sources,
+    language_cell,
+    language_options,
+    language_width,
+    title_text,
+)
 from .notes_ui import EvidenceScreen, NoteReader
 from .queue_ui import QueueScreen
 from .subscriptions_ui import SubscriptionsScreen
@@ -411,7 +420,8 @@ class LibraryScreen(Screen):
     BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
-    LibraryScreen DataTable { height: 1fr; }
+    LibraryScreen DataTable { height: 1fr; overflow-x: hidden; }
+    LibraryScreen #library-language { height: 3; }
     LibraryScreen #library-status { height: auto; margin: 1 0; }
     LibraryScreen .buttons Button { width: auto; min-width: 0; }
     """
@@ -420,6 +430,7 @@ class LibraryScreen(Screen):
         super().__init__()
         self.config = config
         self.sources = []
+        self.visible_sources = []
         self.results = {}
         self.running = None
 
@@ -427,8 +438,12 @@ class LibraryScreen(Screen):
         yield Header()
         with Vertical():
             yield Label("Transcript Library", classes="title")
-            yield Static(
-                "Select a transcript to read it or open a saved learning note."
+            yield Select(
+                language_options([]),
+                value=ALL,
+                allow_blank=False,
+                id="library-language",
+                tooltip="Subtitle language filter",
             )
             yield DataTable(id="sources", cursor_type="row")
             yield Static("", id="library-status", markup=False)
@@ -447,9 +462,6 @@ class LibraryScreen(Screen):
         yield Footer()
 
     def on_mount(self):
-        self.query_one("#sources", DataTable).add_columns(
-            "Title", "Language", "Captions", "Note"
-        )
         self.refresh_sources()
         self.progress = self.set_interval(1, self.show_progress, pause=True)
 
@@ -461,8 +473,8 @@ class LibraryScreen(Screen):
         self.query_one("#library-status", Static).update(text)
 
     def refresh_sources(self, select=None):
-        table = self.query_one("#sources", DataTable)
-        table.clear()
+        chosen = self.selection()
+        selected = select or (chosen.source_id if chosen else None)
         try:
             self.sources = services.list_sources(self.config.workspace)
         except Failure as exc:
@@ -477,27 +489,75 @@ class LibraryScreen(Screen):
                 if self.sources
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
-        for index, source in enumerate(self.sources):
+        control = self.query_one("#library-language", Select)
+        options = language_options(self.sources)
+        current = control.value
+        with control.prevent(Select.Changed):
+            control.set_options(options)
+            if current in {value for _, value in options}:
+                control.value = current
+            if (
+                selected
+                and select
+                and not any(
+                    s.source_id == selected
+                    for s in filtered_sources(self.sources, control.value)
+                )
+            ):
+                control.value = ALL  # Show the newly imported/reacquired archive.
+        self.render_sources(selected)
+
+    @on(Select.Changed, "#library-language")
+    def apply_language(self):
+        source = self.selection()
+        self.render_sources(source.source_id if source else None)
+
+    def on_resize(self):
+        if self.is_mounted:
+            self.apply_language()
+
+    def render_sources(self, select):
+        table = self.query_one("#sources", DataTable)
+        language = self.query_one("#library-language", Select).value
+        self.visible_sources = filtered_sources(self.sources, language)
+        table.clear(columns=True)
+        # Reserve cell padding, the fixed columns, and the vertical scrollbar.
+        lang_width = language_width(self.sources)
+        title_width = max(5, self.size.width - 4 - lang_width - 8 - 12 - 8 - 2)
+        table.add_column("Language", width=lang_width)
+        table.add_column("Title", width=title_width)
+        table.add_column("Captions", width=8)
+        table.add_column("Note", width=12)
+        target = 0
+        for index, source in enumerate(self.visible_sources):
             result = self.note_for(source)
             note = (
                 ("Partial note" if result.coverage == "partial" else "Ready")
                 if result
                 else "—"
             )
+            title = Text(title_text(source.title))
+            title.truncate(title_width, overflow="ellipsis")
+            lang = Text(language_cell(source.language))
+            lang.truncate(lang_width, overflow="ellipsis")
             table.add_row(
-                Text(source.title),
-                Text(source.language),
+                lang,
+                title,
                 source.caption_type,
                 Text(note),
                 key=source.source_id,
             )
             if source.source_id == select:
-                table.move_cursor(row=index)
+                target = index
+        if self.visible_sources:
+            table.move_cursor(row=target)
         self.update_buttons()
 
     def selection(self):
         row = self.query_one("#sources", DataTable).cursor_row
-        return self.sources[row] if 0 <= row < len(self.sources) else None
+        return (
+            self.visible_sources[row] if 0 <= row < len(self.visible_sources) else None
+        )
 
     def note_for(self, source):
         return self.results.get(source.source_id, source.note)
@@ -505,6 +565,9 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
+        self.query_one("#library-language", Select).disabled = (
+            self.busy or not self.sources
+        )
         for action in ("add", "more"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-read", Button).disabled = self.busy or source is None
@@ -642,23 +705,26 @@ class LibraryScreen(Screen):
 
     def review_deletion(self, ids):
         if ids:
-            titles = [
-                f"{source_label(source.title)} · {source.language}"
-                for source in self.sources
-                if source.source_id in ids
-            ]
+            try:
+                reviewed = services.preview_source_removal(self.config.workspace, ids)
+            except Failure as exc:
+                self.status(str(exc))
+                return
             self.app.push_screen(
-                ConfirmRemoval(titles), lambda ok: self.apply_removal(ok, ids)
+                ConfirmRemoval(reviewed),
+                lambda ok: self.apply_removal(ok, ids, reviewed=reviewed),
             )
 
-    def apply_removal(self, confirmed, ids, note=None):
+    def apply_removal(self, confirmed, ids, note=None, *, reviewed=None):
         if not confirmed:
             return
         try:
             if note:
                 trash = services.remove_note(self.config.workspace, note)
             else:
-                trash = services.remove_sources(self.config.workspace, ids)
+                trash = services.remove_sources(
+                    self.config.workspace, ids, reviewed=reviewed
+                )
         except (Failure, OSError) as exc:
             self.status(str(exc))
             return

@@ -19,6 +19,7 @@ from pathlib import Path
 from . import claude_code, codex, collection, library_data, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
+from .languages import language_key
 
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKERS = ("sources", "analyses", "weekly.sqlite3", "digests")
@@ -341,7 +342,12 @@ def list_sources(workspace):
         except (Failure, OSError, ValueError, AttributeError):
             continue
     return sorted(
-        sources, key=lambda source: (source.title.casefold(), source.source_id)
+        sources,
+        key=lambda source: (
+            source.title.casefold(),
+            language_key(source.language),
+            source.source_id,
+        ),
     )
 
 
@@ -511,11 +517,23 @@ def reveal_source(workspace, source_id):
     _launch_note_command([*command, str(directory)])
 
 
-def remove_sources(workspace, source_ids):
+def preview_source_removal(workspace, source_ids):
     ids = tuple(source_ids)
     for sid in ids:
         _source_key(sid)
-    return library_data.move_to_trash(workspace_root(workspace), source_ids=ids)
+    try:
+        return library_data.preview_removal(workspace_root(workspace), ids)
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Failure("Could not verify the selected archives for deletion.") from exc
+
+
+def remove_sources(workspace, source_ids, *, reviewed=None):
+    ids = tuple(source_ids)
+    for sid in ids:
+        _source_key(sid)
+    return library_data.move_to_trash(
+        workspace_root(workspace), source_ids=ids, reviewed=reviewed
+    )
 
 
 def source_notes(workspace, source_id):
