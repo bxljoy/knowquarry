@@ -1,8 +1,8 @@
 # KnowQuarry
 
-KnowQuarry is a local-first CLI for archiving transcripts, checking cited study notes, and building a weekly reading index. It preserves original bytes and uses stable segment IDs to link a note to source evidence.
+KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex or Claude Code is optional and requires consent for each transcript.
 
-The **0.1.0 preview** uses a deterministic mock for extractive previews and accepts locally prepared structured study guides. The [release review](docs/RELEASE_REVIEW.md) documents platform coverage, limitations and the full V1 requirements still open.
+**v0.2.0** adds interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
 ## Quick start
 
@@ -14,7 +14,9 @@ On macOS or Linux with Python 3.11 or newer:
 uv tool install knowquarry
 ```
 
-Upgrade with `uv tool upgrade knowquarry`. To pin a version, use `uv tool install 'knowquarry==0.1.0'` (use a fresh install, or uninstall the existing tool first). In an activated Python virtual environment, the equivalents are `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, and `python -m pip install 'knowquarry==0.1.0'`. See the [changelog](CHANGELOG.md) for what each version includes and the [maintainer guide](docs/PUBLISHING.md) for how releases are validated and published.
+To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.2.0'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.2.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
+
+**Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts, notes and weekly jobs. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 
 ### 2. Run the setup wizard
 
@@ -24,7 +26,7 @@ knowquarry setup    # change settings later
 knowquarry doctor   # the same checks as JSON, for scripts
 ```
 
-The wizard checks this computer and asks for a workspace folder, an AI engine, a learning profile, a note language and, optionally, YouTube support. Preferences are saved at the end. Signing in or explicitly approving a yt-dlp installation takes effect immediately. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers subcommands only.
+The wizard checks this computer and asks for a workspace folder, an AI engine, a learning profile, a note language and, optionally, YouTube support. Preferences are saved at the end. Signing in or explicitly approving a yt-dlp installation takes effect immediately.
 
 ### 3. Choose an AI engine (optional)
 
@@ -48,12 +50,12 @@ uv tool upgrade yt-dlp              # upgrade regularly: YouTube changes break o
 `pipx install 'yt-dlp[default]'`, `brew install yt-dlp` or an [official executable](https://github.com/yt-dlp/yt-dlp#installation) also work.
 
 - **JavaScript runtime:** yt-dlp also needs deno 2.3 or later, or Node.js 22 or later. KnowQuarry uses one you already have and never installs Node.js, deno or uv.
-- **Installing from the wizard:** if yt-dlp is missing and uv is available, the wizard, the dashboard dependency button, and **From YouTube** in the Library can run `uv tool install 'yt-dlp[default]'` for you. You see the exact command first and must confirm it. Setup verifies yt-dlp, its JavaScript runtime and EJS automatically, then shows when it is ready or what needs attention.
+- **Installing from the wizard:** if yt-dlp is missing and uv is available, the wizard, the Dashboard’s **YouTube setup** shortcut, and **Add transcripts → Fetch one YouTube video** in the Library can run `uv tool install 'yt-dlp[default]'` for you. You see the exact command first and must confirm it. Setup verifies yt-dlp, its JavaScript runtime and EJS automatically, then shows when it is ready or what needs attention.
 - **What KnowQuarry won't do:** it won't use sudo, change PATH or your shell configuration, upgrade a tool, or replace a yt-dlp you already have.
 
 See [YouTube subtitles](#youtube-subtitles) for what is fetched and the permissions question.
 
-## Interactive mode (source checkout)
+## Transcript Library and learning notes
 
 In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
 
@@ -62,13 +64,13 @@ In a terminal, `knowquarry` opens a short setup wizard the first time. It checks
 - **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials. **Claude Code** reads `ANTHROPIC_API_KEY` from your environment only.
 - **No UI in scripts.** Without a terminal, or with `CI` or `KNOWQUARRY_NO_UI` set, plain `knowquarry` prints help and exits with status 2. Every subcommand works as before.
 
-To try the Library from a source install, choose **Open transcript Library** on the dashboard. Import an authorized local transcript using the file picker or an absolute path, select its row, and choose **Run offline preview**. Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. The preview always uses the extractive mock, even if Settings names a remote engine.
+On the Dashboard, choose **Open Library → Add transcripts → Import a local file**. Select the imported row to read it, or choose **Run offline preview** (under **More actions** when a remote engine is configured). Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. The preview always uses the extractive mock, even if Settings names a remote engine.
 
 For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
 
 With Codex or Claude Code configured, **Analyze with AI** uses the saved model, profile, and output language for the selected transcript. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Codex uses ChatGPT login; Claude Code requires an explicit USD budget for each run. Canceling the prompt sends nothing, and failures are not retried automatically. In the Library, known supported models start at Medium reasoning effort and offer per-run overrides. A provider default or model with unknown support leaves effort to the provider. The requested setting is recorded; effective effort is unknown unless the provider reports it.
 
-Choose **Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
+Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
 ## Get started from source
 
@@ -83,7 +85,7 @@ sh examples/local-week.sh
 
 The demo uses a temporary workspace and prints its index path. Its first run produces a partial extractive preview. The second run reuses the result and leaves the digest unchanged.
 
-To import your own authorized transcript, run the following and use the returned ID. The workspace is the one you configured, or ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before the subcommand to choose a different location.
+To import your own authorized transcript, run the following and use the returned ID. The workspace is the one you configured, or ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before a subcommand to choose a different location.
 
 ```sh
 knowquarry doctor
@@ -143,6 +145,12 @@ The first scan defaults to 30 days (`--lookback 7|14|30`), English subtitles (`-
 The summary separates entries enumerated from videos verified to be in-window and from transcripts collected. A run processes pending work in paced batches after one authorization; the CLI optionally accepts `--limit` to stop early. Canceling keeps completed archives and pending work. Recent TUI runs can resume saved discovery without re-listing the channel. Between complete scans, a bounded recent scan can find new uploads; truncated scans do not advance the checkpoint. Approximate dates only prioritize checks. If yt-dlp cannot establish full coverage or an exact date, the result remains incomplete or unverified. Any access restriction, anti-bot block, or rate limit stops further requests.
 
 **Library → More actions** can reveal an archive folder, reacquire YouTube subtitles in another language, or move a note or selected transcripts and their analyses to the workspace’s `.trash` folder. Reacquiring leaves the old transcript and analyses in place. Removing a learning note keeps its transcript; removing a transcript clears its associated collection and queue references. Shared content used by another video or a local import is not removed by these actions. Removing a subscription keeps its archives.
+
+## Known limitations
+
+- Initial YouTube discovery may need broad enumeration and individual publication-date checks. yt-dlp does not always supply reliable dates or ordering. Incomplete coverage is reported and does not advance the last complete checkpoint. Automatic captions may contain transcription errors.
+- Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
+- Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.0.
 
 ## Local weekly workflow
 
