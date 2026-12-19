@@ -4,13 +4,12 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- Check recent uploads again when their subtitles were not available yet: at most once a day, for 7 days after publication, and only during a collection you start.
+## [0.2.1]
 
 - Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Existing workspaces require no migration.
-
-- Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
-
 - Leave excluded Shorts out of the recent channel listing, so they no longer take places from videos and streams.
+- Check recent uploads again when their subtitles were not available yet: at most once a day, for 7 days after publication, and only during a collection you start.
+- Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
 
 ## [0.2.0]
 
@@ -33,5 +32,6 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 Initial local-first preview. Archive authorized local transcripts, preserve raw bytes and stable segment IDs, generate deterministic mock previews, and validate citations in structured study notes. A manual SQLite-backed weekly queue produces a reading index. The wheel includes the standalone learning skill and profiles.
 
+[0.2.1]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.1.0

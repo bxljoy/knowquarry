@@ -53,7 +53,7 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Add the MIT license and confirm notices and private-data exclusions. PyPI resolution was checked separately. Name assignment awaits the first upload.
 - [x] Document the architecture, ADRs, synthetic demo and evaluation replay, including negative results. Run lint, unit/integration tests and Linux and macOS CI. [Release review](RELEASE_REVIEW.md)
 - [x] Prepare the release workflow and separate trusted-publishing approval for the approved preview scope. [Publishing procedure](PUBLISHING.md)
-- [ ] **Release gate:** merge release prep, configure the pending PyPI publisher, then separately authorize the tag and publisher approval.
+- [x] **Release gate:** merge release prep, configure the pending PyPI publisher, then separately authorize the tag and publisher approval. Published as v0.1.0.
 - [ ] **V1 gate:** satisfy full [release acceptance](SPEC.md#release-acceptance), including runtime and human quality checks. Document scheduler installation when that feature ships.
 
 ## Usability — interactive experience · approved 2026-12-16
@@ -108,11 +108,31 @@ The maintainer reported these nine manual passes on [PR #29](https://github.com/
 
 The maintainer also passed the final targeted Library checks for language visibility, filtering, batch selection, deletion confirmation and safe deletion. PR #29 passed all applicable automated regression and packaging checks, merged with approval at `275126d`, and passed post-merge `main` CI. M3 is complete.
 
-Pending gates: approve the release-preparation PR and its merge, then explicitly approve the tag and publication through the existing [release process](PUBLISHING.md).
+Released on 2026-12-18 through the existing [release process](PUBLISHING.md).
 
-**Known limits.** Initial YouTube discovery may need broad enumeration and per-video publication-date checks because yt-dlp does not guarantee reliable dates or ordering. Report incomplete coverage and keep the last complete checkpoint unchanged. Automatic captions can contain transcription errors. Trash restoration is manual at the filesystem level: restoring a bundle does not recreate the old Queue or acquisition records. There is no in-app restoration, permanent deletion, or automatic purge.
+**Known limits in v0.2.0.** Initial YouTube discovery may need broad enumeration and per-video publication-date checks because yt-dlp does not guarantee reliable dates or ordering. Report incomplete coverage and keep the last complete checkpoint unchanged. Automatic captions can contain transcription errors. Trash restoration is manual at the filesystem level: restoring a bundle does not recreate the old Queue or acquisition records. There is no in-app restoration, permanent deletion, or automatic purge.
 
-**Frozen scope.** Stabilize existing v0.2.0 functionality; allow only release-blocking correctness, data-loss, security, or core usability fixes. Batch AI analysis (M4), scheduled collection (M5), more Library filters or sorting options, advanced knowledge management, additional providers, complete Trash management, and further discovery optimization are deferred.
+**Frozen scope for v0.2.0.** Stabilize existing functionality; allow only release-blocking correctness, data-loss, security, or core usability fixes. Batch AI analysis (M4), scheduled collection (M5), more Library filters or sorting options, advanced knowledge management, additional providers, complete Trash management, and further discovery optimization were deferred. Bounded discovery followed in v0.2.1; the rest remains deferred.
+
+## v0.2.1 · Bounded discovery patch
+
+Ordinary v0.2.0 scans could drain a channel's whole saved backlog. Scans are now bounded and recent-first; older candidates are checked only on request.
+
+| Operation | Listing per channel | Video checks | Soft time limit |
+|---|---|---|---|
+| Scan & Collect, first scan | Up to 100 entries | 80 per channel, 120 total | 25 min |
+| Scan & Collect, routine | Up to 100 entries | 12 per channel, 24 total | 5 min |
+| Continue recent | None | 80 per channel, 120 total | 25 min |
+| Verify more history | None | 60 total | 15 min |
+| Catch-up (CLI only) | Up to 2,000 entries | None | 15 min |
+
+An operation that includes any channel's first scan uses the larger total and time limit. Only a complete, warning-free catch-up listing advances the coverage checkpoint.
+
+- [x] Bounded discovery, continuation and history verification (PR #32).
+- [x] Late-subtitle recheck (PR #33), excluded Shorts outside the recent listing (PR #34), and version flags (PR #31).
+- [x] Offline regression, packaging and CI checks, and an authorized live CLI check in a scratch workspace.
+- [x] Maintainer's hands-on TUI check: two-channel scan, transcript reading, and starting history verification. The outdated total in the Library language selector is deferred.
+- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
