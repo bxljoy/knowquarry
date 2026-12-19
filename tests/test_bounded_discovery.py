@@ -1,6 +1,7 @@
 """Synthetic channel histories; count yt-dlp launches without a network or real sleeps."""
 
 import json
+import threading
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
@@ -590,3 +591,73 @@ def test_interrupted_catch_up_rotates_to_unlisted_channels(tmp_path, provider):
             now=TODAY + timedelta(minutes=minutes),
         )
     assert len(set(provider.request_ids("listing"))) == 2
+
+
+def without_captions(vid, **fields):
+    return full(vid, subtitles={}, automatic_captions={}, **fields)
+
+
+def test_late_captions_are_collected_after_a_daily_recheck(tmp_path, provider):
+    root = workspace(tmp_path)
+    [vid] = single_channel(root, provider, 1)
+    provider.metadata[vid] = without_captions(vid, upload_date="20261217")
+    assert scan(root)["unavailable"] == 1
+    # Still missing a day later: that check starts a new cooldown.
+    for hours, checks in ((23, 0), (25, 1), (48, 0)):
+        provider.requests.clear()
+        result = scan(root, now=TODAY + timedelta(hours=hours))
+        assert_requests(provider, result, listing=1, metadata=checks, subtitle=0)
+        assert result["unavailable"] == 1 and result["recent_deferred"] == 0
+    provider.metadata[vid] = full(vid, upload_date="20261217")
+    provider.requests.clear()
+    result = scan(root, now=TODAY + timedelta(hours=50))
+    assert_requests(provider, result, listing=1, metadata=1, subtitle=1)
+    assert result["completed"] == 1 and result["unavailable"] == 0
+
+
+@pytest.mark.parametrize("days, checks", [(7, 1), (8, 0)])
+def test_missing_captions_are_final_a_week_after_publication(
+    tmp_path, provider, days, checks
+):
+    root = workspace(tmp_path)
+    [vid] = single_channel(root, provider, 1)
+    provider.metadata[vid] = without_captions(vid, upload_date="20261217")
+    scan(root)
+    provider.requests.clear()
+    result = scan(root, now=TODAY + timedelta(days=days))
+    assert_requests(provider, result, listing=1, metadata=checks, subtitle=0)
+    assert result["unavailable"] == 1
+
+
+def test_v020_missing_captions_are_rechecked_after_new_uploads(tmp_path, provider):
+    root = workspace(tmp_path)
+    [late] = single_channel(root, provider, 1)
+    provider.metadata[late] = without_captions(late, upload_date="20261217")
+    scan(root)
+    with weekly.workspace_state(root) as db, db:
+        # v0.2.0 recorded the publication date but not when it was checked.
+        db.execute(
+            "UPDATE collection_items SET facts=json_remove(facts, '$.checked_at')"
+        )
+    [new] = ids(1, "new")
+    provider.metadata |= {late: full(late), new: full(new)}
+    provider.listing([flat(late), flat(new)])
+    provider.requests.clear()
+    result = scan(root, now=TODAY + timedelta(minutes=5))
+    assert provider.request_ids("metadata") == [new, late]
+    assert result["completed"] == 2
+
+
+def test_canceled_recheck_starts_no_cooldown(tmp_path, provider):
+    root = workspace(tmp_path)
+    [vid] = single_channel(root, provider, 1)
+    provider.metadata[vid] = without_captions(vid, upload_date="20261217")
+    scan(root)
+    provider.metadata[vid] = full(vid, upload_date="20261217")
+    cancel = threading.Event()
+    provider.after_request = lambda kind, _: kind == "metadata" and cancel.set()
+    later = TODAY + timedelta(days=1)
+    canceled = scan(root, now=later, cancel=cancel)
+    assert canceled["stop_reason"] == "cancelled" and canceled["completed"] == 0
+    provider.after_request = lambda *_: None
+    assert scan(root, now=later + timedelta(minutes=5))["completed"] == 1

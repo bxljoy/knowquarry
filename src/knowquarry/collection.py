@@ -24,6 +24,7 @@ ROUTINE_SECONDS = 5 * 60
 INITIAL_SECONDS = 25 * 60
 HISTORY_SECONDS = 15 * 60
 RECHECK_AFTER = timedelta(days=1)
+LATE_CAPTIONS = timedelta(days=7)  # Captions can appear some time after an upload.
 OVERLAP = timedelta(days=2)
 SCHEMA = """
 BEGIN;
@@ -322,6 +323,21 @@ def _archives(root):
     return by_source, by_video
 
 
+def _cooling_down(facts, now):
+    checked = facts.get("checked_at")
+    return bool(checked) and now - datetime.fromisoformat(checked) < RECHECK_AFTER
+
+
+def _captions_may_follow(facts, now):
+    """A recent upload without captions is worth another look, at most once a day."""
+    published = facts.get("published_on")
+    return (
+        published is not None
+        and (_day(now) - LATE_CAPTIONS).isoformat() <= published
+        and not _cooling_down(facts, now)
+    )
+
+
 def _save_state(db, url, vid, state, reason=None, source_id=None):
     with db:
         db.execute(
@@ -453,7 +469,7 @@ class _Candidate:
     cutoff: str
     anchor: str
     today: str
-    interrupted: bool
+    retry: bool
 
 
 class _Operation:
@@ -741,7 +757,8 @@ class _Operation:
                 ):
                     self.historical.add(key)
                 continue
-            if row["state"] == "unavailable":
+            late = row["state"] == "unavailable"
+            if late and not (scope and _captions_may_follow(facts, self.now)):
                 if scope:
                     unavailable.add(key)
                 continue
@@ -755,15 +772,16 @@ class _Operation:
             if (
                 row["state"] in ("failed", "review")
                 and not interrupted
-                and (checked := facts.get("checked_at"))
-                and self.now - datetime.fromisoformat(checked) < RECHECK_AFTER
+                and _cooling_down(facts, self.now)
             ):
                 counts["needs_attention"] += 1
                 continue
             if not published or published > today:
                 self.unverified.add(key)
             self.pending[key].append(
-                _Candidate(url, key, facts, cutoff, row["cutoff"], today, interrupted)
+                _Candidate(
+                    url, key, facts, cutoff, row["cutoff"], today, interrupted or late
+                )
             )
             self.queues[url].append(key)
         # Another matching subscription may have a durable receipt or be eligible
@@ -812,16 +830,14 @@ class _Operation:
                 for key in queued
                 if key in self.pending
             }
-            interrupted = {
-                key
-                for key in facts
-                if any(item.interrupted for item in self.pending[key])
+            retries = {
+                key for key in facts if any(item.retry for item in self.pending[key])
             }
             fifo = sorted(facts, key=lambda key: facts[key].get("checked_order", 0))
             priority = sorted(
                 facts,
                 key=lambda key: (
-                    key in interrupted,
+                    key in retries,
                     facts[key].get("new_in_scan") != ch.scan,
                     not facts[key].get("published_on")
                     and not facts[key].get("approx_timestamp"),
@@ -953,11 +969,16 @@ class _Operation:
                 on_request=on_request,
             )
         except youtube.AcquisitionError as exc:
-            if exc.code != youtube.Code.CANCELLED:
+            owners = eligible or [item.url for item in matches]
+            if exc.code == youtube.Code.CANCELLED:
+                # An unfinished check is not a result, so it starts no cooldown.
+                for owner in owners:
+                    _save_state(self.db, owner, vid, "pending")
+            else:
                 state = (
                     "unavailable" if exc.code == youtube.Code.NO_SUBTITLES else "failed"
                 )
-                for owner in eligible or [item.url for item in matches]:
+                for owner in owners:
                     _save_state(self.db, owner, vid, state, str(exc.code))
                 counts[state] += 1
                 self.reasons[str(exc.code)] += 1
