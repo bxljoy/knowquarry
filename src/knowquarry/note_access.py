@@ -17,7 +17,7 @@ class Reading:
     url: str | None
 
 
-def _note_assets(workspace, path):
+def note_assets(workspace, path):
     note = note_path(workspace, path)
     root = workspace_root(workspace)
     files = checked_bundle(
@@ -37,7 +37,7 @@ def _note_assets(workspace, path):
 
 
 def reading(workspace, path):
-    _, key, source, meta, manifest, candidate, _ = _note_assets(workspace, path)
+    _, key, source, meta, manifest, candidate, _ = note_assets(workspace, path)
     if meta["format"] not in (".txt", ".md", ".vtt", ".srt", ".json"):
         raise Failure("Invalid archived transcript format")
     original = inside(source, "original" + meta["format"])
@@ -82,7 +82,7 @@ def _evaluations(analysis_key, analysis_hash):
 
 
 def evidence(workspace, path):
-    root, _, source, meta, manifest, candidate, files = _note_assets(workspace, path)
+    root, _, source, meta, manifest, candidate, files = note_assets(workspace, path)
     rows = json.loads(checked_bundle(source, "segments.json")["segments.json"])
     key = path.parent.name
     blocks = [

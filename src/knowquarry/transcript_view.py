@@ -114,8 +114,8 @@ def _segment(row):
     return Segment(sid, start, end, _text(text))
 
 
-def read(workspace, source_id):
-    folder = transcript_folder(workspace, source_id)
+def load(folder, source_id):
+    """Verified metadata and segments of one archived transcript."""
     # Normalized JSON contains structural overhead relative to the original input.
     checks = json.loads(archive.bounded(archive.inside(folder, "checksums.json")))
 
@@ -129,14 +129,26 @@ def read(workspace, source_id):
     segments = tuple(_segment(row) for row in checked("segments.json", 20_000_000))
     if metadata.get("source_id") != source_id or not segments:
         raise archive.Failure("Archived transcript is unavailable.")
-    video = metadata.get("video") or {}
     timed = [segment.start_ms for segment in segments if segment.start_ms is not None]
     if timed != sorted(timed):
         raise archive.Failure("Archived segments are out of order.")
-    title = _text(metadata.get("title")) or "Untitled transcript"
-    publisher = _text(
+    return metadata, segments
+
+
+def title(metadata):
+    return _text(metadata.get("title")) or "Untitled transcript"
+
+
+def publisher(metadata):
+    video = metadata.get("video") or {}
+    return _text(
         video.get("channel") or metadata.get("publisher") or metadata.get("channel")
     )
+
+
+def read(workspace, source_id):
+    metadata, segments = load(transcript_folder(workspace, source_id), source_id)
+    video = metadata.get("video") or {}
     language = language_name(metadata.get("language"), unknown="Language unknown")
     captions = {
         "manual": "Manual captions",
@@ -162,7 +174,7 @@ def read(workspace, source_id):
         filter(
             None,
             (
-                publisher,
+                publisher(metadata),
                 language,
                 captions,
                 duration_label,
@@ -171,4 +183,4 @@ def read(workspace, source_id):
         )
     )
     url = source_url(video.get("url")) or source_url(metadata.get("origin"))
-    return Transcript(title, details, url, segments)
+    return Transcript(title(metadata), details, url, segments)

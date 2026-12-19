@@ -437,6 +437,7 @@ def test_doctor_output_is_backward_compatible(tmp_path):
         "paid_calls",
         "optional_on_path",
         "youtube",
+        "search",
     }
     assert Path(tmp_path / "ws").is_dir()
 
