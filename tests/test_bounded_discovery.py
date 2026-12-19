@@ -326,19 +326,29 @@ def test_fairness_rotates_when_one_pass_cannot_check_all_channels(
     assert provider.request_ids("metadata")[0] == groups[2][0]
 
 
-def test_balanced_tab_listing_keeps_completed_streams_and_short_filter(
-    tmp_path, provider
+@pytest.mark.parametrize(
+    "exclude_shorts, shorts_listed, videos_listed", [(True, 0, 98), (False, 49, 49)]
+)
+def test_balanced_tab_listing_gives_no_slots_to_excluded_shorts(
+    tmp_path, provider, exclude_shorts, shorts_listed, videos_listed
 ):
     root = workspace(tmp_path)
     [stream, active] = ids(2, "stream")
     videos, shorts = ids(101), ids(101, "short")
-    collection.subscribe(root, CHANNEL, collection.Preferences())
+    collection.subscribe(
+        root, CHANNEL, collection.Preferences(exclude_shorts=exclude_shorts)
+    )
     provider.listing(
         [
             {"entries": [flat(vid, timestamp=1) for vid in videos]},
             {
                 "entries": [
-                    flat(vid, url=f"https://www.youtube.com/shorts/{vid}", duration=45)
+                    flat(
+                        vid,
+                        url=f"https://www.youtube.com/shorts/{vid}",
+                        duration=45,
+                        timestamp=1,
+                    )
                     for vid in shorts
                 ]
             },
@@ -354,10 +364,36 @@ def test_balanced_tab_listing_keeps_completed_streams_and_short_filter(
     result = scan(root)
     assert_requests(provider, result, listing=1, metadata=1, subtitle=1)
     assert result["discovered"] == 100 and result["listing_complete"] == 0
-    assert result["reasons"]["short"] == 49
+    with weekly.workspace_state(root) as db:
+        saved = {row[0] for row in db.execute("SELECT video_id FROM collection_items")}
+    assert len(saved & set(shorts)) == shorts_listed
+    assert len(saved & set(videos)) == videos_listed
     assert result["reasons"]["live_or_upcoming"] == 1
     assert provider.request_ids("metadata") == [stream]
-    assert result["historical_pending"] == 49
+    assert result["historical_pending"] == shorts_listed + videos_listed
+
+
+def test_short_also_listed_as_a_video_takes_no_recent_slot(tmp_path, provider):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    [short] = ids(1, "short")
+    videos = ids(100)
+    provider.listing(
+        [
+            {"entries": [flat(vid) for vid in [short, *videos[:99]]]},
+            {
+                "entries": [
+                    flat(short, url=f"https://www.youtube.com/shorts/{short}"),
+                    flat(videos[99]),
+                ]
+            },
+        ]
+    )
+    result = scan(root, discovery_only=True)
+    assert result["discovered"] == result["recent_deferred"] == 100
+    # A catch-up listing can establish coverage, so it still records the Short.
+    deep = scan(root, mode=collection.Mode.CATCH_UP, now=TODAY + timedelta(minutes=5))
+    assert deep["listing_complete"] == 1 and deep["reasons"]["short"] == 1
 
 
 def test_soft_deadline_finishes_active_video_but_starts_no_more(tmp_path, provider):

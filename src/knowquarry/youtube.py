@@ -982,8 +982,11 @@ def _outcome(folder, meta, already):
     }
 
 
-def list_uploads(tooling, url, limit, cancel=None):
-    """Flat metadata only; channel tabs may be nested. Never trust an entry as a URL to fetch."""
+def list_uploads(tooling, url, limit, cancel=None, *, skip_shorts=False):
+    """Flat metadata only; channel tabs may be nested. Never trust an entry as a URL to fetch.
+
+    With skip_shorts, recognized Shorts are left out before the distinct-video limit applies.
+    """
     url = channel_url(url)
     with task_directory("knowquarry-channel-") as task:
         # Unlike acquisition, enumerate the channel's uploads instead of one watch URL.
@@ -1061,7 +1064,17 @@ def list_uploads(tooling, url, limit, cancel=None):
             yield from (item for item in group if item is not sentinel)
 
     sentinel = object()
-    for item in tab_order(info):
+    items = list(tab_order(info))
+    # A Short can also appear in another tab with an ordinary watch URL.
+    skipped = {
+        item["id"]
+        for item in items
+        if skip_shorts
+        and isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item.get("url") == f"https://www.youtube.com/shorts/{item['id']}"
+    }
+    for item in items:
         if not isinstance(item, dict):
             complete = False
             continue
@@ -1071,6 +1084,8 @@ def list_uploads(tooling, url, limit, cancel=None):
             continue
         if item.get("channel_id") not in (None, owner):
             complete = False
+            continue
+        if vid in skipped:
             continue
         hint = item.get("url")
         # Bare IDs / absent or conflicting fields are not evidence of type.

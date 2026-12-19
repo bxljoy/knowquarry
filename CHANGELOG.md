@@ -10,6 +10,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 - Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
 
+- Leave excluded Shorts out of the recent channel listing, so they no longer take places from videos and streams.
+
 ## [0.2.0]
 
 - Subscribe to YouTube channels and scan and collect authorized subtitles from the Dashboard or CLI, with filters, incremental checkpoints, and a resumable backlog. Collection never starts AI analysis. The Library groups secondary actions and can read archived transcripts directly.
