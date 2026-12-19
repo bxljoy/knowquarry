@@ -4,9 +4,11 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Excluded Shorts no longer take places in the recent listing. Existing workspaces require no migration.
+- Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Existing workspaces require no migration.
 
 - Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
+
+- Leave excluded Shorts out of the recent channel listing, so they no longer take places from videos and streams.
 
 ## [0.2.0]
 
