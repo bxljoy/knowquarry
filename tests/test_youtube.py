@@ -671,11 +671,12 @@ def test_channel_collection_filters_and_never_uses_analyzed_queue(tmp_path, fake
         assert argv[argv.index("--fragment-retries") + 1] == "0"
         assert "--sleep-requests" in argv
     assert collection.subscriptions(root)[0]["enabled"] is False
+    assert result["listing_complete"] == 1
     assert (
         next(row for row in collection.subscriptions(root) if row["enabled"])[
             "checkpoint"
         ]
-        == "2026-12-17"
+        is None
     )
 
 
@@ -695,17 +696,18 @@ def test_collection_cap_persists_backlog_and_scope_without_downloading_on_declin
         root, authorized=True, now=TODAY, confirm=lambda _plan: False
     )
     assert (
-        dry["candidates"] == dry["remaining"] == 130
+        dry["candidates"] == dry["remaining"] == 100
         and dry["stop_reason"] == "declined"
     )
     assert not any("--load-info-json" in a for a in calls(tool))
     first = collection.collect(root, authorized=True, now=TODAY, limit=2)
-    assert first["completed"] == 2 and first["remaining"] == 128
+    assert first["completed"] == 2 and first["remaining"] == 98
     second = collection.collect(
         root, authorized=True, now=TODAY, allowed_videos=[vids[3]]
     )
+    # Requested videos get the deeper listing: all 130 entries, less three collected.
     assert second["completed"] == 1 and second["outside_authorized_scope"] == 127
-    assert second["already_acquired"] == 2
+    assert second["already_acquired"] == 0
     assert len([a for a in calls(tool) if "--load-info-json" in a]) == 3
 
 
@@ -729,26 +731,29 @@ def test_collection_stops_on_block_and_does_not_repeat_archived_video(tmp_path, 
     assert sum(youtube.watch_url(first) in argv for argv in calls(tool)) == 1
 
 
-def test_collection_incomplete_checkpoint_and_missed_scan_recovery(
-    tmp_path, fake, monkeypatch
-):
+def test_only_complete_catch_up_advances_checkpoint(tmp_path, fake, monkeypatch):
     root = workspace(tmp_path)
     collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
     discovery(fake, [])
-    collection.collect(root, authorized=True, discovery_only=True, now=TODAY)
+    collection.collect(root, authorized=True, mode=collection.Mode.CATCH_UP, now=TODAY)
     future = TODAY.replace(day=29)
     a, b = "video000001", "video000002"
-    discovery(
-        fake, [flat(a), flat(b)], {a: full(a, upload_date="20261218"), b: full(b)}
-    )
+    tool = discovery(fake, [flat(a), flat(b)], {a: full(a), b: full(b)})
     monkeypatch.setattr(collection, "SCAN_LIMIT", 1)
-    incomplete = collection.collect(root, authorized=True, now=future)
-    assert incomplete["incomplete_scans"] == 1 and incomplete["completed"] == 1
+    incomplete = collection.collect(
+        root, authorized=True, mode=collection.Mode.CATCH_UP, now=future
+    )
+    assert incomplete["incomplete_scans"] == 1 and incomplete["checked"] == 0
     assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-17"
+    assert collection.subscriptions(root)[0]["scan_from"] == "2026-12-15"
     monkeypatch.setattr(collection, "SCAN_LIMIT", 10)
-    scanned = collection.collect(root, authorized=True, discovery_only=True, now=future)
-    assert scanned["discovered"] == 2 and scanned["already_acquired"] == 1
+    scanned = collection.collect(
+        root, authorized=True, mode=collection.Mode.CATCH_UP, now=future
+    )
+    assert scanned["discovered"] == 2 and scanned["checked"] == 0
     assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-29"
+    assert collection.subscriptions(root)[0]["scan_from"] is None
+    assert not any("--load-info-json" in a for a in calls(tool))
 
 
 def test_collection_cancel_keeps_completed_archives(tmp_path, fake):
@@ -852,7 +857,8 @@ def test_collection_processes_unseen_backlog_before_retrying_uncertain_earlier_v
     first = collection.collect(root, authorized=True, now=TODAY, limit=1)
     assert first["review"] == 1 and first["remaining"] == 2
     second = collection.collect(root, authorized=True, now=TODAY, limit=1)
-    assert second["completed"] == 1 and second["remaining"] == 1
+    assert second["completed"] == 1 and second["recent_deferred"] == 0
+    assert second["checked"] == second["needs_attention"] == 1
 
 
 def test_discovery_block_leaves_checkpoint_and_does_not_contact_remaining_channels(
@@ -995,52 +1001,40 @@ def test_collection_runs_multiple_batches_after_one_confirmation(
     assert sum("--flat-playlist" in argv for argv in calls(tool)) == 1
 
 
-def test_recent_prefix_and_approximate_dates_cannot_advance_incomplete_coverage(
-    tmp_path, fake, monkeypatch
-):
+def test_old_hint_not_an_exclusion_and_listing_order_not_a_cutoff(tmp_path, fake):
     root = workspace(tmp_path)
     collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
-    discovery(fake, [])
-    collection.collect(root, authorized=True, now=TODAY, discovery_only=True)
-    old_hint, new_hint, unseen = "video000001", "video000002", "video000003"
-    listing = [
-        flat(old_hint, timestamp=1),
-        flat(new_hint, timestamp=100000),
-        flat(unseen),
-    ]
+    old_hint, new_hint, no_hint = "video000001", "video000002", "video000003"
     tool = discovery(
         fake,
-        listing,
-        {
-            vid: full(vid, upload_date="20261218")
-            for vid in (old_hint, new_hint, unseen)
-        },
+        [
+            flat(old_hint, timestamp=1),
+            flat(new_hint, timestamp=int(TODAY.timestamp())),
+            flat(no_hint),
+        ],
+        {vid: full(vid) for vid in (old_hint, new_hint, no_hint)},
     )
-    monkeypatch.setattr(collection, "RECENT_SCAN_LIMIT", 2)
-    tomorrow = TODAY.replace(day=18)
-    partial = collection.collect(
-        root, authorized=True, now=tomorrow, limit=1, reuse_discovery=True
+    fast = collection.collect(root, authorized=True, now=TODAY)
+    assert fast["checked"] == fast["completed"] == 2
+    assert fast["excluded"] == 0 and fast["historical_pending"] == 1
+    assert collection.subscriptions(root)[0]["checkpoint"] is None
+    assert not any(youtube.watch_url(old_hint) in argv for argv in calls(tool))
+    with weekly.workspace_state(root) as db:
+        row = db.execute(
+            "SELECT state, reason, facts FROM collection_items WHERE video_id=?",
+            (old_hint,),
+        ).fetchone()
+        assert row["state"] == "pending" and row["reason"] is None
+        assert not json.loads(row["facts"]).get("published_on")
+    history = collection.collect(
+        root, authorized=True, now=TODAY, mode=collection.Mode.HISTORY
     )
     assert (
-        partial["incomplete_scans"] == partial["recent_scans"] == 1
-        and partial["completed"] == 1
+        history["checked"] == history["completed"] == history["subtitle_requests"] == 1
     )
-    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-17"
-    assert any(youtube.watch_url(new_hint) in argv for argv in calls(tool))
-    assert not any(youtube.watch_url(old_hint) in argv for argv in calls(tool))
-    before = len([argv for argv in calls(tool) if "--flat-playlist" in argv])
-    resumed = collection.collect(
-        root, authorized=True, now=tomorrow, reuse_discovery=True
-    )
-    assert resumed["cached_scans"] == 1 and resumed["completed"] == 1
-    assert resumed["incomplete_scans"] == 1
-    assert before == len([argv for argv in calls(tool) if "--flat-playlist" in argv])
-    # Missed-day recovery does not trust the potentially unordered recent prefix.
-    full_scan = collection.collect(
-        root, authorized=True, now=TODAY.replace(day=21), reuse_discovery=True
-    )
-    assert full_scan["incomplete_scans"] == 0 and full_scan["completed"] == 1
-    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-21"
+    assert history["listing_requests"] == history["historical_pending"] == 0
+    assert sum("--flat-playlist" in argv for argv in calls(tool)) == 1
+    assert collection.subscriptions(root)[0]["checkpoint"] is None
 
 
 def test_known_video_recovery_never_lists_channel_or_checks_unrelated_candidates(
@@ -1066,22 +1060,36 @@ def test_known_video_recovery_never_lists_channel_or_checks_unrelated_candidates
     )
 
 
-def test_incomplete_initial_scan_retains_its_date_window_across_missed_scans(
-    tmp_path, fake, monkeypatch
-):
+def test_recent_continuation_retains_original_window_across_missed_days(tmp_path, fake):
     root = workspace(tmp_path)
     a, b = "video000001", "video000002"
     collection.subscribe(root, CHANNEL, collection.Preferences(lookback_days=7))
-    discovery(fake, [flat(a), flat(b)])
-    monkeypatch.setattr(collection, "SCAN_LIMIT", 1)
-    collection.collect(root, authorized=True, discovery_only=True, now=TODAY)
+    tool = discovery(fake, [flat(a), flat(b)], {vid: full(vid) for vid in (a, b)})
+    result = collection.collect(root, authorized=True, limit=1, now=TODAY)
     row = collection.subscriptions(root)[0]
+    assert result["recent_deferred"] == 1 and result["stop_reason"] == "work_budget"
     assert row["checkpoint"] is None and row["scan_from"] == "2026-12-11"
-    discovery(fake, [flat(a), flat(b)], {vid: full(vid) for vid in (a, b)})
-    monkeypatch.setattr(collection, "SCAN_LIMIT", 10)
-    outcome = collection.collect(root, authorized=True, now=TODAY.replace(day=29))
-    assert outcome["completed"] == 2
-    assert collection.subscriptions(root)[0]["scan_from"] is None
+    outcome = collection.collect(
+        root,
+        authorized=True,
+        mode=collection.Mode.CONTINUE,
+        expected_scopes=result["recent_scopes"],
+        now=TODAY.replace(day=29),
+    )
+    assert outcome["completed"] == 1 and outcome["already_acquired"] == 1
+    assert outcome["in_window"] == 2  # Scoped to Dec 11–17, not the continuation date.
+    assert collection.subscriptions(root)[0]["scan_from"] == "2026-12-11"
+    assert sum("--flat-playlist" in argv for argv in calls(tool)) == 1
+    # A new normal scan uses the current window rather than historical cutoffs.
+    fresh = collection.collect(root, authorized=True, now=TODAY.replace(day=29))
+    assert fresh["checked"] == fresh["in_window"] == fresh["already_acquired"] == 0
+    with pytest.raises(archive.Failure, match="scope changed"):
+        collection.collect(
+            root,
+            authorized=True,
+            mode=collection.Mode.CONTINUE,
+            expected_scopes=result["recent_scopes"],
+        )
 
 
 def test_library_keeps_shared_bytes_on_delete(tmp_path, fake):

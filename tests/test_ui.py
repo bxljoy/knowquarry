@@ -1591,8 +1591,9 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
             True,
         )
 
-    def collect_video(root, vid, _tooling, cancel, now, check):
+    def collect_video(root, vid, _tooling, cancel, now, check, *, on_request):
         calls.append(vid)
+        on_request("checked")
         if vid == "video000002":
             checking.set()
             assert cancel.wait(10)
@@ -1608,6 +1609,7 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
             )
             == "en"
         )
+        on_request("subtitle_requests")
         return {
             "source_id": services.import_file(
                 root, services.ImportRequest(captions, title="Collected talk")
@@ -1645,7 +1647,10 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert "canceled" in text(app, "#collect-stage")
-        assert "Remaining candidates: 1" in text(app, "#collect-summary")
+        assert "Potentially recent candidates still to check: 1" in text(
+            app, "#collect-summary"
+        )
+        assert app.screen.query_one("#collect-continue", Button).display
         await pilot.click("#collect-library")
         assert isinstance(app.screen, LibraryScreen)
         assert app.screen.query_one("#sources", DataTable).row_count == 1
@@ -1694,7 +1699,8 @@ def test_subscription_collection_selected_channel_reports_rate_limit(
         await pilot.pause()
         assert "Collection blocked" in text(app, "#collect-stage")
         assert "rate-limiting" in text(app, "#collect-summary")
-        assert "Incomplete scans: 1" in text(app, "#collect-summary")
+        assert "Incomplete listings: 1" in text(app, "#collect-summary")
+        assert not app.screen.query_one("#collect-continue", Button).display
         await pilot.click("#collect-library")
         assert isinstance(app.screen, LibraryScreen)
         await pilot.press("escape")
@@ -1702,6 +1708,68 @@ def test_subscription_collection_selected_channel_reports_rate_limit(
 
     asyncio.run(drive(app, steps))
     assert requested == [selected["url"]]
+
+
+def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeypatch):
+    app, workspace = queue_app(tmp_path)
+    row = collection.subscribe(workspace, "@example", collection.Preferences())
+    calls = []
+    owner = "UC" + "Z" * 22
+
+    def list_uploads(_tooling, channel, _limit, _cancel):
+        calls.append(channel)
+        return (
+            owner,
+            [
+                {"id": "video000001", "kind": "video"},
+                {"id": "video000002", "kind": "video"},
+                {"id": "video000003", "kind": "video", "approx_timestamp": 1},
+            ],
+            True,
+        )
+
+    def collect_video(_root, vid, _tooling, _cancel, now, check, *, on_request):
+        calls.append(vid)
+        on_request("checked")
+        return check({"id": vid, "channel_id": owner})
+
+    monkeypatch.setattr(collection, "INITIAL_CHECKS", 1)
+    monkeypatch.setattr(youtube, "require_tooling", lambda: READY)
+    monkeypatch.setattr(youtube, "list_uploads", list_uploads)
+    monkeypatch.setattr(youtube, "collect_video", collect_video)
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-subscriptions")
+        await pilot.click("#subscriptions-scan")
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        assert "recent candidates remain" in text(app, "#collect-stage")
+        assert "Historical candidates awaiting optional verification: 1" in text(
+            app, "#collect-summary"
+        )
+        await pilot.click("#collect-continue")
+        assert "without another channel listing" in text(app, "#collect-scope")
+        assert calls == [row["url"], "video000001"]
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        assert "Bounded scan completed" in text(app, "#collect-stage")
+        assert "No new subtitles collected in this bounded scan" in text(
+            app, "#collect-summary"
+        )
+        assert "No new uploads" not in text(app, "#collect-summary")
+        await pilot.click("#collect-back")
+        await pilot.click("#subscriptions-history")
+        assert "not exhaustive" in text(app, "#collect-scope")
+        assert calls == [row["url"], "video000001", "video000002"]
+        await pilot.click("#collect-start")
+        await app.workers.wait_for_complete()
+        assert "History verification pass finished" in text(app, "#collect-stage")
+        assert "Historical candidates awaiting optional verification: 1" in text(
+            app, "#collect-summary"
+        )
+
+    asyncio.run(drive(app, steps, size=(72, 24)))
+    assert calls == [row["url"], "video000001", "video000002", "video000003"]
 
 
 def test_collection_refuses_channels_added_after_permission_preview(

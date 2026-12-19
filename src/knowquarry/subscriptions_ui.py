@@ -23,13 +23,15 @@ from textual.widgets import (
 
 from . import services
 from .archive import Failure
-from .collection import Preferences
+from .collection import Mode, Preferences
 from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen
 from .youtube import AcquisitionError, Code
 
 REASONS = {
     "cancelled": "Collection canceled. Completed transcripts are still in the Library.",
+    "time_budget": "The operation reached its time limit. Saved work is kept.",
+    "work_budget": "The operation reached its check limit. Unchecked candidates are saved.",
     "bot_check": "YouTube asked for a bot check. Collection stopped without a retry.",
     "rate_limited": "YouTube is rate-limiting this connection. Collection stopped; try later.",
     "access_denied": "YouTube refused access, or the channel identity changed. Collection stopped.",
@@ -223,33 +225,47 @@ class RemoveSubscription(ModalScreen[bool]):
 
 
 def summary_text(counts):
+    historical = counts["mode"] == Mode.HISTORY
     lines = [
-        f"Verified in-window videos: {counts.get('in_window', 0)} · Newly collected: {counts.get('completed', 0)} · Already archived: {counts.get('already_acquired', 0)}",
-        f"Excluded: {counts.get('excluded', 0)} · Requested subtitles unavailable: {counts.get('unavailable', 0)} · Failed: {counts.get('failed', 0)}",
-        f"Remaining candidates: {counts.get('remaining', 0)} · Dates unverified: {counts.get('unverified', 0)} · Needs metadata review: {counts.get('review', 0)}",
-        f"Entries enumerated this run: {counts.get('discovered', 0)} · Candidate checks completed: {counts.get('checked', 0)}",
+        f"Checked this operation: {counts['checked']} · Newly collected: {counts['completed']} · Already archived in scope: {counts['already_acquired']}",
+        f"Excluded by preferences: {counts['excluded'] - counts['outside_window']} · Requested subtitles unavailable: {counts['unavailable']} · Failed: {counts['failed']}",
     ]
-    if incomplete := counts.get("incomplete_scans"):
+    if counts["outside_window"]:
+        lines.append(f"Outside the verified date window: {counts['outside_window']}")
+    if not historical:
         lines.append(
-            f"Incomplete scans: {incomplete}. Their checkpoints did not advance."
+            f"Verified in-window videos: {counts['in_window']} · Entries enumerated this run: {counts['discovered']}"
         )
-    if counts.get("targeted_scans"):
+    if counts["review"] or counts["needs_attention"]:
         lines.append(
-            "Checked explicitly selected videos without re-listing the channel."
+            f"Needs review or a later check: {counts['review'] + counts['needs_attention']}"
         )
-    if counts.get("cached_scans"):
+    if not historical and counts["recent_deferred"]:
         lines.append(
-            "Resumed recent discovery state without re-listing those channels."
+            f"Potentially recent candidates still to check: {counts['recent_deferred']}"
         )
-    if counts.get("recent_scans"):
-        lines.append(
-            "Recent entries were checked; wider channel coverage is unverified."
-        )
-    for issue in counts.get("scan_errors", []):
+    lines.append(
+        f"Historical candidates awaiting optional verification: {counts['historical_pending']}"
+    )
+    if incomplete := counts["incomplete_scans"]:
+        lines.append(f"Incomplete listings: {incomplete}.")
+    for issue in counts["scan_errors"]:
         lines.append(f"{channel_label(issue)}: {describe_reason(issue['code'])}")
-    if reasons := counts.get("reasons"):
+    if reasons := counts["reasons"]:
         lines.extend(f"{n} × {describe_reason(code)}" for code, n in reasons.items())
     return "\n".join(lines)
+
+
+OPERATION_LABELS = {
+    Mode.SCAN: "Scan & Collect",
+    Mode.CONTINUE: "Continue recent",
+    Mode.HISTORY: "Verify more history",
+}
+OPERATION_HINTS = {
+    Mode.SCAN: "Find and check recent uploads. Older unchecked candidates are saved separately.",
+    Mode.CONTINUE: "Resume the saved recent candidates without another channel listing.",
+    Mode.HISTORY: "Check saved historical candidates without another channel listing. Dates may still be unknown, and coverage is not exhaustive.",
+}
 
 
 class CollectionScreen(Screen[bool]):
@@ -262,13 +278,16 @@ class CollectionScreen(Screen[bool]):
     CollectionScreen Button { width: 1fr; min-width: 0; margin-right: 1; }
     """
 
-    def __init__(self, workspace, rows, url=None):
+    def __init__(self, workspace, rows, url=None, mode=Mode.SCAN):
         super().__init__()
         self.workspace, self.rows, self.url = workspace, rows, url
+        self.mode = mode
+        self.expected_scopes = None
+        self.continuation = None
         self.phase = "confirmation"
         self.cancel = threading.Event()
         self.started = None
-        self.stage = "Scanning channels"
+        self.stage = "Preparing collection"
         self.timer = None
         self.setup_needed = False
 
@@ -276,29 +295,39 @@ class CollectionScreen(Screen[bool]):
     def busy(self):
         return self.phase in ("running", "canceling")
 
+    def scope_text(self):
+        rows = [
+            row
+            for row in self.rows
+            if self.expected_scopes is None or row["url"] in self.expected_scopes
+        ]
+        return (
+            f"{OPERATION_HINTS[self.mode]}\n\n"
+            f"Channels in this run: {len(rows)}. Confirm only if you have permission to scan and collect eligible subtitles for this entire scope.\n\n"
+            "No video, audio, or AI analysis. If permission covers only individual videos, use the Library’s single-video option or the CLI’s --video flag.\n\n"
+            + "\n".join(
+                f"• {channel_label(row)}"
+                + (" (paused; this run only)" if not row["enabled"] else "")
+                for row in rows
+            )
+        )
+
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll():
-            yield Label("Scan & Collect", classes="title")
-            yield Static("", id="collect-stage", markup=False)
-            yield Static(
-                f"Channels in this run: {len(self.rows)}. Confirm only if you have permission to scan and collect eligible subtitles for this entire scope.\n\n"
-                "No video, audio, or AI analysis. If permission covers only individual videos, use the Library’s single-video option or the CLI’s --video flag.\n\n"
-                + "\n".join(
-                    f"• {channel_label(row)}"
-                    + (" (paused; this run only)" if not row["enabled"] else "")
-                    for row in self.rows
-                ),
-                id="collect-scope",
-                markup=False,
+            yield Label(
+                OPERATION_LABELS[self.mode], id="collect-title", classes="title"
             )
+            yield Static("", id="collect-stage", markup=False)
+            yield Static(self.scope_text(), id="collect-scope", markup=False)
             yield Static("", id="collect-summary", markup=False)
         with Horizontal():
             yield Button("Back", id="collect-back")
             yield Button("Confirm & collect", id="collect-start", variant="primary")
             yield Button("Cancel collection", id="collect-cancel", variant="warning")
             yield Button("YouTube setup", id="collect-setup")
-            yield Button("Open Library", id="collect-library", variant="primary")
+            yield Button("Continue recent", id="collect-continue", variant="primary")
+            yield Button("Open Library", id="collect-library")
         yield Footer()
 
     def on_mount(self):
@@ -312,6 +341,9 @@ class CollectionScreen(Screen[bool]):
         self.query_one("#collect-cancel").display = self.busy
         self.query_one("#collect-cancel").disabled = self.phase == "canceling"
         self.query_one("#collect-library").display = self.phase == "finished"
+        self.query_one("#collect-continue").display = self.phase == "finished" and bool(
+            self.continuation
+        )
         self.query_one("#collect-setup").display = (
             self.phase == "finished" and self.setup_needed
         )
@@ -328,6 +360,7 @@ class CollectionScreen(Screen[bool]):
         if self.phase != "confirmation":
             return
         self.phase = "running"
+        self.stage = "Preparing collection"
         self.started = monotonic()
         self.query_one("#collect-scope").display = False
         self.update_actions()
@@ -345,7 +378,9 @@ class CollectionScreen(Screen[bool]):
             result = services.collect_subtitles(
                 self.workspace,
                 url=self.url,
+                mode=self.mode,
                 expected_channels=tuple(row["url"] for row in self.rows),
+                expected_scopes=self.expected_scopes,
                 cancel=self.cancel,
                 progress=progress,
             )
@@ -361,7 +396,7 @@ class CollectionScreen(Screen[bool]):
     def show_progress(self, stage, counts):
         self.stage = {
             "scanning": "Scanning channels",
-            "planning": "Discovery pass ended; preparing candidates",
+            "planning": "Preparing saved candidates",
             "between_batches": "Pacing requests before the next batch",
             "collecting": "Checking and collecting subtitles",
         }[stage]
@@ -371,11 +406,13 @@ class CollectionScreen(Screen[bool]):
     def finish(self, result, error, code=None):
         self.timer.pause()
         self.phase = "finished"
+        recent = self.mode != Mode.HISTORY
+        self.continuation = None
         if error:
             title = "Could not finish collection."
             details = error
         else:
-            reason = result.get("stop_reason")
+            reason = result["stop_reason"]
             if reason == "cancelled":
                 title = "Collection canceled."
             elif reason in (
@@ -386,19 +423,35 @@ class CollectionScreen(Screen[bool]):
                 Code.UNAVAILABLE,
             ):
                 title = "Collection blocked."
+            elif reason in ("time_budget", "work_budget"):
+                title = (
+                    "Collection paused; recent candidates remain."
+                    if result["recent_deferred"]
+                    else "Collection reached its operation limit."
+                )
             elif reason:
                 title = "Collection stopped."
-            elif result.get("incomplete_scans"):
-                title = "Discovery incomplete."
-            elif result.get("remaining"):
-                title = "Collection paused with work remaining."
+            elif not recent:
+                title = "History verification pass finished."
+            elif result["scan_errors"]:
+                title = "Bounded scan finished with listing errors."
             else:
-                title = "Collection complete."
+                title = "Bounded scan completed."
             details = summary_text(result)
+            if recent:
+                details += "\n\nThis bounded scan does not establish complete historical coverage."
+                if not reason and not result["completed"]:
+                    details = (
+                        "No new subtitles collected in this bounded scan.\n\n" + details
+                    )
             if reason:
                 details = describe_reason(reason) + "\n\n" + details
-        if result and result.get("remaining") and not result.get("stop_reason"):
-            details += "\n\nRemaining candidates are saved for a future scan. Items needing review were not collected."
+            if (
+                reason in ("time_budget", "work_budget", "cancelled")
+                and result["recent_deferred"]
+            ):
+                self.continuation = result["recent_scopes"]
+                details += "\n\nChoose Continue recent to check saved recent candidates without re-listing."
         self.query_one("#collect-stage", Static).update(title)
         self.query_one("#collect-summary", Static).update(
             details
@@ -412,11 +465,30 @@ class CollectionScreen(Screen[bool]):
         next_action = (
             "setup"
             if self.setup_needed
+            else "continue"
+            if self.continuation
             else "library"
-            if result and result.get("completed")
+            if result and result["completed"]
             else "back"
         )
         self.query_one(f"#collect-{next_action}", Button).focus()
+
+    @on(Button.Pressed, "#collect-continue")
+    def continue_recent(self):
+        if self.phase != "finished" or not self.continuation:
+            return
+        self.expected_scopes, self.continuation = self.continuation, None
+        self.mode = Mode.CONTINUE
+        self.phase = "confirmation"
+        self.cancel = threading.Event()
+        self.query_one("#collect-title", Label).update(OPERATION_LABELS[self.mode])
+        self.query_one("#collect-stage", Static).update("")
+        self.query_one("#collect-summary", Static).update("")
+        scope = self.query_one("#collect-scope", Static)
+        scope.update(self.scope_text())
+        scope.display = True
+        self.update_actions()
+        self.query_one("#collect-back", Button).focus()
 
     @on(Button.Pressed, "#collect-cancel")
     def stop(self):
@@ -484,11 +556,12 @@ class SubscriptionsScreen(Screen[bool]):
                 yield Button(
                     "Scan & Collect", id="subscriptions-scan", variant="primary"
                 )
+                yield Button("Verify more history", id="subscriptions-history")
         yield Footer()
 
     def on_mount(self):
         self.query_one(DataTable).add_columns(
-            "Channel", "State", "Last complete scan", "Lookback", "Subtitles"
+            "Channel", "State", "Last complete listing", "Lookback", "Subtitles"
         )
         self.refresh_rows()
 
@@ -510,7 +583,7 @@ class SubscriptionsScreen(Screen[bool]):
                 table.add_row(
                     Text(channel_label(row)),
                     "Enabled" if row["enabled"] else "Paused",
-                    row["checkpoint"] or "Not scanned",
+                    row["checkpoint"] or "Not established",
                     f"{prefs['lookback_days']} days",
                     prefs["language"] or "Original",
                 )
@@ -540,7 +613,10 @@ class SubscriptionsScreen(Screen[bool]):
             self.query_one(f"#subscriptions-{action}", Button).disabled = (
                 self.selected() is None
             )
-        self.query_one("#subscriptions-scan", Button).disabled = not self.scope_rows()
+        for action in ("scan", "history"):
+            self.query_one(
+                f"#subscriptions-{action}", Button
+            ).disabled = not self.scope_rows()
 
     @on(Button.Pressed, "#subscriptions-add")
     def add(self):
@@ -579,6 +655,13 @@ class SubscriptionsScreen(Screen[bool]):
 
     @on(Button.Pressed, "#subscriptions-scan")
     def scan(self):
+        self.open_collection(Mode.SCAN)
+
+    @on(Button.Pressed, "#subscriptions-history")
+    def history(self):
+        self.open_collection(Mode.HISTORY)
+
+    def open_collection(self, mode):
         rows = self.scope_rows()
         if rows:
             url = (
@@ -587,7 +670,7 @@ class SubscriptionsScreen(Screen[bool]):
                 else None
             )
             self.app.push_screen(
-                CollectionScreen(self.workspace, rows, url), self.after_collect
+                CollectionScreen(self.workspace, rows, url, mode), self.after_collect
             )
 
     def after_collect(self, open_library):
