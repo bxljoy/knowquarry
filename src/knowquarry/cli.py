@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from importlib import metadata
 from pathlib import Path
 
 from . import collection, config, weekly, youtube
@@ -95,10 +96,23 @@ def launch(start):
     return ui.run(start)
 
 
+class _PrintVersion(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"{parser.prog} {metadata.version('knowquarry')}")
+        parser.exit()
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="knowquarry",
         description="Run without arguments in a terminal for the setup wizard and dashboard.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action=_PrintVersion,
+        nargs=0,
+        help="Show the installed version and exit.",
     )
     parser.add_argument(
         "--workspace",

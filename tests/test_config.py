@@ -105,6 +105,31 @@ def run_cli(tmp_path, *args, env=None):
     )
 
 
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_cli_version_uses_metadata_without_opening_a_workspace(
+    flag, monkeypatch, capsys
+):
+    from importlib import metadata
+
+    from knowquarry import cli
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Version flags must not open a workspace or start the TUI")
+
+    monkeypatch.setattr(metadata, "version", lambda name: {"knowquarry": "9.8.7"}[name])
+    monkeypatch.setattr(cli.config, "load", unexpected)
+    monkeypatch.setattr(cli.config, "default_workspace", unexpected)
+    monkeypatch.setattr(cli.sqlite3, "connect", unexpected)
+    monkeypatch.setattr(cli, "launch", unexpected)
+    monkeypatch.setattr(sys, "argv", ["knowquarry", flag])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 0
+    assert tuple(capsys.readouterr()) == ("knowquarry 9.8.7\n", "")
+
+
 def test_no_arguments_without_terminal_prints_help(tmp_path):
     result = run_cli(tmp_path)
     assert result.returncode == 2
