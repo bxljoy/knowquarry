@@ -2,7 +2,7 @@
 
 KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex or Claude Code is optional and requires consent for each transcript.
 
-**v0.2.1** makes **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
+**v0.2.2** fixes `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
 ## Quick start
 
@@ -14,7 +14,7 @@ On macOS or Linux with Python 3.11 or newer:
 uv tool install knowquarry
 ```
 
-To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.2.1'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.2.1'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
+To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.2.2'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.2.2'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
 
 **Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts, notes and weekly jobs. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 
@@ -156,7 +156,7 @@ The summary reports work done this run, recent candidates still to check, and a 
 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
-- Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.1.
+- Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.2.
 
 ## Local weekly workflow
 

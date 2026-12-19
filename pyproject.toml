@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "knowquarry"
-version = "0.2.1"
+version = "0.2.2"
 description = "Local-first transcript library and cited learning notes, with optional YouTube collection and AI analysis"
 readme = "README.md"
 requires-python = ">=3.11"

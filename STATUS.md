@@ -1,8 +1,12 @@
+# v0.2.2 · release preparation
+
+**v0.2.2 is prepared but not yet released.** It contains two fixes from [PR #37](https://github.com/bxljoy/knowquarry/pull/37): `knowquarry --workspace PATH` opens the terminal app on that workspace for one session, and the Library's language selector shows the current total. There is no schema change. Merging, the tag, the GitHub Release and the PyPI deployment each need maintainer approval. See the [release notes](docs/RELEASE_NOTES_0.2.2.md).
+
 # v0.2.1 · released
 
 **v0.2.1 was published on 2026-12-19** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.2.1) and [PyPI](https://pypi.org/project/knowquarry/0.2.1/). It bounds discovery: v0.2.0 scans could work through a channel's entire saved backlog before reaching new uploads. [PR #32](https://github.com/bxljoy/knowquarry/pull/32) makes scans bounded and recent-first, with explicit continuation and history verification. [PR #33](https://github.com/bxljoy/knowquarry/pull/33) rechecks recent uploads whose subtitles arrive late, [PR #34](https://github.com/bxljoy/knowquarry/pull/34) keeps excluded Shorts out of the recent listing, and [PR #31](https://github.com/bxljoy/knowquarry/pull/31) adds the version flags. There is no schema change.
 
-Offline tests, CI, and a fresh install from PyPI passed. An authorized live CLI check in a scratch workspace covered continuation, cancellation and resumption, a requested video, and catch-up. The excluded-Shorts listing and the late-subtitle recheck have offline evidence only. The maintainer's hands-on TUI check was satisfactory for a two-channel scan, reading a transcript, and starting history verification. It found one display-only issue, which predates this release and is deferred: the Library's closed language selector can show an outdated total. See the [release notes](docs/RELEASE_NOTES_0.2.1.md) and [release gates](docs/IMPLEMENTATION_PLAN.md#v021--bounded-discovery-patch).
+Offline tests, CI, and a fresh install from PyPI passed. An authorized live CLI check in a scratch workspace covered continuation, cancellation and resumption, a requested video, and catch-up. The excluded-Shorts listing and the late-subtitle recheck have offline evidence only. The maintainer's hands-on TUI check was satisfactory for a two-channel scan, reading a transcript, and starting history verification. It found one display-only issue, which predates this release and is fixed in v0.2.2: the Library's closed language selector can show an outdated total. See the [release notes](docs/RELEASE_NOTES_0.2.1.md) and [release gates](docs/IMPLEMENTATION_PLAN.md#v021--bounded-discovery-patch).
 
 # v0.2.0 · released
 
