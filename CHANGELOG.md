@@ -2,7 +2,7 @@
 
 KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vMAJOR.MINOR.PATCH`; the package version is declared in `pyproject.toml`.
 
-## Unreleased
+## [0.2.2]
 
 - Open the terminal interface on another workspace for one session with `knowquarry --workspace PATH`. The option was ignored before. Your saved settings keep their own workspace.
 - Show the current total in the Library's language selector, instead of an outdated count such as "All languages (0)".
@@ -35,6 +35,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 Initial local-first preview. Archive authorized local transcripts, preserve raw bytes and stable segment IDs, generate deterministic mock previews, and validate citations in structured study notes. A manual SQLite-backed weekly queue produces a reading index. The wheel includes the standalone learning skill and profiles.
 
+[0.2.2]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.2
 [0.2.1]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.1.0
