@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Existing workspaces require no migration.
+
 - Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
 
 ## [0.2.0]

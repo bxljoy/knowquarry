@@ -14,6 +14,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from itertools import zip_longest
 from urllib.parse import parse_qs, urlsplit
 
 from . import archive
@@ -677,11 +678,13 @@ def _text(value, limit=300):
     return value[:limit] or None
 
 
-def _run(tooling, argv, timeout, limit, cancel, work, env):
+def _run(tooling, argv, timeout, limit, cancel, work, env, *, on_start=None):
     if cancel is not None and cancel.is_set():
         raise AcquisitionError(
             Code.CANCELLED, "Canceled. Nothing was saved for this video."
         )
+    if on_start:
+        on_start()
     record = RunDiagnostics(stderr_limit=STDERR_LIMIT)
     try:
         output = run_process(
@@ -716,7 +719,7 @@ def _run(tooling, argv, timeout, limit, cancel, work, env):
     return record.exit_code, output, record.stderr
 
 
-def extract(tooling, url, work, env, cancel=None, *, collecting=False):
+def extract(tooling, url, work, env, cancel=None, *, collecting=False, on_start=None):
     """Video information as JSON. No media, no subtitle download yet."""
     exit_code, output, stderr = _run(
         tooling,
@@ -734,6 +737,7 @@ def extract(tooling, url, work, env, cancel=None, *, collecting=False):
         cancel,
         work,
         env,
+        on_start=on_start,
     )
     if collecting:
         check_collection_stop(stderr)
@@ -752,7 +756,17 @@ def extract(tooling, url, work, env, cancel=None, *, collecting=False):
     return info, output
 
 
-def download(tooling, info_path, track, work, env, cancel=None, *, collecting=False):
+def download(
+    tooling,
+    info_path,
+    track,
+    work,
+    env,
+    cancel=None,
+    *,
+    collecting=False,
+    on_start=None,
+):
     """Write one subtitle file from the saved information. Media is never requested."""
     exit_code, _, stderr = _run(
         tooling,
@@ -779,6 +793,7 @@ def download(tooling, info_path, track, work, env, cancel=None, *, collecting=Fa
         cancel,
         work,
         env,
+        on_start=on_start,
     )
     if collecting:
         check_collection_stop(stderr)
@@ -844,13 +859,23 @@ def acquire(root, request: Request, tooling=None, cancel=None, now=None):
         raise AcquisitionError(Code.BUSY, str(exc).split("] ", 1)[-1]) from None
 
 
-def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
+def _acquire(
+    root, vid, language, tooling, cancel, now, *, filter_video=None, on_request=None
+):
     url = watch_url(vid)
     with task_directory("knowquarry-ytdlp-") as task:
         env = environment(task / "home")
         work = task / "work"
         collecting = filter_video is not None
-        info, _ = extract(tooling, url, work, env, cancel, collecting=collecting)
+        info, _ = extract(
+            tooling,
+            url,
+            work,
+            env,
+            cancel,
+            collecting=collecting,
+            on_start=(lambda: on_request("checked")) if on_request else None,
+        )
         if info.get("id") != vid or info.get("_type", "video") != "video":
             raise AcquisitionError(
                 Code.EXTRACTION_FAILED,
@@ -882,7 +907,14 @@ def _acquire(root, vid, language, tooling, cancel, now, *, filter_video=None):
         info_path = task / "info.json"
         info_path.write_text(json.dumps(info), encoding="utf-8")
         raw = download(
-            tooling, info_path, track, work, env, cancel, collecting=collecting
+            tooling,
+            info_path,
+            track,
+            work,
+            env,
+            cancel,
+            collecting=collecting,
+            on_start=(lambda: on_request("subtitle_requests")) if on_request else None,
         )
     published = _published(info)
     fields = {
@@ -1003,63 +1035,94 @@ def list_uploads(tooling, url, limit, cancel=None):
     entries = {}
     complete = True
 
-    def walk(items):
+    def tab_order(playlist):
         nonlocal complete
-        if len(items) > limit:
+        items = playlist["entries"]
+        reported = playlist.get("playlist_count")
+        if len(items) > limit or (type(reported) is int and reported > len(items)):
             complete = False
-        for item in items[:limit]:
-            if not isinstance(item, dict):
-                complete = False
-                continue
-            if isinstance(item.get("entries"), list):
-                walk(item["entries"])
-                continue
-            vid = item.get("id")
-            if not isinstance(vid, str) or not VIDEO_ID.fullmatch(vid):
-                complete = False
-                continue
-            if item.get("channel_id") not in (None, owner):
-                complete = False
-                continue
-            hint = item.get("url")
-            # yt-dlp emits /shorts/ for Shorts and /watch for regular flat entries.
-            # Bare IDs / absent or conflicting fields are not evidence of type.
-            kind = (
-                "short"
-                if hint == f"https://www.youtube.com/shorts/{vid}"
-                else "video"
-                if hint == watch_url(vid)
-                else None
-            )
-            if len(entries) >= limit and vid not in entries:
-                complete = False
-                continue
-            row = {
-                "id": vid,
-                "title": _text(item.get("title")) or vid,
-                "kind": kind,
-                "duration": item.get("duration"),
-                "live_status": item.get("live_status"),
-                "published_on": _published(item),
-                "approx_timestamp": item.get("timestamp")
-                if type(item.get("timestamp")) is int
-                else None,
-            }
-            if vid not in entries or kind == "short":
-                entries[vid] = row
+        # A channel can be one playlist or a container of tab playlists. yt-dlp
+        # applies --playlist-end to each child, not as a shared distinct-video cap.
+        direct, tabs = [], []
+        for item in items:
+            if isinstance(item, dict) and isinstance(item.get("entries"), list):
+                if item.get("channel_id") not in (None, owner):
+                    complete = False
+                    continue
+                tabs.append(tab_order(item))
+            else:
+                direct.append(item)
+        if direct:
+            if len(direct) > limit:
+                # The extra entry is a truncation sentinel, never a candidate.
+                direct = direct[:limit]
+            tabs.insert(0, iter(direct))
+        for group in zip_longest(*tabs, fillvalue=sentinel):
+            yield from (item for item in group if item is not sentinel)
 
-    walk(info["entries"])
+    sentinel = object()
+    for item in tab_order(info):
+        if not isinstance(item, dict):
+            complete = False
+            continue
+        vid = item.get("id")
+        if not isinstance(vid, str) or not VIDEO_ID.fullmatch(vid):
+            complete = False
+            continue
+        if item.get("channel_id") not in (None, owner):
+            complete = False
+            continue
+        hint = item.get("url")
+        # Bare IDs / absent or conflicting fields are not evidence of type.
+        kind = (
+            "short"
+            if hint == f"https://www.youtube.com/shorts/{vid}"
+            else "video"
+            if hint == watch_url(vid)
+            else None
+        )
+        if len(entries) >= limit and vid not in entries:
+            complete = False
+            continue
+        row = {
+            "id": vid,
+            "title": _text(item.get("title")) or vid,
+            "kind": kind,
+            "duration": item.get("duration"),
+            "live_status": item.get("live_status"),
+            # With approximate_date, timestamp is a hint, never an upload date.
+            "approx_timestamp": item.get("timestamp")
+            if type(item.get("timestamp")) is int
+            else None,
+        }
+        previous = entries.get(vid, {})
+        # Preserve evidence from both tabs when a video appears in more than one.
+        merged = row | {
+            key: value for key, value in previous.items() if value is not None
+        }
+        if kind == "short":
+            merged["kind"] = kind
+        if row.get("live_status") == "was_live":
+            merged["live_status"] = "was_live"
+        entries[vid] = merged
     # Warnings may indicate a quietly skipped tab/page; don't claim exhaustive coverage.
     if b"WARNING:" in stderr.upper():
         complete = False
     return owner, list(entries.values()), complete
 
 
-def collect_video(root, vid, tooling, cancel, now, filter_video):
+def collect_video(root, vid, tooling, cancel, now, filter_video, *, on_request=None):
     """Validate metadata and then fetch the selected track in the same isolated task.
 
     The collection operation owns the acquisition lock across discovery and this call.
     """
     return _acquire(
-        root, video_id(vid), None, tooling, cancel, now, filter_video=filter_video
+        root,
+        video_id(vid),
+        None,
+        tooling,
+        cancel,
+        now,
+        filter_video=filter_video,
+        on_request=on_request,
     )

@@ -243,13 +243,16 @@ def remove_subscription(workspace, url):
         return collection.unsubscribe(root, url)
 
 
-def collect_subtitles(workspace, *, url, expected_channels, cancel, progress):
+def collect_subtitles(
+    workspace, *, url, mode, expected_channels, expected_scopes, cancel, progress
+):
     with _subscription_workspace(workspace) as root:
         return collection.collect(
             root,
             url=url,
             expected_channels=expected_channels,
-            reuse_discovery=True,
+            mode=mode,
+            expected_scopes=expected_scopes,
             authorized=True,
             cancel=cancel,
             progress=progress,

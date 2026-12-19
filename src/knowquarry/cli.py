@@ -64,6 +64,7 @@ def scan_collect(root, args):
             url=args.url,
             authorized=args.allow_collection,
             discovery_only=args.discovery_only,
+            mode=args.mode,
             allowed_videos=args.video,
             limit=args.limit,
             cancel=cancel,
@@ -198,13 +199,39 @@ def main():
         action="append",
         help="Restrict acquisition to a permitted video URL or ID (repeatable)",
     )
-    collect.add_argument("--discovery-only", action="store_true")
+    discovery = collect.add_mutually_exclusive_group()
+    discovery.add_argument(
+        "--discovery-only",
+        action="store_true",
+        help="List recent entries without checking or acquiring subtitles",
+    )
+    discovery.add_argument(
+        "--continue-recent",
+        dest="mode",
+        action="store_const",
+        const=collection.Mode.CONTINUE,
+        help="Resume the latest saved recent scope without re-listing",
+    )
+    discovery.add_argument(
+        "--verify-more-history",
+        dest="mode",
+        action="store_const",
+        const=collection.Mode.HISTORY,
+        help="Check saved historical candidates without re-listing",
+    )
+    discovery.add_argument(
+        "--catch-up",
+        dest="mode",
+        action="store_const",
+        const=collection.Mode.CATCH_UP,
+        help="Enumerate more history without checking videos or fetching subtitles",
+    )
     collect.add_argument(
         "--limit",
         type=int,
-        help="Optional stop after this many candidate checks (default: process all pending work)",
+        help="Optional lower cap on full video metadata checks",
     )
-    collect.set_defaults(run=scan_collect)
+    collect.set_defaults(run=scan_collect, mode=collection.Mode.SCAN)
     note = commands.add_parser("analyze")
     note.add_argument("source_id")
     note.add_argument("--profile", default="general")
