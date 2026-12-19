@@ -186,7 +186,8 @@ jobs:
           version=$(python3 .github/scripts/release.py version)
           smoke="$RUNNER_TEMP/public-smoke"
           uv venv --python 3.12 "$smoke"
-          for attempt in 1 2 3 4 5; do
+          # PyPI can take a few minutes to list new files.
+          for attempt in {1..20}; do
             if python3 .github/scripts/release.py pypi-check bundle &&
                uv --no-cache --no-config pip install --default-index https://pypi.org/simple \
                  --only-binary knowquarry --python "$smoke/bin/python" "knowquarry==$version"; then
@@ -194,6 +195,6 @@ jobs:
               "$smoke/bin/knowquarry" --workspace "$RUNNER_TEMP/empty-workspace" doctor
               exit 0
             fi
-            if [[ "$attempt" != 5 ]]; then sleep 10; fi
+            if [[ "$attempt" != 20 ]]; then sleep 15; fi
           done
           exit 1
