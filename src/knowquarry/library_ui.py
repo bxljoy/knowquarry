@@ -505,6 +505,8 @@ class LibraryScreen(Screen):
                 )
             ):
                 control.value = ALL  # Show the newly imported/reacquired archive.
+            # An unchanged value keeps its old label, so redraw it with the new count.
+            control.mutate_reactive(Select.value)
         self.render_sources(selected)
 
     @on(Select.Changed, "#library-language")

@@ -84,7 +84,7 @@ def interactive():
     )
 
 
-def launch(start):
+def launch(start, workspace=None):
     if not interactive():
         print(
             "The interactive UI needs a terminal. Use the subcommands, for example "
@@ -94,7 +94,7 @@ def launch(start):
         return 2
     from . import ui  # Textual loads only here.
 
-    return ui.run(start)
+    return ui.run(start, workspace)
 
 
 class _PrintVersion(argparse.Action):
@@ -118,14 +118,15 @@ def main():
     parser.add_argument(
         "--workspace",
         type=Path,
-        help="Defaults to the configured workspace, else ~/KnowledgeBase/KnowQuarry",
+        help="Use this workspace for this run only. Defaults to the configured workspace, else ~/KnowledgeBase/KnowQuarry",
     )
     if len(sys.argv) == 1:
         if interactive():
             return launch("auto")
         parser.print_help(sys.stderr)
         return 2
-    commands = parser.add_subparsers(required=True)
+    parser.set_defaults(run=None)
+    commands = parser.add_subparsers()
     commands.add_parser("setup", help="Open the setup wizard").set_defaults(run="setup")
     commands.add_parser("ui", help="Open the dashboard").set_defaults(run="auto")
     commands.add_parser("doctor").set_defaults(run=doctor)
@@ -295,8 +296,11 @@ def main():
             "--timezone", default="UTC", help="Timezone for the current date"
         )
     args = parser.parse_args()
-    if args.run in ("setup", "auto"):
-        return launch(args.run)
+    if args.run is None and not interactive():
+        parser.print_help(sys.stderr)
+        return 2
+    if args.run in (None, "setup", "auto"):
+        return launch(args.run or "auto", args.workspace)
     if args.run is analyze:
         remote = args.provider in ("codex", "claude-code") and args.candidate is None
         if not remote and (

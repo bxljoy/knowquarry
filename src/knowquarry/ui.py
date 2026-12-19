@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,7 +198,8 @@ class SetupScreen(Screen):
 
     def compose(self) -> ComposeResult:
         e = self.existing
-        workspace = str(e.workspace if e else config.default_workspace())
+        session = self.app.session_workspace
+        workspace = str(e.workspace if e else session or config.default_workspace())
         yield Header()
         yield Plain("", id="wizard-step")
         with ContentSwitcher(initial="environment", id="steps"):
@@ -212,6 +214,11 @@ class SetupScreen(Screen):
                 yield Plain(
                     "Transcripts and learning notes are stored here as plain files.",
                 )
+                if e and session:
+                    yield Plain(
+                        f"This is your saved workspace. This session keeps using {session}.",
+                        id="workspace-session",
+                    )
                 yield Input(workspace, id="workspace-path")
                 yield Plain("", id="workspace-state")
                 yield Checkbox(
@@ -601,7 +608,9 @@ class SetupScreen(Screen):
             )
             self.query_one("#error", Static).update(message)
             return
-        self.app.config = cfg
+        if self.existing is None:
+            self.app.session_workspace = None  # The wizard's answer is the choice.
+        self.app.use_config(cfg)
         self.leave()
 
     def leave(self):
@@ -648,7 +657,13 @@ class DashboardScreen(Screen):
 
     def refresh_summary(self):
         cfg = self.app.config
-        self.query_one("#settings", Static).update(describe(cfg))
+        settings = describe(cfg)
+        if self.app.session_workspace:
+            settings += (
+                "\n\nThis workspace is for this session only. "
+                f"Saved workspace: {self.app.saved_workspace}"
+            )
+        self.query_one("#settings", Static).update(settings)
         summary = services.workspace_summary(cfg.workspace)
         self.query_one("#counts", Static).update(
             f"{plural(summary.sources, 'source')} · {plural(len(summary.notes), 'recent note')}"
@@ -718,7 +733,7 @@ class DashboardScreen(Screen):
         self.app.call_from_thread(self.query_one("#health", Static).update, text)
 
     def action_setup(self):
-        self.app.push_screen(SetupScreen(self.app.config))
+        self.app.push_screen(SetupScreen(self.app.saved_config()))
 
     def action_youtube(self):
         self.app.push_screen(
@@ -749,12 +764,23 @@ class KnowQuarryApp(App):
     #dialog { width: 80; height: auto; border: thick $warning; padding: 1 2; background: $surface; }
     """
 
-    def __init__(self, start="auto", config_path=None, probes=None):
+    def __init__(self, start="auto", config_path=None, probes=None, workspace=None):
         super().__init__()
         self.start = start
         self.config_path = config_path or config.path()
         self.probes = probes or Probes()
         self.config = None
+        self.session_workspace = workspace  # From --workspace; never saved by itself.
+        self.saved_workspace = None
+
+    def use_config(self, saved):
+        """Apply saved settings, keeping a workspace chosen for this session."""
+        self.saved_workspace = saved.workspace
+        self.config = saved.with_(workspace=self.session_workspace or saved.workspace)
+
+    def saved_config(self):
+        """The settings to edit: never the session's workspace."""
+        return self.config and self.config.with_(workspace=self.saved_workspace)
 
     async def action_quit(self):
         if isinstance(self.screen, CollectionScreen) and self.screen.busy:
@@ -773,16 +799,29 @@ class KnowQuarryApp(App):
     def on_mount(self):
         notice = ""
         try:
-            self.config = config.load(self.config_path)
+            saved = config.load(self.config_path)
+            if saved is not None:
+                self.use_config(saved)
         except config.ConfigError as exc:
             notice = f"Your configuration couldn't be read ({exc}). Setup will offer to replace it."
         if self.config is None or self.start == "setup":
-            self.push_screen(SetupScreen(self.config, notice))
+            self.push_screen(SetupScreen(self.saved_config(), notice))
         else:
             self.push_screen(DashboardScreen())
 
 
-def run(start="auto"):
+def run(start="auto", workspace=None):
     os.umask(0o077)
-    KnowQuarryApp(start).run()
+    if workspace is not None:
+        try:
+            if workspace.is_symlink():
+                raise Failure("Unsafe workspace path")
+            workspace = services.prepare_workspace(workspace.resolve())
+        except (Failure, OSError, RuntimeError) as exc:
+            print(
+                str(exc) if isinstance(exc, Failure) else "Inaccessible workspace",
+                file=sys.stderr,
+            )
+            return 2
+    KnowQuarryApp(start, workspace=workspace).run()
     return 0
