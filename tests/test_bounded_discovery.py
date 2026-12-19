@@ -372,6 +372,29 @@ def test_balanced_tab_listing_gives_no_slots_to_excluded_shorts(
     assert result["historical_pending"] == shorts_listed + videos_listed
 
 
+def test_short_also_listed_as_a_video_takes_no_recent_slot(tmp_path, provider):
+    root = workspace(tmp_path)
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    [short] = ids(1, "short")
+    videos = ids(100)
+    provider.listing(
+        [
+            {"entries": [flat(vid) for vid in [short, *videos[:99]]]},
+            {
+                "entries": [
+                    flat(short, url=f"https://www.youtube.com/shorts/{short}"),
+                    flat(videos[99]),
+                ]
+            },
+        ]
+    )
+    result = scan(root, discovery_only=True)
+    assert result["discovered"] == result["recent_deferred"] == 100
+    # A catch-up listing can establish coverage, so it still records the Short.
+    deep = scan(root, mode=collection.Mode.CATCH_UP, now=TODAY + timedelta(minutes=5))
+    assert deep["listing_complete"] == 1 and deep["reasons"]["short"] == 1
+
+
 def test_soft_deadline_finishes_active_video_but_starts_no_more(tmp_path, provider):
     root = workspace(tmp_path)
     groups = channel_pool(root, provider, channels=1, count=3)
@@ -603,26 +626,3 @@ def test_interrupted_catch_up_rotates_to_unlisted_channels(tmp_path, provider):
             now=TODAY + timedelta(minutes=minutes),
         )
     assert len(set(provider.request_ids("listing"))) == 2
-
-
-def test_short_also_listed_as_a_video_takes_no_recent_slot(tmp_path, provider):
-    root = workspace(tmp_path)
-    collection.subscribe(root, CHANNEL, collection.Preferences())
-    [short] = ids(1, "short")
-    videos = ids(100)
-    provider.listing(
-        [
-            {"entries": [flat(vid) for vid in [short, *videos[:99]]]},
-            {
-                "entries": [
-                    flat(short, url=f"https://www.youtube.com/shorts/{short}"),
-                    flat(videos[99]),
-                ]
-            },
-        ]
-    )
-    result = scan(root, discovery_only=True)
-    assert result["discovered"] == result["recent_deferred"] == 100
-    # A catch-up listing can establish coverage, so it still records the Short.
-    deep = scan(root, mode=collection.Mode.CATCH_UP, now=TODAY + timedelta(minutes=5))
-    assert deep["listing_complete"] == 1 and deep["reasons"]["short"] == 1
