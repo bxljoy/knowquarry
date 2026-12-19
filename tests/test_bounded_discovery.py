@@ -282,7 +282,7 @@ def test_routine_reserves_turns_for_saved_recent_work(tmp_path, provider):
     assert carried == []
 
 
-def channel_pool(root, provider, channels=3, count=24):
+def channel_pool(root, provider, channels=3, count=24, **listing):
     groups = []
     for i in range(channels):
         owner, url = f"UC{i:022}", f"https://www.youtube.com/@channel-{i}"
@@ -293,7 +293,7 @@ def channel_pool(root, provider, channels=3, count=24):
             [flat(vid, channel_id=owner) for vid in vids], channel=url, owner=owner
         )
         provider.metadata.update({vid: full(vid, channel_id=owner) for vid in vids})
-    scan(root, discovery_only=True)
+    scan(root, **(listing or {"discovery_only": True}))
     provider.requests.clear()
     return groups
 
@@ -407,11 +407,11 @@ def test_provider_block_stops_remaining_channels_and_batches(
     tmp_path, provider, mode, kind
 ):
     root = workspace(tmp_path)
-    groups = channel_pool(root, provider, channels=2, count=3)
-    if mode == collection.Mode.HISTORY:
-        # An explicit listing-only catch-up saves candidates for verification.
-        scan(root, mode=collection.Mode.CATCH_UP)
-        provider.requests.clear()
+    # An explicit listing-only catch-up saves candidates for history verification.
+    listing = (
+        {"mode": collection.Mode.CATCH_UP} if mode == collection.Mode.HISTORY else {}
+    )
+    groups = channel_pool(root, provider, channels=2, count=3, **listing)
     provider.errors[(kind, groups[0][0])] = "ERROR: HTTP Error 429: Too Many Requests"
     result = scan(root, mode=mode)
     assert_requests(
@@ -486,3 +486,107 @@ def test_an_incomplete_catch_up_does_not_change_checkpoint_or_drop_records(
             row[0] for row in db.execute("SELECT video_id FROM collection_items")
         } == {a, b}
     assert provider.request_ids("listing") == [CHANNEL, OWNER_URL]
+
+
+def single_channel(root, provider, count):
+    collection.subscribe(root, CHANNEL, collection.Preferences())
+    vids = ids(count)
+    provider.listing([flat(vid) for vid in vids])
+    provider.metadata = {vid: full(vid) for vid in vids}
+    return vids
+
+
+@pytest.mark.parametrize("url", [CHANNEL, None])
+def test_requested_video_beyond_the_recent_listing_is_collected(
+    tmp_path, provider, url
+):
+    root = workspace(tmp_path)
+    vids = single_channel(root, provider, 150)
+    missing = "notlisted00"
+    result = scan(root, url=url, allowed_videos=[vids[129], missing])
+    assert_requests(provider, result, listing=1, metadata=1, subtitle=1)
+    assert provider.request_ids("metadata") == [vids[129]]
+    assert result["completed"] == 1 and result["requested_not_found"] == 1
+    # A targeted listing establishes neither coverage nor a recent scope.
+    [sub] = collection.subscriptions(root)
+    assert sub["checkpoint"] is None and sub["last_scan_at"] is None
+
+
+def test_targeted_listing_keeps_the_saved_recent_scope(tmp_path, provider):
+    root = workspace(tmp_path)
+    vids = single_channel(root, provider, 150)
+    first = scan(root)
+    assert first["recent_deferred"] == 20
+    scan(root, allowed_videos=[vids[129]], now=TODAY + timedelta(minutes=5))
+    provider.requests.clear()
+    continued = scan(
+        root, mode=collection.Mode.CONTINUE, expected_scopes=first["recent_scopes"]
+    )
+    assert_requests(provider, continued, listing=0, metadata=20, subtitle=20)
+
+
+@pytest.mark.parametrize("kind", ["metadata", "subtitle"])
+@pytest.mark.parametrize(
+    "error, code, retried",
+    [
+        ("ERROR: HTTP Error 429: Too Many Requests", "rate_limited", True),
+        ("ERROR: HTTP Error 403: Forbidden", "access_denied", False),
+    ],
+)
+def test_only_shared_stops_skip_the_video_cooldown(
+    tmp_path, provider, kind, error, code, retried
+):
+    root = workspace(tmp_path)
+    vids = single_channel(root, provider, 3)
+    provider.errors[(kind, vids[0])] = error
+    stopped = scan(root)
+    assert stopped["stop_reason"] == code and stopped["failed"] == 1
+    assert stopped["recent_deferred"] == 2 + retried
+    provider.errors.clear()
+    provider.requests.clear()
+    again = scan(root, now=TODAY + timedelta(hours=1))
+    # The interrupted video goes last, so it cannot keep blocking the others.
+    assert provider.request_ids("metadata") == vids[1:] + vids[:1] * retried
+    assert again["completed"] == 2 + retried
+    assert again["needs_attention"] == 1 - retried
+
+
+def test_catch_up_keeps_the_saved_recent_scope(tmp_path, provider):
+    root = workspace(tmp_path)
+    single_channel(root, provider, 150)
+    first = scan(root)
+    caught_up = scan(
+        root, mode=collection.Mode.CATCH_UP, now=TODAY + timedelta(minutes=5)
+    )
+    assert caught_up["listing_complete"] == 1
+    assert caught_up["historical_pending"] == 50
+    assert collection.subscriptions(root)[0]["checkpoint"] == "2026-12-17"
+    provider.requests.clear()
+    continued = scan(
+        root, mode=collection.Mode.CONTINUE, expected_scopes=first["recent_scopes"]
+    )
+    assert_requests(provider, continued, listing=0, metadata=20, subtitle=20)
+
+
+def test_catch_up_does_not_use_up_the_initial_budget(tmp_path, provider):
+    root = workspace(tmp_path)
+    single_channel(root, provider, 60)
+    scan(root, mode=collection.Mode.CATCH_UP)
+    provider.requests.clear()
+    result = scan(root, now=TODAY + timedelta(minutes=5))
+    assert_requests(provider, result, listing=1, metadata=60, subtitle=60)
+
+
+def test_interrupted_catch_up_rotates_to_unlisted_channels(tmp_path, provider):
+    root = workspace(tmp_path)
+    channel_pool(root, provider, channels=2, count=2)
+    provider.after_request = lambda *_: setattr(
+        provider, "clock", provider.clock + collection.HISTORY_SECONDS + 1
+    )
+    for minutes in (1, 2):
+        scan(
+            root,
+            mode=collection.Mode.CATCH_UP,
+            now=TODAY + timedelta(minutes=minutes),
+        )
+    assert len(set(provider.request_ids("listing"))) == 2

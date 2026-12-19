@@ -179,10 +179,11 @@ def _potentially_recent(facts, stamp, cutoff, today):
     return hint is None or hint >= hint_floor.timestamp()
 
 
-def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, catch_up):
+def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, recent, catch_up):
+    """Store one listing. Only a recent scan may replace the saved recent scope."""
     channel = sub["channel_id"] or sub["url"]
     today = _day(now)
-    cap = SCAN_LIMIT if catch_up else RECENT_SCAN_LIMIT
+    cap = RECENT_SCAN_LIMIT if recent else SCAN_LIMIT
     owner, rows, complete = youtube.list_uploads(tooling, channel, cap, cancel)
     if sub["channel_id"] is not None and sub["channel_id"] != owner:
         raise youtube.AcquisitionError(
@@ -193,7 +194,9 @@ def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, catch_up):
     with db:
         for row in rows:
             patch = {key: value for key, value in row.items() if value is not None}
-            if not catch_up:
+            if catch_up:
+                patch["catch_up_seen"] = stamp
+            if recent:
                 patch["bounded_seen"] = stamp
                 # Null explicitly clears a stale approximation, not an exact date.
                 patch["approx_timestamp"] = row.get("approx_timestamp")
@@ -216,7 +219,7 @@ def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, catch_up):
                     (now - RECHECK_AFTER).isoformat(),
                 ),
             )
-        if not catch_up:
+        if recent:
             cutoff = _recent_cutoff(today, prefs)
             for vid, raw in db.execute(
                 "SELECT video_id, facts FROM collection_items WHERE subscription=?",
@@ -239,16 +242,20 @@ def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, catch_up):
                             vid,
                         ),
                     )
-        if not catch_up or not (cancel and cancel.is_set()):
+        if recent or not (cancel and cancel.is_set()):
             covered = catch_up and complete
             db.execute(
                 """UPDATE subscriptions SET channel_id=?, checkpoint=CASE WHEN ? THEN ? ELSE checkpoint END,
-                   last_scan_at=?, last_scan_complete=?, scan_from=? WHERE url=?""",
+                   last_scan_at=CASE WHEN ? THEN ? ELSE last_scan_at END,
+                   last_scan_complete=CASE WHEN ? THEN ? ELSE last_scan_complete END,
+                   scan_from=? WHERE url=?""",
                 (
                     owner,
                     covered,
                     today.isoformat(),
+                    recent,
                     stamp,
+                    recent,
                     complete,
                     None if covered else anchor,
                     sub["url"],
@@ -417,6 +424,15 @@ COLLECTION_STOPS = (
     youtube.Code.TOOL_MISSING,
 )
 
+# These describe the connection or the tool, not the video that happened to be active.
+# Other stops can be specific to one video, so they keep its cooldown.
+SHARED_STOPS = (
+    youtube.Code.BOT_CHECK,
+    youtube.Code.RATE_LIMITED,
+    youtube.Code.TOOL_OUTDATED,
+    youtube.Code.TOOL_MISSING,
+)
+
 
 @dataclass
 class _Channel:
@@ -437,6 +453,7 @@ class _Candidate:
     cutoff: str
     anchor: str
     today: str
+    interrupted: bool
 
 
 class _Operation:
@@ -452,7 +469,8 @@ class _Operation:
                 Preferences(**json.loads(sub["preferences"])),
                 sub["channel_id"],
                 sub["last_scan_at"],
-                not (sub["last_scan_at"] or sub["checkpoint"] or sub["channel_id"]),
+                # Catch-up and targeted listings leave the first recent scan to do.
+                not sub["last_scan_at"],
             )
             for sub in subs
         }
@@ -472,6 +490,8 @@ class _Operation:
             if mode in (Mode.HISTORY, Mode.CATCH_UP)
             else INITIAL_SECONDS
             if mode == Mode.CONTINUE or any(ch.initial for ch in self.channels.values())
+            else HISTORY_SECONDS
+            if allowed is not None
             else ROUTINE_SECONDS
         )
         self.deadline = monotonic() + seconds
@@ -500,6 +520,7 @@ class _Operation:
                 "remaining",
                 "incomplete_scans",
                 "outside_authorized_scope",
+                "requested_not_found",
                 "recent_deferred",
                 "historical_pending",
             ),
@@ -564,9 +585,20 @@ class _Operation:
         counts = self.counts
         seen = set()
         catch_up = self.mode == Mode.CATCH_UP
+        # Explicitly requested videos may be older than the recent listing.
+        recent = not catch_up and self.allowed is None
+        listed = {sub["url"]: sub["last_scan_at"] or "" for sub in self.subs}
+        if catch_up:
+            listed = dict.fromkeys(listed, "") | dict(
+                self.db.execute(
+                    """SELECT subscription, MAX(json_extract(facts, '$.catch_up_seen'))
+                       FROM collection_items GROUP BY subscription
+                       HAVING MAX(json_extract(facts, '$.catch_up_seen')) IS NOT NULL"""
+                ).fetchall()
+            )
         # Prefer channels that have gone longest without a listing when a prior
         # operation ran out of wall time before reaching everyone.
-        for sub in sorted(self.subs, key=lambda row: row["last_scan_at"] or ""):
+        for sub in sorted(self.subs, key=lambda row: listed[row["url"]]):
             if self.stopped():
                 break
             url = sub["url"]
@@ -597,14 +629,17 @@ class _Operation:
                     self.now,
                     self.stamp,
                     self.cancel,
+                    recent=recent,
                     catch_up=catch_up,
                 )
-                ch.scan, ch.active = self.stamp, True
+                ch.active = True
+                if recent:
+                    ch.scan = self.stamp
                 seen.update(entry["id"] for entry in entries)
                 counts["discovered"] = len(seen)
                 counts["listing_complete"] += complete
                 counts["incomplete_scans"] += not complete
-                counts["recent_scans"] += not catch_up
+                counts["recent_scans"] += recent
             except youtube.AcquisitionError as exc:
                 counts["incomplete_scans"] += 1
                 counts["scan_errors"].append({"url": url, "code": str(exc.code)})
@@ -625,10 +660,12 @@ class _Operation:
                     original_receipts[link["video_id"]].add(link["source_id"])
         excluded, unavailable, restricted = {}, set(), set()
         scoped_archives = set()
+        known = set()
         for row in self.db.execute("SELECT * FROM collection_items ORDER BY rowid"):
             url, vid = row["subscription"], row["video_id"]
             if url not in self.channels:
                 continue
+            known.add(vid)
             ch = self.channels[url]
             facts = json.loads(row["facts"])
             ch.last_check = max(ch.last_check, facts.get("checked_order", 0))
@@ -714,8 +751,10 @@ class _Operation:
                 continue
             # Don't repeatedly extract already-reviewed ambiguous/failed entries.
             # A change in preferences invalidates the cooldown, not the exact date.
+            interrupted = row["state"] == "failed" and row["reason"] in SHARED_STOPS
             if (
                 row["state"] in ("failed", "review")
+                and not interrupted
                 and (checked := facts.get("checked_at"))
                 and self.now - datetime.fromisoformat(checked) < RECHECK_AFTER
             ):
@@ -724,7 +763,7 @@ class _Operation:
             if not published or published > today:
                 self.unverified.add(key)
             self.pending[key].append(
-                _Candidate(url, key, facts, cutoff, row["cutoff"], today)
+                _Candidate(url, key, facts, cutoff, row["cutoff"], today, interrupted)
             )
             self.queues[url].append(key)
         # Another matching subscription may have a durable receipt or be eligible
@@ -735,6 +774,7 @@ class _Operation:
         counts["outside_authorized_scope"] = len(
             restricted - self.archived - self.pending.keys()
         )
+        counts["requested_not_found"] = len((self.allowed or set()) - known)
         counts["already_acquired"] = len(scoped_archives)
         counts["unavailable"] = len(unavailable - self.archived - self.pending.keys())
         for key in excluded.keys() - self.pending.keys() - self.archived:
@@ -743,7 +783,7 @@ class _Operation:
         self.deferred.update(self.pending)
         if self.mode not in (Mode.HISTORY, Mode.CATCH_UP):
             # Recent items shared by another subscription are not optional backlog.
-            # Catch-up and history keep every saved candidate as optional backlog too.
+            # Catch-up and history leave the saved recent scope out of the backlog.
             self.historical.difference_update(self.pending)
         counts["remaining"] = counts["candidates"] = len(self.pending)
         self.sequence = max((ch.last_check for ch in self.channels.values()), default=0)
@@ -772,10 +812,16 @@ class _Operation:
                 for key in queued
                 if key in self.pending
             }
+            interrupted = {
+                key
+                for key in facts
+                if any(item.interrupted for item in self.pending[key])
+            }
             fifo = sorted(facts, key=lambda key: facts[key].get("checked_order", 0))
             priority = sorted(
                 facts,
                 key=lambda key: (
+                    key in interrupted,
                     facts[key].get("new_in_scan") != ch.scan,
                     not facts[key].get("published_on")
                     and not facts[key].get("approx_timestamp"),
@@ -915,7 +961,8 @@ class _Operation:
                     _save_state(self.db, owner, vid, state, str(exc.code))
                 counts[state] += 1
                 self.reasons[str(exc.code)] += 1
-                self.deferred.discard(key)
+                if exc.code not in SHARED_STOPS:
+                    self.deferred.discard(key)
                 if state == "unavailable":
                     counts["remaining"] -= 1
                     self.historical.discard(key)

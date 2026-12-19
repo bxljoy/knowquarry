@@ -705,7 +705,8 @@ def test_collection_cap_persists_backlog_and_scope_without_downloading_on_declin
     second = collection.collect(
         root, authorized=True, now=TODAY, allowed_videos=[vids[3]]
     )
-    assert second["completed"] == 1 and second["outside_authorized_scope"] == 97
+    # Requested videos get the deeper listing: all 130 entries, less three collected.
+    assert second["completed"] == 1 and second["outside_authorized_scope"] == 127
     assert second["already_acquired"] == 0
     assert len([a for a in calls(tool) if "--load-info-json" in a]) == 3
 
