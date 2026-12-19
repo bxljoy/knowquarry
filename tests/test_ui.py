@@ -2254,3 +2254,119 @@ def test_removal_rejects_an_analysis_added_after_review(tmp_path):
     assert services.list_sources(workspace)[0].source_id == sid and note.is_dir()
     assert not (workspace / ".trash").exists()
     assert (workspace / "weekly.sqlite3").read_bytes() == state
+
+
+def test_library_language_total_follows_the_sources(tmp_path):
+    app, workspace = study_library(tmp_path, "mock")
+
+    def label(screen):
+        return str(
+            screen.query_one("#library-language").query_one("#label", Static).render()
+        )
+
+    async def steps(app, pilot):
+        await pilot.click("#dashboard-library")
+        await pilot.pause()
+        library = app.screen
+        assert label(library) == "All languages (2)"
+        extra = tmp_path / "extra.txt"
+        extra.write_text("Extra")
+        services.import_file(workspace, services.ImportRequest(extra, title="Extra"))
+        library.refresh_sources()
+        await pilot.pause()
+        assert label(library) == "All languages (3)"
+        ids = [source.source_id for source in library.sources]
+        services.remove_sources(workspace, ids[:1])
+        library.refresh_sources()
+        await pilot.pause()
+        assert label(library) == "All languages (2)"
+        services.remove_sources(workspace, ids[1:])
+        library.refresh_sources()
+        await pilot.pause()
+        assert label(library) == "All languages (0)"
+        assert library.query_one("#sources", DataTable).row_count == 0
+
+    asyncio.run(drive(app, steps))
+
+
+def test_session_workspace_is_used_and_never_saved(tmp_path):
+    _, saved_workspace = study_library(tmp_path, "mock")
+    location = tmp_path / "config.toml"
+    before = location.read_bytes()
+    session = tmp_path / "session"
+    session.mkdir()
+    source = tmp_path / "only.txt"
+    source.write_text("Only here")
+    services.import_file(session, services.ImportRequest(source, title="Only here"))
+    fake, _ = probes()
+
+    async def steps(app, pilot):
+        shown = text(app, "#settings")
+        assert str(session) in shown and "this session only" in shown
+        assert f"Saved workspace: {saved_workspace}" in shown
+        assert text(app, "#counts").startswith("1 source")
+        await pilot.click("#dashboard-library")
+        await pilot.pause()
+        assert [item.title for item in app.screen.sources] == ["Only here"]
+        await pilot.press("escape")
+        assert location.read_bytes() == before
+
+        # Saving other settings keeps the saved workspace, and the session continues.
+        await pilot.press("s")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        field = app.screen.query_one("#workspace-path", Input)
+        assert field.value == str(saved_workspace)
+        assert str(session) in text(app, "#workspace-session")
+        while app.screen.query_one("#steps").current != "review":
+            await next_step(app, pilot)
+        await pilot.click("#save")
+        await pilot.pause()
+        await pilot.click("#replace")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, DashboardScreen)
+        assert config.load(location).workspace == saved_workspace
+        assert app.config.workspace == session
+
+    asyncio.run(
+        drive(
+            KnowQuarryApp(config_path=location, probes=fake, workspace=session), steps
+        )
+    )
+
+
+def test_first_run_offers_the_session_workspace(tmp_path):
+    session = tmp_path / "session"
+    fake, _ = probes()
+
+    async def steps(app, pilot):
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.query_one("#workspace-path", Input).value == str(session)
+
+    asyncio.run(
+        drive(
+            KnowQuarryApp(
+                config_path=tmp_path / "c.toml", probes=fake, workspace=session
+            ),
+            steps,
+        )
+    )
+    assert not (tmp_path / "c.toml").exists()
+
+
+def test_run_rejects_an_unsafe_workspace(tmp_path, monkeypatch, capsys):
+    from knowquarry import ui
+
+    monkeypatch.setattr(ui.KnowQuarryApp, "run", never)
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    file = tmp_path / "file"
+    file.write_text("not a folder")
+    for path in (link, file):
+        assert ui.run("auto", path) == 2
+        assert "workspace path" in capsys.readouterr().err

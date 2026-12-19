@@ -4,6 +4,9 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Open the terminal interface on another workspace for one session with `knowquarry --workspace PATH`. The option was ignored before. Your saved settings keep their own workspace.
+- Show the current total in the Library's language selector, instead of an outdated count such as "All languages (0)".
+
 ## [0.2.1]
 
 - Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Existing workspaces require no migration.

@@ -57,7 +57,7 @@ See [YouTube subtitles](#youtube-subtitles) for what is fetched and the permissi
 
 ## Transcript Library and learning notes
 
-In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
+In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. To open a different workspace once, run `knowquarry --workspace PATH`; your saved workspace doesn't change. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
 
 - **Configuration** lives in `~/.config/knowquarry/config.toml`, or under `$XDG_CONFIG_HOME`, separately from your workspace. The wizard writes it, so you never need to edit it. It never holds API keys or passwords, and it is never replaced without your confirmation.
 - **Saved settings never authorize sending a transcript or a paid run.** Choosing Codex in the wizard doesn't change `knowquarry analyze`, which still defaults to the offline mock and still needs `--allow-remote`. Subcommands only use the configured workspace, when `--workspace` is omitted.

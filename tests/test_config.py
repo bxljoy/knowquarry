@@ -143,6 +143,26 @@ def test_ui_commands_refuse_without_terminal(tmp_path, command):
     assert result.returncode == 2 and "needs a terminal" in result.stderr
 
 
+@pytest.mark.parametrize("command", [[], ["ui"], ["setup"]])
+def test_workspace_option_reaches_the_ui(tmp_path, monkeypatch, command):
+    from knowquarry import cli, ui
+
+    calls = []
+    monkeypatch.setattr(cli, "interactive", lambda: True)
+    monkeypatch.setattr(ui, "run", lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(
+        sys, "argv", ["knowquarry", "--workspace", str(tmp_path), *command]
+    )
+    assert cli.main() == 0
+    assert calls == [("setup" if command == ["setup"] else "auto", tmp_path)]
+
+
+def test_workspace_option_alone_without_terminal_prints_help(tmp_path):
+    result = run_cli(tmp_path, "--workspace", str(tmp_path / "ws"))
+    assert result.returncode == 2 and "setup wizard" in result.stderr
+    assert not (tmp_path / "ws").exists()
+
+
 def test_subcommands_do_not_import_textual(tmp_path):
     code = (
         "import sys; from knowquarry import cli; sys.argv=['knowquarry','--workspace',"
