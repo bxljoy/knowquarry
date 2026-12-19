@@ -154,7 +154,7 @@ The summary reports work done this run, recent candidates still to check, and a 
 
 ## Known limitations
 
-- Initial YouTube discovery may need broad enumeration and individual publication-date checks. yt-dlp does not always supply reliable dates or ordering. Incomplete coverage is reported and does not advance the last complete checkpoint. Automatic captions may contain transcription errors.
+- A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.1.
 
