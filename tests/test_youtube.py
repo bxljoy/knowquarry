@@ -647,9 +647,10 @@ def test_channel_collection_filters_and_never_uses_analyzed_queue(tmp_path, fake
         confirm=lambda counts: previews.append(counts) or True,
     )
     assert len(previews) == 1 and previews[0]["completed"] == 0
-    assert result["discovered"] == 7 and result["subscriptions"] == 1
+    # The excluded Short is left out of the recent listing altogether.
+    assert result["discovered"] == 6 and result["subscriptions"] == 1
     assert result["completed"] == result["eligible"] == 2
-    assert result["excluded"] == 3 and result["review"] == 2
+    assert result["excluded"] == 2 and result["review"] == 2
     assert result["reasons"]["shorts_status_unknown"] == 1
     assert result["reasons"]["publication_date_unknown"] == 1
     assert result["remaining"] == 2

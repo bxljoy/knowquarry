@@ -184,7 +184,15 @@ def _scan(db, sub, prefs, tooling, now, stamp, cancel, *, recent, catch_up):
     channel = sub["channel_id"] or sub["url"]
     today = _day(now)
     cap = RECENT_SCAN_LIMIT if recent else SCAN_LIMIT
-    owner, rows, complete = youtube.list_uploads(tooling, channel, cap, cancel)
+    owner, rows, complete = youtube.list_uploads(
+        tooling,
+        channel,
+        cap,
+        cancel,
+        # Wider listings keep every entry: they can establish coverage, or look up
+        # a requested video.
+        skip_shorts=recent and prefs.exclude_shorts,
+    )
     if sub["channel_id"] is not None and sub["channel_id"] != owner:
         raise youtube.AcquisitionError(
             youtube.Code.ACCESS_DENIED,

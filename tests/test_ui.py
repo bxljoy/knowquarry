@@ -1583,7 +1583,7 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
     checking = Event()
     owner = "UC" + "Z" * 22
 
-    def list_uploads(_tooling, channel, _limit, _cancel):
+    def list_uploads(_tooling, channel, _limit, _cancel, **_options):
         calls.append(channel)
         return (
             owner,
@@ -1675,7 +1675,7 @@ def test_subscription_collection_selected_channel_reports_rate_limit(
     selected = collection.subscribe(workspace, "@selected", collection.Preferences())
     requested = []
 
-    def blocked(_tooling, url, _limit, _cancel):
+    def blocked(_tooling, url, _limit, _cancel, **_options):
         requested.append(url)
         raise youtube.AcquisitionError(youtube.Code.RATE_LIMITED, "Try later.")
 
@@ -1716,7 +1716,7 @@ def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeyp
     calls = []
     owner = "UC" + "Z" * 22
 
-    def list_uploads(_tooling, channel, _limit, _cancel):
+    def list_uploads(_tooling, channel, _limit, _cancel, **_options):
         calls.append(channel)
         return (
             owner,
