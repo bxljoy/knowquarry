@@ -15,8 +15,7 @@ from pathlib import Path
 
 from . import collection, config, search, weekly, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
-from .archive import Failure, ingest, stamp
-from .note_render import HEADINGS
+from .archive import Failure, ingest
 
 
 def doctor(root, args):
@@ -123,48 +122,20 @@ def search_json(results):
 
 
 def search_text(scope, results):
-    notes = scope is search.Scope.NOTES
-    label = "learning notes" if notes else "transcripts"
-    total = results.together + results.apart
-    lines = []
-    if results.hint:
-        lines.append(results.hint)
-    elif not total:
-        lines.append(f"No matches in {label}.")
-    else:
-        shown = len(results.hits)
-        more = f", showing the first {shown}" if shown < total else ""
-        lines.append(f"{total} matching {label}{more}")
+    lines = [search.summary(scope, results)]
     apart = False
     for number, hit in enumerate(results.hits, 1):
         if not hit.together and not apart:
-            lines.extend(("", "Words found in separate passages"))
+            lines.extend(("", search.APART))
             apart = True
-        details = [hit.channel]
-        if hit.published_on:
-            details.append(hit.published_on.isoformat())
-        if not notes:
-            details.append("Has note" if hit.note else "No note")
-        lines.extend(("", f"{number}. {hit.title}", "   " + " · ".join(details)))
+        lines.extend(("", f"{number}. {hit.title}", f"   {search.details(scope, hit)}"))
         for match in hit.matches:
             text = "".join(piece for piece, _ in match.snippet)
-            place = (
-                f"{HEADINGS.get(match.section, match.section)} · {match.kind.replace('_', ' ')}"
-                if notes
-                else stamp(match.start_ms).split(".")[0] or match.segments[0]
-            )
-            lines.append(f"   [{place}] {text}")
+            lines.append(f"   [{search.place(match)}] {text}")
         lines.append(f"   {hit.source_id}")
-    for count, reason in (
-        (results.undated, "left out because the publication date is unknown"),
-        (
-            results.unavailable,
-            "could not be searched because files are missing or damaged",
-        ),
-    ):
-        if count:
-            lines.extend(("", f"{count} {label}: {reason}."))
-    if notes and not total and not results.hint:
+    for notice in search.notices(scope, results):
+        lines.extend(("", notice))
+    if scope is search.Scope.NOTES and not results.hits and not results.hint:
         lines.append("Add `--in transcripts` to search all archived transcripts.")
     return "\n".join(lines)
 

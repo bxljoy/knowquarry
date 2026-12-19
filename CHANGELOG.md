@@ -4,7 +4,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- Search learning notes or all archived transcripts with `knowquarry search`. Results are ranked by relevance, link to the matching statement or timestamp, and can be filtered by channel and publication date. Search runs on your computer, without AI calls or changes to the workspace.
+- Search learning notes or all archived transcripts: press **/** on the Dashboard or in the Library, or run `knowquarry search`. Results are ranked by relevance, open at the matching section or timestamp, and can be filtered by channel and publication date. Search runs on your computer, without AI calls or changes to the workspace.
 
 ## [0.2.2]
 

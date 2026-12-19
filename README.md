@@ -74,7 +74,11 @@ Choose **More actions → Open offline Queue** in the Library to view existing o
 
 ## Search your library
 
-Find material across everything you have saved. Search learning notes, or add `--in transcripts` to search every archived transcript, whether or not it has a note:
+Find material across everything you have saved. Press **/** on the Dashboard or in the Library, or choose **Search** on the Dashboard. Choose **Learning notes** or **Transcripts**, type, and press Enter. Transcripts cover every archived transcript, whether or not it has a note. You can filter by channel and publication date.
+
+Press Enter on a result to open it where it matches: a note at that section, or a transcript at that timestamp. **Evidence** opens the transcript passage a note statement cites, and **Open note** opens a transcript's learning note.
+
+The same search is available as a command:
 
 ```sh
 knowquarry search context engineering

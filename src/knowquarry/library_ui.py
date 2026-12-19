@@ -417,7 +417,10 @@ class LibraryMenu(ModalScreen[str | None]):
 
 
 class LibraryScreen(Screen):
-    BINDINGS: ClassVar = [Binding("escape", "back", "Back")]
+    BINDINGS: ClassVar = [
+        Binding("escape", "back", "Back"),
+        Binding("slash", "search", "Search", key_display="/"),
+    ]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
     LibraryScreen DataTable { height: 1fr; overflow-x: hidden; }
@@ -751,6 +754,10 @@ class LibraryScreen(Screen):
     def action_back(self):
         if not self.busy:
             self.dismiss()
+
+    def action_search(self):
+        if not self.busy:
+            self.app.action_search()
 
     def open_queue(self):
         if not self.busy:

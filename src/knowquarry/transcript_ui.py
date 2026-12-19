@@ -48,11 +48,13 @@ class TranscriptReader(Screen):
     TranscriptReader Button { min-width: 0; width: auto; height: 1; padding: 0 1; border: none; }
     """
 
-    def __init__(self, workspace, source_id):
+    def __init__(self, workspace, source_id, segment=None):
+        """Open at the top, or in Timed segments at one archived segment ID."""
         super().__init__()
         self.workspace, self.source_id = workspace, source_id
+        self.segment = segment
         self.document = None
-        self.timed = False
+        self.timed = segment is not None
         self.blocks = ()
         self.segment_starts = ()
         self.search_term = ""
@@ -118,6 +120,18 @@ class TranscriptReader(Screen):
             self.query_one(f"#transcript-{action}", Button).disabled = False
         self.query_one("#transcript-video", Button).disabled = self.document.url is None
         self.show_mode(0)
+        if self.segment is not None:
+            self._show_segment()
+
+    def _show_segment(self):
+        for row, segment in enumerate(self.document.segments):
+            if segment.id == self.segment:
+                start = len(self.blocks[row].prefix)
+                end = start + len(segment.text)
+                self.viewport.selection = Selection((row, start), (row, end))
+                self._scroll_to(row, 0)
+                return
+        self.notify("That passage was not found in the archived transcript.")
 
     def _anchor(self):
         row, column = self.viewport.wrapped_document.offset_to_location(

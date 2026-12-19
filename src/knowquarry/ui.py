@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,9 +36,10 @@ from textual.widgets import (
     Static,
 )
 
-from . import codex, config, install, resources, services, youtube
+from . import codex, config, install, resources, search, services, youtube
 from .archive import Failure
 from .library_ui import LibraryScreen
+from .search_ui import SearchScreen
 from .subscriptions_ui import CollectionScreen, SubscriptionsScreen
 from .tools_ui import YouTubeSetupScreen, fully_ready, setup_label
 
@@ -625,6 +627,7 @@ class SetupScreen(Screen):
 class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
+        Binding("slash", "app.search", "Search", key_display="/"),
         Binding("c", "subscriptions", "Subscriptions"),
         Binding("s", "setup", "Settings"),
         Binding("y", "youtube", "YouTube setup"),
@@ -637,6 +640,7 @@ class DashboardScreen(Screen):
         with Horizontal(id="dashboard-actions", classes="buttons"):
             yield Button("Open Library", id="dashboard-library", variant="primary")
             yield Button("YouTube subscriptions", id="dashboard-subscriptions")
+            yield Button("Search", id="dashboard-search")
         with VerticalScroll():
             yield Plain("", id="settings")
             yield Plain("", id="counts")
@@ -683,6 +687,10 @@ class DashboardScreen(Screen):
     @on(Button.Pressed, "#dashboard-library")
     def action_library(self):
         self.app.push_screen(LibraryScreen(self.app.config), self.library_closed)
+
+    @on(Button.Pressed, "#dashboard-search")
+    def open_search(self):
+        self.app.action_search()
 
     @on(Button.Pressed, "#dashboard-subscriptions")
     def action_subscriptions(self):
@@ -772,6 +780,21 @@ class KnowQuarryApp(App):
         self.config = None
         self.session_workspace = workspace  # From --workspace; never saved by itself.
         self.saved_workspace = None
+        self._index = None
+        self._index_lock = threading.Lock()
+
+    def search_index(self, workspace):
+        """The session's search index. Called from search worker threads."""
+        with self._index_lock:
+            if self._index is None or self._index.workspace != workspace:
+                if self._index is not None:
+                    self._index.close()
+                    self._index = None
+                self._index = search.Index(workspace)
+            return self._index
+
+    def action_search(self):
+        self.push_screen(SearchScreen(self.config.workspace))
 
     def use_config(self, saved):
         """Apply saved settings, keeping a workspace chosen for this session."""
