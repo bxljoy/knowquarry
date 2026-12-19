@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Check recent uploads again when their subtitles were not available yet: at most once a day, for 7 days after publication, and only during a collection you start.
+
 - Make **Scan & Collect** use fresh bounded listings and prioritize recent uploads without draining saved history. Continue recent work or verify older saved candidates explicitly, without re-listing. Existing workspaces require no migration.
 
 - Show the installed package version with `knowquarry --version` or `knowquarry -V`, without opening a workspace.
