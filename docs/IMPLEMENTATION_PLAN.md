@@ -132,7 +132,7 @@ An operation that includes any channel's first scan uses the larger total and ti
 - [x] Late-subtitle recheck (PR #33), excluded Shorts outside the recent listing (PR #34), and version flags (PR #31).
 - [x] Offline regression, packaging and CI checks, and an authorized live CLI check in a scratch workspace.
 - [x] Maintainer's hands-on TUI check: two-channel scan, transcript reading, and starting history verification. The outdated total in the Library language selector is deferred.
-- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment.
+- [x] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2026-12-19.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
