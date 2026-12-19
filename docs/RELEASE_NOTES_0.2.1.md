@@ -10,3 +10,5 @@ KnowQuarry 0.2.1 makes **Scan & Collect** find recent uploads first instead of w
 **Upgrade:** `uv tool upgrade knowquarry` or `python -m pip install --upgrade knowquarry`. Workspaces from v0.2.0 need no migration, and saved candidates are kept. Back up your workspace first.
 
 **Limits:** A bounded scan does not prove complete channel coverage. Only a complete catch-up listing advances the coverage checkpoint, and that covers the listing, not exact dates or subtitle availability. Catch-up is available only from the command line. Automatic captions may contain errors. Batch AI analysis and scheduled collection are not included.
+
+**Known issue:** The Library's language selector can show an outdated total, such as "All languages (0)", while closed. The transcript list, the menu's counts, and filtering are correct.
