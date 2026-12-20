@@ -38,6 +38,7 @@ from textual.widgets import (
 
 from . import (
     batch,
+    claude_plan,
     codex,
     config,
     engines,
@@ -254,8 +255,6 @@ class SetupScreen(Screen):
                         saved = e is not None and e.runtime == key
                         if engine is not None and engine.retired and not saved:
                             continue
-                        if closed and not engine.retired:
-                            label = f"{label}, not available yet"
                         # It can't be chosen, but a saved choice is never replaced.
                         yield RadioButton(
                             label, id=f"engine-{key}", disabled=closed and not saved
@@ -468,7 +467,7 @@ class SetupScreen(Screen):
         chosen = self.engine()
         if chosen == "claude-plan":
             facts, done = self.found.get(chosen, {}), ("pro", "max")
-            needed = facts.get("supported") and not engines.ENGINES[chosen].unavailable
+            needed = facts.get("supported")
         else:
             facts, done = self.found, ("chatgpt",)
             needed = facts.get("installed") and chosen != "claude-code"
@@ -518,7 +517,11 @@ class SetupScreen(Screen):
         def label(model, text):
             return f"{text} (recommended)" if model == facts.default_model else text
 
-        options = [(label(None, "Provider default"), MODEL_DEFAULT)]
+        options = (
+            []
+            if facts.default_model
+            else [(label(None, "Provider default"), MODEL_DEFAULT)]
+        )
         options += [(label(model, model), model) for model in models]
         if chosen and chosen not in (*models, MODEL_CUSTOM):
             options.append((f"{chosen} (saved)", chosen))
@@ -527,13 +530,13 @@ class SetupScreen(Screen):
         if not same:
             custom.value = ""
         select.set_options(options)
-        select.value = chosen or MODEL_DEFAULT
+        select.value = chosen or facts.default_model or MODEL_DEFAULT
         self.model_changed()
         help_text = (
             "Codex reported these models. Availability can vary by plan or workspace."
             if engine == "codex" and self.models
-            else "Choose a documented model or the provider default. Whether your account can "
-            "use it is only known when an analysis runs."
+            else "Choose a documented model. Whether your account can use it is only known "
+            "when an analysis runs."
         )
         self.query_one("#model-help", Static).update(help_text)
 
@@ -660,6 +663,8 @@ class SetupScreen(Screen):
             and not config.MODEL.fullmatch(self.model() or "")
         ):
             return "Enter a valid custom model identifier or choose another option."
+        if name == "model" and self.engine() == "claude-plan":
+            return claude_plan.model_problem(self.model())
         return ""
 
     @on(Button.Pressed, "#next")

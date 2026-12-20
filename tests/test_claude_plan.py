@@ -1,4 +1,4 @@
-"""Claude Code with the user's plan: gated, isolated, and never billed to an API key."""
+"""Claude Code with the user's plan: confirmed first, isolated, never billed to an API key."""
 
 import asyncio
 import json
@@ -7,6 +7,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 import pytest
 from fake_claude import SIGNED_OUT, FakeClaude, on_path, signed_in
@@ -14,7 +15,7 @@ from test_engines import drive, fill, finish, opened, pressed
 from test_ui import probes, text
 from textual.widgets import Button, RadioButton, Select
 
-from knowquarry import batch, claude_plan, config, engines, runtime, services
+from knowquarry import batch, claude_plan, config, engines, services
 from knowquarry.archive import Failure
 from knowquarry.batch_ui import ReviewBatch
 from knowquarry.library_ui import ConfirmAnalysis
@@ -38,11 +39,6 @@ def fake(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def gate_open(monkeypatch):
-    monkeypatch.setattr(claude_plan, "UNAVAILABLE", None)
-
-
-@pytest.fixture
 def library(tmp_path):
     root = tmp_path / "workspace"
     root.mkdir()
@@ -63,47 +59,6 @@ def analyze(root, source_id, **changes):
 def record(root):
     (path,) = root.glob(".knowquarry/claude-plan/run-*/run.json")
     return json.loads(path.read_text())
-
-
-# The gate
-
-
-def test_the_released_gate_is_closed():
-    assert claude_plan.UNAVAILABLE and engines.ENGINES["claude-plan"].unavailable
-
-
-def test_nothing_is_sent_while_the_gate_is_closed(fake, library):
-    root, ids = library
-    with pytest.raises(Failure, match="Nothing was sent") as caught:
-        analyze(root, ids[0])
-    assert caught.value.code == ErrorCode.ENGINE_UNAVAILABLE
-    with pytest.raises(Failure, match="Nothing was sent"):
-        batch.review(root, ids, SETTINGS)
-    forged = batch.Review(SETTINGS, (batch.ReviewItem(ids[0], "x", "send", "0" * 64),))
-    with pytest.raises(Failure, match="Nothing was sent"):
-        batch.run(root, forged, authorized=True)
-    # The adapter checks it too, whoever calls it.
-    with pytest.raises(Failure, match="Nothing was sent"):
-        claude_plan.analyze(
-            claude_plan.Options(OPUS), {}, "", {}, 5, runtime.RunDiagnostics()
-        )
-    command = Path(sys.executable).parent / "knowquarry"
-    result = subprocess.run(
-        [command, "--workspace", root, "analyze", ids[0], "--provider", "claude-plan"]
-        + ["--allow-remote", "--model", OPUS],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 2 and "can't use your Claude plan yet" in result.stderr
-    assert fake.calls == [] and not list(root.glob("analyses/*"))
-
-
-def test_no_setting_or_variable_opens_the_gate():
-    source = Path(claude_plan.__file__).read_text()
-    assert source.count("UNAVAILABLE = ") == 1
-    for path in Path(claude_plan.__file__).parent.glob("*.py"):
-        assert "UNAVAILABLE = None" not in path.read_text() or path.name == "codex.py"
 
 
 # Sign-in
@@ -130,7 +85,7 @@ def test_no_setting_or_variable_opens_the_gate():
         ({"raw_status": "[]"}, "unknown"),
     ],
 )
-def test_only_a_confirmed_plan_can_send(fake, gate_open, library, changes, login):
+def test_only_a_confirmed_plan_can_send(fake, library, changes, login):
     root, ids = library
     fake.set(**changes)
     found = claude_plan.detect()
@@ -148,7 +103,7 @@ def test_only_a_confirmed_plan_can_send(fake, gate_open, library, changes, login
         assert fake.sent == []
 
 
-def test_an_old_or_missing_cli_cannot_send(fake, gate_open, library):
+def test_an_old_or_missing_cli_cannot_send(fake, library):
     root, ids = library
     fake.set(version="2.1.284 (Claude Code)")
     assert "claude update" in str(engines.detect("claude-plan"))
@@ -162,9 +117,7 @@ def test_an_old_or_missing_cli_cannot_send(fake, gate_open, library):
     assert caught.value.code == ErrorCode.EXECUTABLE_MISSING
 
 
-def test_api_billing_settings_never_reach_claude_code(
-    fake, gate_open, library, monkeypatch
-):
+def test_api_billing_settings_never_reach_claude_code(fake, library, monkeypatch):
     root, ids = library
     for name in (
         "ANTHROPIC_API_KEY",
@@ -206,7 +159,7 @@ def test_api_billing_settings_never_reach_claude_code(
 # The request and its result
 
 
-def test_the_request_is_isolated_and_recorded_without_costs(fake, gate_open, library):
+def test_the_request_is_isolated_and_recorded_without_costs(fake, library):
     root, ids = library
     result = analyze(root, ids[0])
     assert result.runtime == "claude-plan"
@@ -247,9 +200,7 @@ def test_the_request_is_isolated_and_recorded_without_costs(fake, gate_open, lib
         ({"api_error_status": 529, "result": "x"}, ErrorCode.PROVIDER_ERROR),
     ],
 )
-def test_a_failure_is_sent_once_and_never_elsewhere(
-    fake, gate_open, library, problem, code
-):
+def test_a_failure_is_sent_once_and_never_elsewhere(fake, library, problem, code):
     root, ids = library
     fake.set(problems=[problem])
     with pytest.raises(Failure) as caught:
@@ -265,22 +216,21 @@ def test_a_failure_is_sent_once_and_never_elsewhere(
 @pytest.mark.parametrize(
     "changes",
     [
+        {"model": None},
         {"model": "opus"},
         {"model": "claude-fable-5-2"},
         {"model": "claude-opus-5-5", "reasoning_effort": "minimal"},
         {"max_budget_usd": 1.0},
     ],
 )
-def test_unsupported_settings_are_refused_not_replaced(
-    fake, gate_open, library, changes
-):
+def test_unsupported_settings_are_refused_not_replaced(fake, library, changes):
     root, ids = library
     with pytest.raises(Failure) as caught:
         analyze(root, ids[0], **changes)
     assert caught.value.code == ErrorCode.INVALID_OPTIONS and fake.calls == []
 
 
-def test_a_batch_stops_at_a_limit_and_continues_after_review(fake, gate_open, library):
+def test_a_batch_stops_at_a_limit_and_continues_after_review(fake, library):
     root, ids = library
     fake.set(problems=[None, LIMIT])
     done = batch.run(root, batch.review(root, ids, SETTINGS), authorized=True)
@@ -299,8 +249,68 @@ def test_a_batch_stops_at_a_limit_and_continues_after_review(fake, gate_open, li
     assert len(fake.sent) == 4
 
 
-def test_old_settings_never_become_plan_requests(fake, gate_open, library):
-    """With the gate open and a plan signed in, the API-key mode still can't run."""
+def test_a_timeout_or_cancel_stops_claude_code(fake, library):
+    root, ids = library
+    fake.set(seconds=30)
+    started = monotonic()
+    with pytest.raises(Failure) as caught:
+        analyze(root, ids[0], timeout=2)
+    assert caught.value.code == ErrorCode.TIMEOUT
+
+    class SentThenCanceled:
+        """Set once the request has started, like a user pressing Stop."""
+
+        def is_set(self):
+            return len(fake.sent) == 2
+
+    with pytest.raises(Failure) as caught:
+        services.analyze_source(root, SETTINGS.request(ids[1], SentThenCanceled()))
+    assert caught.value.code == ErrorCode.CANCELLED
+    assert monotonic() - started < 20 and len(fake.sent) == 2  # Nothing is repeated.
+    assert not list(root.glob("analyses/**/learning-notes.md"))
+
+
+def test_the_command_line_needs_consent_and_a_plan(fake, library):
+    root, ids = library
+    command = Path(sys.executable).parent / "knowquarry"
+
+    def run(*flags):
+        return subprocess.run(
+            [command, "--workspace", root, "analyze", ids[0]]
+            + ["--provider", "claude-plan", "--model", OPUS, *flags],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert "[consent_required]" in run().stderr
+    for flags in (
+        ["--auth", "api-key"],
+        ["--max-budget-usd", "1"],
+        ["--allow-paid-api"],
+    ):
+        assert "[invalid_options]" in run("--allow-remote", *flags).stderr
+    assert fake.calls == []
+    done = run("--allow-remote")
+    assert done.returncode == 0 and json.loads(done.stdout)["runtime"] == "claude-plan"
+    assert len(fake.sent) == 1
+
+
+def test_the_live_check_asks_first(fake, tmp_path):
+    script = Path(__file__).with_name("live_claude_plan.py")
+    result = subprocess.run(
+        [sys.executable, script],
+        input="send\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode and "in a terminal" in result.stderr
+    assert fake.calls == []
+
+
+def test_old_settings_never_become_plan_requests(fake, library):
+    """Even with a plan signed in, the API-key mode still can't run."""
     root, ids = library
     old = replace(SETTINGS, provider="claude-code", max_budget_usd=0.1)
     with pytest.raises(Failure, match="no longer runs Claude Code with an API key"):
@@ -329,9 +339,7 @@ def app_with(tmp_path, root, **settings):
     return KnowQuarryApp(config_path=location, probes=real), cfg, location
 
 
-def test_setup_signs_in_and_uses_the_recommended_settings(
-    fake, gate_open, library, tmp_path
-):
+def test_setup_signs_in_and_uses_the_recommended_settings(fake, library, tmp_path):
     root, _ = library
     fake.set(auth=SIGNED_OUT)
     app, _, location = app_with(tmp_path, root)
@@ -372,7 +380,7 @@ def test_setup_signs_in_and_uses_the_recommended_settings(
     assert asked == ["claude-plan"] and fake.sent == []
 
 
-def test_single_and_batch_reviews_agree(fake, gate_open, library, tmp_path):
+def test_single_and_batch_reviews_agree(fake, library, tmp_path):
     root, ids = library
     app, cfg, _ = app_with(tmp_path, root, runtime="claude-plan", model=OPUS)
 
@@ -391,25 +399,6 @@ def test_single_and_batch_reviews_agree(fake, gate_open, library, tmp_path):
         details = text(app, "#review-details")
         assert "Claude plan login" in details and "not API-key billing" in details
         assert not app.screen.query_one("#review-send", Button).disabled
-
-    asyncio.run(drive(app, steps))
-    assert fake.sent == []
-
-
-def test_screens_cannot_send_while_the_gate_is_closed(fake, library, tmp_path):
-    root, ids = library
-    app, cfg, _ = app_with(tmp_path, root, runtime="claude-plan", model=OPUS)
-
-    async def steps(app, pilot):
-        assert "can't use your Claude plan yet" in text(app, "#health")
-        source = services.list_sources(root)[0]
-        await opened(app, pilot, ConfirmAnalysis(source, cfg))
-        assert "can't use your Claude plan yet" in text(app, "#consent-status")
-        assert app.screen.query_one("#consent-send", Button).disabled
-        app.screen.action_cancel()
-        await pilot.pause()
-        await opened(app, pilot, ReviewBatch(cfg, ids))
-        assert app.screen.query_one("#review-send", Button).disabled
 
     asyncio.run(drive(app, steps))
     assert fake.sent == []

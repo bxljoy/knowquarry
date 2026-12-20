@@ -179,7 +179,7 @@ class _PrintVersion(argparse.Action):
 def provider(value):
     if value in engines.ENGINES and (reason := engines.ENGINES[value].unavailable):
         raise argparse.ArgumentTypeError(
-            f"{reason} Nothing was sent. Use codex, or mock for an offline preview."
+            f"{reason} Nothing was sent. Use claude-plan, codex, or mock for an offline preview."
         )
     return value
 
@@ -330,10 +330,7 @@ def main():
         type=provider,
         choices=["mock", "codex", "claude-plan"],
         default="mock",
-        help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan"
-        + (
-            " (not available yet)" if engines.ENGINES["claude-plan"].unavailable else ""
-        ),
+        help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan",
     )
     note.add_argument(
         "--allow-remote",

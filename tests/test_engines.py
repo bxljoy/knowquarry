@@ -12,10 +12,10 @@ from test_batch import bench  # noqa: F401
 from test_ui import drive, next_step, probes, text
 from textual.widgets import Button, Input, RadioButton, Select, Static
 
-from knowquarry import batch, claude_plan, config, engines, services
+from knowquarry import batch, config, engines, services
 from knowquarry.batch_ui import ReviewBatch
 from knowquarry.library_ui import ConfirmAnalysis
-from knowquarry.ui import DashboardScreen, KnowQuarryApp, SetupScreen
+from knowquarry.ui import MODEL_CUSTOM, DashboardScreen, KnowQuarryApp, SetupScreen
 
 OPUS = "claude-opus-5-5"
 NOT_READY = engines.Readiness(False, "It isn't ready.", "Fix it.")
@@ -35,13 +35,12 @@ NOT_READY = engines.Readiness(False, "It isn't ready.", "Fix it.")
         # Whatever is installed, signed in or set.
         ("claude-code", {}, False, "no longer runs Claude Code with an API key"),
         ("claude-code", {"installed": True, "login": "pro"}, False, "no longer runs"),
-        # The gate is closed, but the sign-in is still reported.
         ("claude-plan", {}, False, "isn't installed"),
         (
             "claude-plan",
             {"installed": True, "supported": True, "login": "pro"},
-            False,
-            "signed in with your Claude Pro plan. KnowQuarry can't use your Claude plan yet",
+            True,
+            "signed in with your Claude Pro plan",
         ),
     ],
 )
@@ -157,8 +156,7 @@ def pressed(app):
 
 
 def both_ready(monkeypatch):
-    """The execution gate open, and both engines signed in."""
-    monkeypatch.setattr(claude_plan, "UNAVAILABLE", None)
+    """Both engines signed in."""
     ready = {
         key: engines.Readiness(key != "claude-code", f"{key} checked.")
         for key in engines.ENGINES
@@ -166,22 +164,18 @@ def both_ready(monkeypatch):
     monkeypatch.setattr(engines, "states", lambda _found: ready)
 
 
-def test_claude_is_shown_but_cannot_be_chosen(tmp_path):
+def test_the_removed_mode_is_not_offered(tmp_path):
     fake, _ = probes(installed=False, login="unavailable")
-    app, location = setup_app(tmp_path, fake)
+    app, _ = setup_app(tmp_path, fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        button = app.screen.query_one("#engine-claude-plan", RadioButton)
-        assert button.disabled and "not available yet" in str(button.label)
         assert not app.screen.query("#engine-claude-code")  # Only if it was saved.
+        # Offered, but not preselected before Claude Code reports a plan.
+        assert not app.screen.query_one("#engine-claude-plan", RadioButton).disabled
         assert pressed(app) == "mock"
-        await pilot.click("#engine-claude-plan")
-        assert pressed(app) == "mock"
-        await finish(app, pilot)
 
     asyncio.run(drive(app, steps))
-    assert config.load(location).runtime == "mock"
 
 
 def test_both_ready_asks_once(tmp_path, monkeypatch):
@@ -203,6 +197,28 @@ def test_both_ready_asks_once(tmp_path, monkeypatch):
     asyncio.run(drive(app, steps))
     saved = config.load(location)
     assert (saved.runtime, saved.model) == ("codex", None)
+
+
+def test_claude_needs_an_exact_model(tmp_path, monkeypatch):
+    both_ready(monkeypatch)
+    fake, _ = probes()
+    app, _ = setup_app(tmp_path, fake, runtime="claude-plan")  # Saved without a model.
+
+    async def steps(app, pilot):
+        await fill(tmp_path)(app, pilot)
+        await next_step(app, pilot)
+        choice = app.screen.query_one("#model-choice", Select)
+        assert choice.value == OPUS
+        assert "Provider default" not in [str(label) for label, _ in choice._options]
+        for name in ("opus", "claude-fable-5-2"):
+            choice.value = MODEL_CUSTOM
+            await pilot.pause()
+            app.screen.query_one("#model-name", Input).value = name
+            await next_step(app, pilot)
+            assert app.screen.query_one("#steps").current == "model"
+            assert "Choose" in text(app, "#error")
+
+    asyncio.run(drive(app, steps))
 
 
 def test_neither_ready_offers_help_and_preview(tmp_path):

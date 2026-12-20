@@ -1,17 +1,29 @@
 # Claude Code adapter
 
-KnowQuarry can run the user's installed, unmodified Claude Code with their own Claude Pro or
-Max plan. **This is built but switched off.** It waits for confirmation that Anthropic's
-terms allow it, and for the maintainer's approval. See [ADR 0005](adr/0005-runtime-authentication.md).
+KnowQuarry runs the user's installed, unmodified Claude Code with their own Claude Pro or
+Max plan. Anthropic has not reviewed or endorsed this use. [ADR 0005](adr/0005-runtime-authentication.md)
+records the decision and the open question about its terms.
 
 | Engine | Module | State |
 |---|---|---|
-| `claude-plan` | [`claude_plan.py`](../src/knowquarry/claude_plan.py) | The Claude plan mode. Closed by `UNAVAILABLE` in that file |
+| `claude-plan` | [`claude_plan.py`](../src/knowquarry/claude_plan.py) | The Claude plan mode |
 | `claude-code` | [`claude_code.py`](../src/knowquarry/claude_code.py) | The API-key mode of v0.2.0 to v0.3.0. Removed. Holds the parts both modes share |
 
-While the gate is closed, setup shows the option as not available, and every screen and
-command refuses to send. Setup, the Dashboard and `doctor` still ask Claude Code for its
-version and sign-in, which makes no model call.
+Setup, the Dashboard and `doctor` ask Claude Code for its version and sign-in, which makes
+no model call. From the command line:
+
+```sh
+knowquarry analyze SOURCE_ID --provider claude-plan --model claude-opus-5-5 --allow-remote
+```
+
+## Check it with your own plan
+
+This sends one short, made-up transcript. It shows the sign-in, model, effort and possible
+usage credits first, and sends nothing until you type `send`.
+
+```sh
+uv run python tests/live_claude_plan.py
+```
 
 ## Try it offline
 
@@ -32,8 +44,8 @@ appears as not installed, because only the fake is on PATH.
    and the plan `pro` or `max`. Everything else stops with `auth_mismatch` before sending.
    The report also contains an email address and organization. Only one word, such as `pro`,
    is kept.
-3. The model must be an exact name such as `claude-opus-5-5`, or the provider default.
-   Aliases and Fable models are refused.
+3. The model must be an exact name such as `claude-opus-5-5`. The provider default, aliases
+   and Fable models are refused.
 
 The environment is built from nothing: the home folder and user name that Claude Code needs
 to find its own sign-in, `CLAUDE_CONFIG_DIR` if set, a temporary folder and the controls
@@ -76,8 +88,8 @@ network access was blocked, and no real sign-in was used.
 
 ## Limits that remain
 
-- **Not tried with a real plan.** The measurements used an API key, because a plan sign-in
-  must not be sent to a fake server.
+- **The measurements used a fake API key,** because a plan sign-in must not be sent to a fake
+  server. The live check above is the first use with a real plan.
 - **Some rejected requests are repeated on the same model,** and no documented setting
   prevents it: HTTP 400 four times, 404 twice, and a safety refusal twice.
 - **Usage credits** may be used after the plan limit if they are turned on in the Claude account.

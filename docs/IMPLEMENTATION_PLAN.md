@@ -195,16 +195,16 @@ Limits:
 
 ## Unreleased · Codex and Claude Code parity
 
-Claude plan sign-in is built but switched off. A direct API runtime is not included.
+A direct API runtime is not included.
 
 - [x] Safer Claude Code adapter and declared cache identities (PR #47).
 - [x] Shared engine settings, readiness and defaults (PR #48).
 - [x] Documentation, and offline checks of existing settings, notes and batches against v0.3.0.
 - [x] Account details removed from kept error text (PR #50).
 - [x] Claude Code API-key mode removed, with existing notes, caches and batch files unchanged. Its live check is dropped.
-- [x] Claude Code with the user's Claude plan, behind a closed gate, checked offline only.
-- [ ] Maintainer's hands-on check, with the [demo](CLAUDE_CODE_ADAPTER.md#try-it-offline).
-- [ ] Anthropic's terms cleared for this use. Then one approved live analysis, and a separate change to open the gate.
+- [x] Claude Code with the user's Claude plan (PR #52), checked offline.
+- [ ] Maintainer's hands-on check and one real analysis, with the [live check](CLAUDE_CODE_ADAPTER.md#check-it-with-your-own-plan).
+- [ ] **Release gate:** decide separately whether to publish this, given the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.

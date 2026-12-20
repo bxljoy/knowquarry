@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 import knowquarry
-from knowquarry import claude_code, codex, config, ui  # noqa: F401
+from knowquarry import claude_code, claude_plan, codex, config, ui  # noqa: F401
 from knowquarry.analysis import SECTIONS, validate
 
 repo = Path(sys.argv[1])

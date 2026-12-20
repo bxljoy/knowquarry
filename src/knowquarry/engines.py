@@ -26,7 +26,10 @@ class Engine:
     billing: str  # One line for the settings summary.
     terms: str  # What sending a transcript uses, shown before consent.
     models: tuple  # Offered when the CLI can't list its own.
-    default_model: str | None  # For new setups. None is the provider's default.
+    default_model: (
+        str | None
+    )  # For new setups. None is the provider's default, which is
+    # offered only by an engine that has it as its own default.
     disclosure: str = ""  # Setup's summary of what analyses will use.
     sign_in_button: str = ""
     sign_in_command: tuple = ()  # The official CLI's own sign-in, run in the terminal.
@@ -187,13 +190,7 @@ def _claude(facts):
 
 def readiness(key, facts):
     """Judge what the engine's `detect()` reported."""
-    engine = ENGINES[key]
-    if engine.retired:
-        return blocked(key)
-    state = {"codex": _codex, "claude-plan": _claude}[key](facts)
-    if engine.unavailable:
-        return Readiness(False, f"{state.detail} {engine.unavailable}", ELSEWHERE)
-    return state
+    return blocked(key) or {"codex": _codex, "claude-plan": _claude}[key](facts)
 
 
 ELSEWHERE = "Choose another engine in Settings."

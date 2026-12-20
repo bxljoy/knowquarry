@@ -137,7 +137,7 @@ def test_old_commands_are_refused_with_an_explanation(legacy, flags):
         )
         assert result.returncode == 2
         assert "no longer runs Claude Code with an API key" in result.stderr
-        assert "Use codex" in result.stderr and FAKE_KEY not in result.stderr
+        assert "claude-plan" in result.stderr and FAKE_KEY not in result.stderr
     assert files(root) == before
 
 

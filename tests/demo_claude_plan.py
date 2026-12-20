@@ -2,9 +2,9 @@
 
     uv run python tests/demo_claude_plan.py
 
-It opens KnowQuarry with temporary settings and two sample transcripts, and opens the
-execution gate only inside this process, only after putting the fake first on PATH. Your
-settings, workspace and Claude Code are not used. Everything is deleted when you quit.
+It opens KnowQuarry with temporary settings and two sample transcripts, after putting the
+fake first on PATH. Your settings, workspace and Claude Code are not used. Everything is
+deleted when you quit. For a real check with your plan, see live_claude_plan.py.
 """
 
 import os
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from fake_claude import SIGNED_OUT, FakeClaude, on_path
 
-from knowquarry import claude_plan, config, services
+from knowquarry import config, services
 from knowquarry.ui import KnowQuarryApp
 
 LIMIT = {"api_error_status": 429, "result": "You've hit your session limit"}
@@ -30,7 +30,6 @@ def main():
         os.environ["PATH"] = on_path(fake)
         if shutil.which("claude") != str(fake.path):
             sys.exit("The fake Claude Code is not first on PATH. Nothing was started.")
-        claude_plan.UNAVAILABLE = None
         workspace = root / "workspace"
         workspace.mkdir()
         for name in ("First sample", "Second sample"):

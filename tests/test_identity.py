@@ -27,7 +27,7 @@ CONTRACTS = {
     RELEASED[
         "codex"
     ]: "eb0e8fd9e63118b0297808971e553aa94d9aa8d07006c8dad10a22ff00a4f864",
-    "claude-plan/1": "8e3c0d8fbb3569218310bd81ade4b56714d4e1d58b5ef534448e63decb67d16e",
+    "claude-plan/1": "8040821f2b4a07c7d32bc74103ca4074c8e6d91244a03096315dccdb7a6c151c",
 }
 
 
@@ -38,7 +38,7 @@ def contract(adapter):
             adapter.RULES,
             [
                 adapter.Options(model, effort).argv("claude", "PROMPT")
-                for model, effort in ((None, None), ("claude-test", "medium"))
+                for model, effort in (("claude-test", None), ("claude-test", "medium"))
             ],
             inspect.getsource(adapter.environment_for),
             inspect.getsource(adapter.analyze),

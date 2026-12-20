@@ -25,13 +25,7 @@ from .runtime import (
     task_directory,
 )
 
-# The execution gate. While this is a text, every entry point refuses to send. Set it to None
-# only in a reviewed change, once Anthropic's terms are cleared for KnowQuarry (ADR 0005).
-# No setting, flag or environment variable may open it.
-UNAVAILABLE = (
-    "KnowQuarry can't use your Claude plan yet. That waits for confirmation that "
-    "Anthropic's terms allow it."
-)
+UNAVAILABLE = None  # See claude_code.py.
 LABEL = "Claude Code"
 # Part of every stored note's identity. Set a new value, such as "claude-plan/2", when a
 # change could alter a successful result. See tests/test_identity.py.
@@ -49,9 +43,23 @@ def failure(code, message):
     return RuntimeFailure(LABEL, code, message)
 
 
+def model_problem(model):
+    """Why this engine can't use a model name, or an empty text."""
+    # The provider default or an alias such as "opus" can change. Then the answer's model
+    # couldn't be checked, and it could be one billed to usage credits.
+    if not model_identifier(model) or not model.startswith("claude-"):
+        return "Choose an exact Claude model, such as claude-opus-5-5."
+    if model.startswith("claude-fable"):
+        return (
+            "Claude Code can bill Fable models to usage credits without asking. "
+            "Choose another model."
+        )
+    return ""
+
+
 @dataclass(frozen=True)
 class Options:
-    model: str | None
+    model: str
     reasoning_effort: str | None = None
     auth_mode = "claude-plan"
     billing = "claude_plan"
@@ -63,21 +71,8 @@ class Options:
                 ErrorCode.CONSENT_REQUIRED,
                 "Remote runtime disabled without --allow-remote. The transcript will be sent to Anthropic.",
             )
-        default = args.model is None and getattr(args, "use_provider_default", False)
-        if not default and not (
-            model_identifier(args.model) and args.model.startswith("claude-")
-        ):
-            # An alias such as "opus" can change, and the answer's model couldn't be checked.
-            raise failure(
-                ErrorCode.INVALID_OPTIONS,
-                "Supply an exact Claude model name, such as claude-opus-5-5.",
-            )
-        if args.model and args.model.startswith("claude-fable"):
-            raise failure(
-                ErrorCode.INVALID_OPTIONS,
-                "Claude Code can bill Fable models to usage credits without asking. "
-                "Choose another model.",
-            )
+        if problem := model_problem(args.model):
+            raise failure(ErrorCode.INVALID_OPTIONS, problem)
         if (
             args.auth is not None
             or args.allow_paid_api
@@ -228,8 +223,6 @@ def analyze(
     timeout: float,
     record: RunDiagnostics,
 ):
-    if UNAVAILABLE:
-        raise failure(ErrorCode.ENGINE_UNAVAILABLE, f"{UNAVAILABLE} Nothing was sent.")
     executable = shutil.which("claude")
     if executable is None:
         raise failure(

@@ -190,7 +190,7 @@ def request_argv(executable, prompt, model, effort):
         "--max-turns",
         "1",  # A plain-text answer is not prompted again.
         "--model",
-        model if model is not None else "default",
+        model,
         *(["--effort", effort] if effort else []),
         "--system-prompt",
         prompt,
