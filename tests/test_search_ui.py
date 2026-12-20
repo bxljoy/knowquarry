@@ -47,6 +47,7 @@ async def settle(app, pilot):
 async def look_for(app, pilot, query, scope=None):
     if scope:
         app.screen.query_one("#search-scope", Select).value = scope
+        await settle(app, pilot)  # This searches too, and moves focus to its results.
     field = app.screen.query_one("#search-query", Input)
     field.value = query
     field.focus()
