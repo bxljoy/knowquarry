@@ -9,11 +9,12 @@ import sys
 import tempfile
 import threading
 from contextlib import closing
+from dataclasses import asdict
 from datetime import date
 from importlib import metadata
 from pathlib import Path
 
-from . import collection, config, search, weekly, youtube
+from . import collection, config, engines, search, weekly, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
@@ -29,6 +30,9 @@ def doctor(root, args):
         "optional_on_path": {
             cmd: shutil.which(cmd) is not None
             for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
+        },
+        "analysis_engines": {
+            key: asdict(engines.detect(key)) for key in engines.ENGINES
         },
         "youtube": youtube.detect().as_dict(),
         "search": search.available(),

@@ -1,7 +1,6 @@
 """Browse one workspace and analyze one transcript at a time."""
 
 import asyncio
-import math
 import threading
 from pathlib import Path
 from time import monotonic
@@ -25,7 +24,7 @@ from textual.widgets import (
     Static,
 )
 
-from . import batch, services, youtube
+from . import batch, engines, services, youtube
 from .archive import Failure
 from .batch_ui import PROBLEMS, brief, open_batch
 from .library_manage_ui import (
@@ -282,33 +281,29 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
         self.config = config
 
     def compose(self) -> ComposeResult:
-        claude = self.config.runtime == "claude-code"
-        provider = "Anthropic via Claude Code" if claude else "OpenAI via Codex"
-        billing = (
-            "This run is billed to your Anthropic API key. KnowQuarry passes the budget to Claude Code; it does not enforce a separate spending cap."
-            if claude
-            else "This run uses your ChatGPT login and plan limits, not API-key billing. If eligible, your account may use ChatGPT credits."
-        )
+        settings = services.analysis_settings(self.config, None)
         with Vertical():
             yield Label("Send this transcript for analysis?", classes="title")
             with VerticalScroll():
+                yield Static("", id="consent-status", markup=False)
                 yield Static(
                     f"Transcript: {source_label(self.source.title)}\n"
                     f"Archive ID: {self.source.source_id[6:18]}\n"
-                    f"Provider: {provider}\nModel: {self.config.model or 'Provider default'}\n"
-                    f"Profile: {self.config.profile}\n"
-                    f"Output language: {self.config.output_language}\n\n"
-                    f"Transcript text and caption metadata will be sent. {billing}",
+                    f"{engines.requested(settings, effort=False)}\n\n"
+                    "Transcript text and caption metadata will be sent. "
+                    f"{engines.billing(settings)}",
                     id="consent-details",
                     markup=False,
                 )
-                if claude:
+                if self.engine.needs_budget:
                     yield Label("Budget for this run (USD)")
                     yield Input(
                         placeholder="Enter a positive amount", id="analysis-budget"
                     )
                 yield Static(
-                    "Reasoning effort: provider default", id="effort-note", markup=False
+                    "Requested effort: provider default",
+                    id="effort-note",
+                    markup=False,
                 )
                 yield Select(
                     [("Provider default", "")],
@@ -319,37 +314,46 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                 yield Static("", id="consent-error", markup=False)
             with Horizontal(classes="buttons"):
                 yield Button("Cancel", id="consent-cancel")
-                yield Button("Send transcript", id="consent-send", variant="warning")
+                yield Button(
+                    "Send transcript",
+                    id="consent-send",
+                    variant="warning",
+                    disabled=True,
+                )
 
     def on_mount(self):
         self.query_one("#consent-cancel", Button).focus()
         self.query_one("#analysis-effort").display = False
-        if self.config.model:
-            self.query_one("#consent-send", Button).disabled = True
-            self.query_one("#effort-note", Static).update(
-                "Checking supported reasoning effort…"
-            )
-            self.check_effort()
+        self.query_one("#consent-status", Static).update(
+            f"Checking {self.engine.name}…"
+        )
+        self.check_engine()
+
+    @property
+    def engine(self):
+        return engines.ENGINES[self.config.runtime]
 
     @work
-    async def check_effort(self):
-        levels = await asyncio.to_thread(
-            self.app.probes.efforts, self.config.runtime, self.config.model
+    async def check_engine(self):
+        cfg = self.config
+        state, levels = await asyncio.gather(
+            asyncio.to_thread(self.app.probes.readiness, cfg.runtime),
+            asyncio.to_thread(self.app.probes.efforts, cfg.runtime, cfg.model),
         )
+        options, value, note = engines.effort_choice(cfg.reasoning_effort, levels)
         picker = self.query_one("#analysis-effort", Select)
-        if levels:
-            picker.set_options(
-                [("Provider default", "")]
-                + [(level.capitalize(), level) for level in levels]
-            )
-            picker.value = "medium" if "medium" in levels else ""
-            picker.display = True
-            self.query_one("#effort-note", Static).update("Reasoning effort")
-        else:
-            self.query_one("#effort-note", Static).update(
-                "Reasoning effort: provider default"
-            )
-        self.query_one("#consent-send", Button).disabled = False
+        picker.set_options(options)
+        picker.value = value
+        picker.display = len(options) > 1
+        if picker.display:
+            self.query_one("#effort-note", Static).update(note or "Requested effort")
+        self.query_one("#consent-status", Static).update(
+            ""
+            if state.ready
+            else f"! {state}\nNothing can be sent yet. Fix this, or choose another "
+            "engine in Settings.\n"
+        )
+        self.query_one("#consent-send", Button).disabled = not state.ready
 
     @on(Button.Pressed, "#consent-cancel")
     def action_cancel(self):
@@ -357,33 +361,20 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
 
     @on(Button.Pressed, "#consent-send")
     def confirm(self):
-        cfg = self.config
-        budget = None
-        if cfg.runtime == "claude-code":
-            try:
-                budget = float(self.query_one("#analysis-budget", Input).value)
-            except ValueError:
-                budget = 0
-            if not math.isfinite(budget) or budget <= 0:
+        effort = self.query_one("#analysis-effort", Select).value
+        amount = None
+        if effort == engines.CHOOSE:
+            self.query_one("#consent-error", Static).update("Choose an effort level.")
+            return
+        if self.engine.needs_budget:
+            amount = engines.budget(self.query_one("#analysis-budget", Input).value)
+            if amount is None:
                 self.query_one("#consent-error", Static).update(
                     "Enter a positive, finite budget in USD."
                 )
                 return
-        self.dismiss(
-            services.AnalysisRequest(
-                source_id=self.source.source_id,
-                profile=cfg.profile,
-                timeout=cfg.timeout_seconds,
-                provider=cfg.runtime,
-                model=cfg.model,
-                output_language=cfg.output_language,
-                max_budget_usd=budget,
-                allow_remote=True,
-                use_provider_default=cfg.model is None,
-                reasoning_effort=self.query_one("#analysis-effort", Select).value
-                or None,
-            )
-        )
+        settings = services.analysis_settings(self.config, effort, amount)
+        self.dismiss(settings.request(self.source.source_id))
 
 
 class LibraryMenu(ModalScreen[str | None]):
@@ -889,11 +880,8 @@ class LibraryScreen(Screen):
         source = next(
             source for source in self.sources if source.source_id == request.source_id
         )
-        action = {
-            "mock": "offline preview",
-            "codex": "Codex analysis",
-            "claude-code": "Claude Code analysis",
-        }[request.provider]
+        engine = engines.ENGINES.get(request.provider)
+        action = f"{engine.name} analysis" if engine else "offline preview"
         self.running = (
             monotonic(),
             f"Running {action} for {source_label(source.title)}",
