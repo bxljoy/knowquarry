@@ -22,6 +22,7 @@ from textual.widgets import (
 
 from . import config, note_access, services
 from .archive import Failure, bounded
+from .note_render import HEADINGS
 
 
 class OpenNoteScreen(ModalScreen[str | None]):
@@ -160,10 +161,12 @@ class NoteReader(Screen):
     EvidenceScreen VerticalScroll { height: 1fr; padding: 0 2; }
     """
 
-    def __init__(self, workspace, path):
+    def __init__(self, workspace, path, section=None):
+        """Open at the top, or at one section of the note."""
         super().__init__()
         self.workspace = workspace
         self.path = path
+        self.section = section
         self.document = None
 
     def compose(self) -> ComposeResult:
@@ -194,6 +197,15 @@ class NoteReader(Screen):
         status.display = False
         self.query_one("#reader-source", Button).disabled = False
         self.query_one(VerticalScroll).focus()
+        if self.section is not None:
+            self.call_after_refresh(self.show_section)
+
+    def show_section(self):
+        heading = HEADINGS.get(self.section)
+        for _, title, block in self.query_one(Markdown).table_of_contents:
+            if title == heading:
+                self.query_one(f"#{block}").scroll_visible(top=True, animate=False)
+                return
 
     @on(Button.Pressed, "#reader-back")
     def action_back(self):

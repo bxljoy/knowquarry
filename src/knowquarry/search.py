@@ -18,9 +18,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import note_access, services, transcript_view
-from .archive import Failure, inside, segment_id
+from .archive import Failure, inside, segment_id, stamp
+from .note_render import HEADINGS
 
 LOCAL = "Local imports"
+APART = "Words found in separate passages"
 HINT = "Type one or more words to search for."
 MAX_TERMS = 20
 PASSAGES = 3  # Matching passages shown for each source.
@@ -506,6 +508,54 @@ class Index:
             else:
                 merged.append((start, end))
         return body, merged
+
+
+def counted(scope, count):
+    name = "learning note" if scope is Scope.NOTES else "transcript"
+    return f"{count} {name}{'' if count == 1 else 's'}"
+
+
+def summary(scope, results):
+    """One line on what was found."""
+    if results.hint:
+        return results.hint
+    total, shown = results.together + results.apart, len(results.hits)
+    if not total:
+        name = "learning notes" if scope is Scope.NOTES else "transcripts"
+        return f"No matches in {name}."
+    more = f", showing the first {shown}" if shown < total else ""
+    return f"Found in {counted(scope, total)}{more}"
+
+
+def notices(scope, results):
+    """What the results leave out, so nothing is skipped silently."""
+    found = []
+    if results.undated:
+        found.append(
+            f"Left out {counted(scope, results.undated)} with no known publication date."
+        )
+    if results.unavailable:
+        found.append(
+            f"Could not search {counted(scope, results.unavailable)}: files are missing or damaged."
+        )
+    return found
+
+
+def details(scope, hit):
+    parts = [hit.channel]
+    if hit.published_on:
+        parts.append(hit.published_on.isoformat())
+    if scope is Scope.TRANSCRIPTS:
+        parts.append("Has note" if hit.note else "No note")
+    return " · ".join(parts)
+
+
+def place(match):
+    """Where a match is: its note section and kind, or its transcript time."""
+    if match.section is not None:
+        heading = HEADINGS.get(match.section, match.section)
+        return f"{heading} · {match.kind.replace('_', ' ')}"
+    return stamp(match.start_ms).split(".")[0] or match.segments[0]
 
 
 def snippet(body, spans, before=60, length=200):
