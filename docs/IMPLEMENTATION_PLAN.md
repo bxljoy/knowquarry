@@ -137,7 +137,38 @@ An operation that includes any channel's first scan uses the larger total and ti
 ## v0.2.2 · Workspace and Library fixes
 
 - [x] `--workspace` honored by the terminal app, and the Library language selector's total refreshed (PR #37).
-- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment.
+- [x] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2026-12-20.
+
+## v0.3.0 · Search and batch analysis
+
+Planned. The version is not bumped, and the release needs its own approval.
+
+- [x] Global Knowledge Search (PR #39, PR #40), with the maintainer's hands-on check.
+- [ ] Batch AI Analysis: design and acceptance criteria under review. Not implemented.
+
+### Global Knowledge Search
+
+Measured with the merged code on the maintainer's Mac, including checksum verification:
+
+| Library | Searching | Prepare index | Added memory | Slowest search tested |
+|---|---|---|---|---|
+| Real, 90 transcripts | Transcripts | 0.24 s | 16 MB | 10 ms |
+| Real, 8 notes | Notes | 0.01 s | 2 MB | 1 ms |
+| Synthetic, 900 transcripts | Transcripts | 3.1 s | 122 MB | 79 ms |
+| Synthetic, 300 notes | Notes | 0.35 s | 32 MB | 34 ms |
+
+The app prepares each index once per session, then rereads only sources that changed. The command prepares it on every run. Reconsider a stored index if the first transcript search on a real library takes more than 3 seconds or uses more than 150 MB, roughly 1,000 transcripts.
+
+Limits:
+
+- Matching is by word and English word stem. Different words with the same meaning do not match.
+- A quoted phrase split across two paragraphs is not found as a phrase.
+- Punctuation inside a word is ignored, so "C++" also matches "C".
+- Notes and transcripts are searched separately. Only the newest analysis of each source is searched, and offline previews are not.
+- Section headings are shown but not searched.
+- Opening a note result goes to the matching section, not the exact sentence.
+- There is no language filter.
+- Search needs SQLite with FTS5; without it, the rest of the app still works.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
