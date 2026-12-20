@@ -1744,6 +1744,7 @@ def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeyp
         await pilot.click("#subscriptions-scan")
         await pilot.click("#collect-start")
         await app.workers.wait_for_complete()
+        await pilot.pause()
         assert "recent candidates remain" in text(app, "#collect-stage")
         assert "Historical candidates awaiting optional verification: 1" in text(
             app, "#collect-summary"
@@ -1753,6 +1754,7 @@ def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeyp
         assert calls == [row["url"], "video000001"]
         await pilot.click("#collect-start")
         await app.workers.wait_for_complete()
+        await pilot.pause()
         assert "Bounded scan completed" in text(app, "#collect-stage")
         assert "No new subtitles collected in this bounded scan" in text(
             app, "#collect-summary"
@@ -1787,6 +1789,7 @@ def test_collection_refuses_channels_added_after_permission_preview(
         collection.subscribe(workspace, "@new", collection.Preferences())
         await pilot.click("#collect-start")
         await app.workers.wait_for_complete()
+        await pilot.pause()
         assert "scope changed" in text(app, "#collect-summary")
         await pilot.click("#collect-back")
         assert app.screen.query_one(DataTable).row_count == 2
