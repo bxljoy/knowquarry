@@ -1,8 +1,11 @@
-# Global Knowledge Search · merged, not yet released
+# v0.3.0 · prepared, not released
 
-Search across learning notes and all archived transcripts is on `main` ([PR #39](https://github.com/bxljoy/knowquarry/pull/39), [PR #40](https://github.com/bxljoy/knowquarry/pull/40)), from the terminal app and `knowquarry search`. Offline tests and CI passed, and the maintainer's hands-on check passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged. See [ADR 0007](docs/adr/0007-search.md), and the [measurements and limits](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
+The release is prepared for approval. Nothing has been tagged or published. Feature scope is frozen to two additions:
 
-Search and Batch AI Analysis are planned as the main features of v0.3.0. Batch analysis is implemented ([ADR 0008](docs/adr/0008-batch-analysis.md)) and awaits the maintainer's hands-on check.
+- **Global Knowledge Search** ([PR #39](https://github.com/bxljoy/knowquarry/pull/39), [PR #40](https://github.com/bxljoy/knowquarry/pull/40)): search learning notes and all archived transcripts, from the terminal app and `knowquarry search`. See [ADR 0007](docs/adr/0007-search.md) and the [measurements and limits](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
+- **Batch AI Analysis** ([PR #43](https://github.com/bxljoy/knowquarry/pull/43), [PR #44](https://github.com/bxljoy/knowquarry/pull/44)): analyze up to 20 chosen transcripts after one review. See [ADR 0008](docs/adr/0008-batch-analysis.md) and the [limits](docs/IMPLEMENTATION_PLAN.md#batch-ai-analysis).
+
+The maintainer's hands-on checks of both features passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged. See the [release notes](docs/RELEASE_NOTES_0.3.0.md).
 
 # v0.2.2 · released
 
