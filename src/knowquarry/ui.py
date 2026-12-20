@@ -38,6 +38,7 @@ from textual.widgets import (
 
 from . import (
     batch,
+    claude_plan,
     codex,
     config,
     engines,
@@ -68,10 +69,8 @@ LANGUAGES = [
     ("Swedish", "sv"),
 ]
 PREVIEW = "Preview mode (offline, no AI)"
-CHOICES = {
-    "codex": engines.ENGINES["codex"].choice,
-    "claude-code": engines.ENGINES["claude-code"].choice,
-    "mock": PREVIEW,
+CHOICES = {key: engine.choice for key, engine in engines.ENGINES.items()} | {
+    "mock": PREVIEW
 }
 # The Dashboard reports the configured engine itself instead of these rows.
 ENGINE_ROWS = {"Codex CLI", "Codex sign-in", "Claude Code"}
@@ -86,13 +85,14 @@ class Plain(Static):
         super().__init__(content, markup=False, **kwargs)
 
 
-def codex_sign_in(app):
-    """Hand the terminal to the official `codex login`. KnowQuarry never sees credentials."""
-    executable = shutil.which("codex")
+def sign_in(app, key):
+    """Hand the terminal to the official CLI's sign-in. KnowQuarry never sees credentials."""
+    name, *arguments = engines.ENGINES[key].sign_in_command
+    executable = shutil.which(name)
     if executable is None:
         return
     with app.suspend():
-        subprocess.run([executable, "login"], check=False)
+        subprocess.run([executable, *arguments], check=False)
 
 
 @dataclass
@@ -103,7 +103,7 @@ class Probes:
     models: Callable = codex.list_models
     efforts: Callable = engines.model_efforts
     readiness: Callable = engines.detect
-    sign_in: Callable = codex_sign_in
+    sign_in: Callable = sign_in
     youtube: Callable = youtube.detect
     install_plan: Callable = install.ytdlp_plan
     install_run: Callable = install.run
@@ -155,12 +155,8 @@ def disclosure(cfg, state=None):
     engine = engines.ENGINES.get(cfg.runtime)
     if engine is not None and engine.unavailable:
         return f"! {engine.terms} {engine.unavailable} Existing notes are kept."
-    if cfg.runtime == "codex":
-        text = (
-            "Analyses you start will send that transcript to OpenAI through your ChatGPT "
-            "account. You'll be asked before each one. Your plan's usage limits apply, "
-            "and eligible accounts may use additional ChatGPT credits."
-        )
+    if engine is not None:
+        text = engine.disclosure
         rest = " They never fall back to an API key."
     else:
         return "Preview mode stays on this computer. No transcript leaves it."
@@ -213,7 +209,7 @@ class SetupScreen(Screen):
         self.model_engine = None
         self.effort = existing.reasoning_effort if existing else None
         self.effort_for = (existing.runtime, existing.model) if existing else None
-        self.signing_in = False
+        self.signing_in = None  # The engine whose sign-in was just opened.
         self.checks = []
         self.youtube_tooling = None
         self.youtube_plan = None
@@ -257,16 +253,14 @@ class SetupScreen(Screen):
                         engine = engines.ENGINES.get(key)
                         closed = engine is not None and bool(engine.unavailable)
                         saved = e is not None and e.runtime == key
-                        if closed and saved:  # Saved for the mode that was removed.
-                            label = (
-                                f"{engine.name} with an API key (no longer supported)"
-                            )
+                        if engine is not None and engine.retired and not saved:
+                            continue
                         # It can't be chosen, but a saved choice is never replaced.
                         yield RadioButton(
                             label, id=f"engine-{key}", disabled=closed and not saved
                         )
                 yield Plain("", id="engine-status")
-                yield Button("Sign in with ChatGPT (codex login)", id="sign-in")
+                yield Button("Sign in", id="sign-in")
             with VerticalScroll(id="model"):
                 yield Label("Which model?", classes="title")
                 yield Plain("", id="model-help")
@@ -433,17 +427,16 @@ class SetupScreen(Screen):
     def update_engine(self, initial=False):
         saved = self.existing.runtime if self.existing else None
         # From the facts the environment check already collected.
-        states = {key: engines.readiness(key, self.found) for key in engines.ENGINES}
+        states = engines.states(self.found)
         ready = [key for key, state in states.items() if state.ready]
         codex_button = self.query_one("#engine-codex", RadioButton)
         # A saved engine stays selected even if it can't run, and is never replaced.
         codex_button.disabled = not self.found.get("installed") and saved != "codex"
         if initial:
-            if self.signing_in:
-                preferred = "codex"
-            else:
-                preferred = self.engine() or saved or engines.suggest(ready)
-            self.signing_in = False
+            preferred = (
+                self.signing_in or self.engine() or saved or engines.suggest(ready)
+            )
+            self.signing_in = None
             if preferred is not None:
                 self.query_one(f"#engine-{preferred}", RadioButton).value = True
         chosen = self.engine()
@@ -463,11 +456,23 @@ class SetupScreen(Screen):
                 )
             )
         self.query_one("#engine-status", Static).update(status)
-        self.query_one("#sign-in").display = (
-            chosen != "claude-code"
-            and bool(self.found.get("installed"))
-            and self.found.get("login") != "chatgpt"
-        )
+        key = self.sign_in_engine()
+        button = self.query_one("#sign-in", Button)
+        button.display = key is not None
+        if key is not None:
+            button.label = engines.ENGINES[key].sign_in_button
+
+    def sign_in_engine(self):
+        """The engine whose sign-in would help now, or None."""
+        chosen = self.engine()
+        if chosen == "claude-plan":
+            facts, done = self.found.get(chosen, {}), ("pro", "max")
+            needed = facts.get("supported")
+        else:
+            facts, done = self.found, ("chatgpt",)
+            needed = facts.get("installed") and chosen != "claude-code"
+            chosen = "codex"
+        return chosen if needed and facts.get("login") not in done else None
 
     def engine(self):
         """The chosen engine, or None while the user still has to choose."""
@@ -482,8 +487,9 @@ class SetupScreen(Screen):
 
     @on(Button.Pressed, "#sign-in")
     def sign_in(self):
-        self.app.probes.sign_in(self.app)
-        self.signing_in = True
+        key = self.sign_in_engine()
+        self.app.probes.sign_in(self.app, key)
+        self.signing_in = key
         self.query_one("#engine-status", Static).update("Checking the sign-in again…")
         self.load_checks()
 
@@ -511,7 +517,11 @@ class SetupScreen(Screen):
         def label(model, text):
             return f"{text} (recommended)" if model == facts.default_model else text
 
-        options = [(label(None, "Provider default"), MODEL_DEFAULT)]
+        options = (
+            []
+            if facts.default_model
+            else [(label(None, "Provider default"), MODEL_DEFAULT)]
+        )
         options += [(label(model, model), model) for model in models]
         if chosen and chosen not in (*models, MODEL_CUSTOM):
             options.append((f"{chosen} (saved)", chosen))
@@ -520,13 +530,13 @@ class SetupScreen(Screen):
         if not same:
             custom.value = ""
         select.set_options(options)
-        select.value = chosen or MODEL_DEFAULT
+        select.value = chosen or facts.default_model or MODEL_DEFAULT
         self.model_changed()
         help_text = (
             "Codex reported these models. Availability can vary by plan or workspace."
             if engine == "codex" and self.models
-            else "Choose a documented model or the provider default. Whether your account can "
-            "use it is only known when an analysis runs."
+            else "Choose a documented model. Whether your account can use it is only known "
+            "when an analysis runs."
         )
         self.query_one("#model-help", Static).update(help_text)
 
@@ -630,9 +640,7 @@ class SetupScreen(Screen):
             self.query_one("#disclosure", Static).update(
                 disclosure(
                     cfg,
-                    engines.readiness(cfg.runtime, self.found)
-                    if cfg.runtime in engines.ENGINES
-                    else None,
+                    engines.states(self.found).get(cfg.runtime),
                 )
             )
 
@@ -655,6 +663,8 @@ class SetupScreen(Screen):
             and not config.MODEL.fullmatch(self.model() or "")
         ):
             return "Enter a valid custom model identifier or choose another option."
+        if name == "model" and self.engine() == "claude-plan":
+            return claude_plan.model_problem(self.model())
         return ""
 
     @on(Button.Pressed, "#next")
@@ -863,7 +873,7 @@ class DashboardScreen(Screen):
             and c.status in ("warning", "missing")
         ]
         if engine in engines.ENGINES:
-            state = engines.readiness(engine, found)
+            state = engines.states(found)[engine]
             if not state.ready:
                 name = engines.ENGINES[engine].name
                 attention.append(

@@ -1,9 +1,9 @@
-"""Claude Code, which KnowQuarry can't start at the moment.
+"""What Claude Code's two sign-in modes share, and what is left of the first one.
 
-The API-key mode of v0.2.0 to v0.3.0 was removed, and using a Claude plan waits for
-Anthropic's written answer (ADR 0005). Nothing here starts a process or reads a credential.
-What stays: the identity of existing notes and paused batches, and the request limits and
-result checks that a later sign-in mode needs.
+v0.2.0 to v0.3.0 ran Claude Code with an API key, as the engine `claude-code`. That mode was
+removed and can't run. Its settings, notes and paused batches stay readable through this
+module. `claude_plan.py` runs Claude Code with the user's own plan, and reuses the request
+limits and result checks from here. Nothing here starts a process or reads a credential.
 """
 
 import json
@@ -21,10 +21,7 @@ from .runtime import (
 
 LABEL = "Claude Code"
 # Why this engine can't run. Every entry point checks it before doing anything else.
-UNAVAILABLE = (
-    "KnowQuarry no longer runs Claude Code with an API key, and using your Claude plan "
-    "isn't available yet."
-)
+UNAVAILABLE = "KnowQuarry no longer runs Claude Code with an API key."
 # Part of every stored note's identity. Revision 1 is this file's hash in v0.2.0 to v0.3.0,
 # and stands for the removed API-key mode only. It must never change, or those notes and
 # paused batches would no longer be recognized. Another sign-in mode needs its own value.
@@ -169,34 +166,35 @@ class Options:
     def empty_telemetry(self):
         return EMPTY_TELEMETRY
 
-    def argv(self, executable: str, prompt: str) -> list[str]:
-        """The request limits only. A sign-in check and settings isolation must be added."""
-        return [
-            executable,
-            "--print",
-            "--no-session-persistence",
-            "--output-format",
-            "json",
-            "--json-schema",
-            json.dumps(RESPONSE_SCHEMA, separators=(",", ":")),
-            "--tools",
-            "",
-            "--disable-slash-commands",
-            "--strict-mcp-config",
-            "--mcp-config",
-            '{"mcpServers":{}}',
-            "--disallowedTools",
-            "mcp__*",
-            "--permission-prompts",
-            "none",
-            "--max-turns",
-            "1",  # A plain-text answer is not prompted again.
-            "--model",
-            self.model if self.model is not None else "default",
-            *(["--effort", self.reasoning_effort] if self.reasoning_effort else []),
-            "--system-prompt",
-            prompt,
-        ]
+
+def request_argv(executable, prompt, model, effort):
+    """The request limits only. A sign-in check and settings isolation must be added."""
+    return [
+        executable,
+        "--print",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(RESPONSE_SCHEMA, separators=(",", ":")),
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+        "--mcp-config",
+        '{"mcpServers":{}}',
+        "--disallowedTools",
+        "mcp__*",
+        "--permission-prompts",
+        "none",
+        "--max-turns",
+        "1",  # A plain-text answer is not prompted again.
+        "--model",
+        model,
+        *(["--effort", effort] if effort else []),
+        "--system-prompt",
+        prompt,
+    ]
 
 
 def telemetry(envelope):

@@ -4,11 +4,12 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- **Removed: running Claude Code with an API key.** Claude Code is planned to return for use with your own Claude plan, once Anthropic confirms in writing that this is allowed. Until then it can't be chosen.
+- **Claude Code now uses your own Claude plan (Pro or Max)** through the official Claude Code on your computer, the same way Codex uses ChatGPT. Choose it in setup or Settings. New setups start with Claude Opus 5.5 at Medium effort. Your sign-in is checked before every analysis, and an API key is never used. Anthropic has not endorsed this use; see [billing and limits](README.md#3-choose-an-ai-engine-optional). **Downgrade:** version 0.3.0 and older can't read a configuration that uses it.
+- **Removed: running Claude Code with an API key.**
   - Your existing notes, caches and run records are kept and stay readable.
-  - If Claude Code is your saved engine, nothing is sent and the app asks you to choose another one. Your settings are not changed for you.
-  - A batch paused with Claude Code can't continue. Its finished notes are kept, and you can discard the rest.
-  - `knowquarry analyze --provider claude-code` stops with an explanation.
+  - If it is your saved engine, nothing is sent until you choose an engine again. Your settings are not changed for you.
+  - A batch paused in that mode can't continue. Its finished notes are kept, and you can discard the rest.
+  - `knowquarry analyze --provider claude-code` stops with an explanation. Use `--provider claude-plan`.
 - Save a reasoning effort in Settings. It applies to single analyses and new batches, and you can still change it each time. If the model doesn't support the saved effort, you are asked to choose another. **Downgrade:** version 0.3.0 and older can't read a configuration with a saved effort other than the recommended one. Set it back to the recommended effort first.
 - See whether the chosen engine is ready before you send anything, with the same provider, sign-in, model, effort and billing details for single analyses and batches. `knowquarry doctor` reports the engines under `analysis_engines`. KnowQuarry never switches engines by itself.
 - Remove email addresses and account or organization IDs from the error text kept for failed Codex runs. API keys were already removed.

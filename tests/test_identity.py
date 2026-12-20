@@ -9,7 +9,7 @@ from argparse import Namespace
 
 import pytest
 
-from knowquarry import analysis, archive, codex, services
+from knowquarry import analysis, archive, claude_plan, codex, services
 
 # The SHA-256 of each adapter file, the same in v0.2.0, v0.2.1, v0.2.2 and v0.3.0.
 RELEASED = {
@@ -17,7 +17,7 @@ RELEASED = {
     "codex": "beb85c3cbbf8885f9119a07c1bc4e16907d6e88adfb1ef7ddcf21b56ffa594b2",
 }
 
-# Claude Code's value stands for the removed API-key mode and must stay as it is.
+# `claude-code` stands for the removed API-key mode and must stay as it is.
 #
 # What each other identity stands for. If `contract` changes, choose one:
 # - Results could differ: set a new IDENTITY in the adapter, and add it here.
@@ -27,11 +27,23 @@ CONTRACTS = {
     RELEASED[
         "codex"
     ]: "eb0e8fd9e63118b0297808971e553aa94d9aa8d07006c8dad10a22ff00a4f864",
+    "claude-plan/1": "8040821f2b4a07c7d32bc74103ca4074c8e6d91244a03096315dccdb7a6c151c",
 }
 
 
 def contract(adapter):
     """Everything an adapter decides about a request that can change its answer."""
+    if adapter is claude_plan:
+        return [
+            adapter.RULES,
+            [
+                adapter.Options(model, effort).argv("claude", "PROMPT")
+                for model, effort in (("claude-test", None), ("claude-test", "medium"))
+            ],
+            inspect.getsource(adapter.environment_for),
+            inspect.getsource(adapter.analyze),
+            adapter.CONTROLS,
+        ]
     runs = [
         codex.Options(model, auth, effort).argv(
             "codex", "WORK", "SCHEMA", "RESULT", "PROMPT"
@@ -52,7 +64,7 @@ def contract(adapter):
     ]
 
 
-@pytest.mark.parametrize("adapter", [codex])
+@pytest.mark.parametrize("adapter", [codex, claude_plan])
 def test_a_changed_contract_needs_an_identity_decision(adapter):
     found = archive.digest(archive.encode(contract(adapter)))
     assert adapter.IDENTITY in CONTRACTS, "Record the new identity in CONTRACTS."

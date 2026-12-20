@@ -119,13 +119,8 @@ def test_effort_capabilities_and_provider_args(monkeypatch):
     assert 'model_reasoning_effort="medium"' in opts.argv(
         "codex", "/w", "/s", "/r", "prompt"
     )
-    opts = claude_code.Options("claude-sonnet-4-6", 1, "medium")
-    assert (
-        opts.argv("claude", "prompt")[
-            opts.argv("claude", "prompt").index("--effort") + 1
-        ]
-        == "medium"
-    )
+    args = claude_code.request_argv("claude", "prompt", "claude-sonnet-4-6", "medium")
+    assert args[args.index("--effort") + 1] == "medium"
     assert "medium" in claude_code.model_efforts("claude-sonnet-4-6")
     assert not claude_code.model_efforts("sonnet") and not claude_code.model_efforts(
         None

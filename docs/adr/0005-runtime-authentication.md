@@ -52,4 +52,28 @@ This supersedes the Claude Code rows of the table above and the parts of the pre
 
 The supported sign-in modes are now Codex with ChatGPT, and Codex with an explicit API key from the command line only.
 
+## Amendment, 2026-12-20: Claude Code with the user's Claude plan
+
+This replaces the parts of the amendments above that wait for a written answer from Anthropic.
+
+**Decision.** The maintainer enabled this mode without waiting for that answer. KnowQuarry is first of all their own local, open-source learning tool, and they use their own plan on their own computer. Anthropic has not approved it, and this is not a claim that the risk is gone.
+
+**What stays open.** A reading of Anthropic's published terms, not legal advice:
+
+| Use | Reading |
+|---|---|
+| A person runs KnowQuarry on their own computer, with their own plan | Close to what the terms describe: an end user signed in to the unmodified program. It is unclear whether transcript analysis started by another program counts as "ordinary, individual usage". Anthropic can enforce its rules without notice |
+| KnowQuarry is published with this mode, for example on PyPI | Unresolved. The terms don't allow developers "to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users", and the Agent SDK page asks for prior approval. Running Claude Code in a product also needs the Commercial Terms |
+
+Publishing is therefore a separate decision that has to consider the second row. If Anthropic objects or changes its terms, the mode is adjusted or removed. Setting `UNAVAILABLE` in [`claude_plan.py`](../../src/knowquarry/claude_plan.py) to a text stops every entry point.
+
+- **A separate engine, `claude-plan`.** The old name `claude-code` stands for the API-key mode. Its settings, commands, notes and paused batches therefore can't become plan requests.
+- **Never API billing.** Claude Code gets an environment without keys, tokens or other providers' settings, and no user settings files. Before every run it must report a claude.ai sign-in with Anthropic and a Pro or Max plan. Anything else, or anything unclear, stops before sending. Team and Enterprise plans are not accepted.
+- **Only the official CLI's own sign-in.** KnowQuarry never opens, stores or forwards credentials, and doesn't change Claude Code, its settings or its sign-in methods.
+- **An exact model is required.** The provider default and aliases can change, and the model that answered couldn't be checked. Fable models are refused, because Claude Code can bill them to usage credits without asking.
+- **Usage credits stay the user's choice.** If turned on in the Claude account, Claude may use them after the plan limit. KnowQuarry can't see or prevent that, and says so before sending.
+- **Costs are recorded as unknown.** Claude Code's own estimate assumes API prices.
+
+The supported sign-in modes are now Codex with ChatGPT, Codex with an explicit API key from the command line only, and Claude Code with a Claude Pro or Max plan. See the [adapter review](../CLAUDE_CODE_ADAPTER.md) for the isolation and its measurements.
+
 Sources: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).
