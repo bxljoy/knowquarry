@@ -4,7 +4,6 @@ Plain functions and dataclasses only: no UI framework types cross this boundary.
 """
 
 import json
-import os
 import platform
 import re
 import shutil
@@ -16,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_code, codex, collection, library_data, weekly, youtube
+from . import claude_code, codex, collection, engines, library_data, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 from .languages import language_key
@@ -77,6 +76,48 @@ class AnalysisRequest:
     candidate: None = field(default=None, init=False)
     auth: None = field(default=None, init=False)  # Interactive Codex uses ChatGPT only.
     allow_paid_api: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class AnalysisSettings:
+    """How a transcript is analyzed. Reviewed and confirmed before anything is sent."""
+
+    provider: str
+    model: str | None
+    reasoning_effort: str | None
+    profile: str
+    output_language: str
+    timeout: float
+    max_budget_usd: float | None = None
+
+    def request(self, source_id, cancel=None):
+        return AnalysisRequest(
+            source_id=source_id,
+            profile=self.profile,
+            timeout=self.timeout,
+            provider=self.provider,
+            model=self.model,
+            output_language=self.output_language,
+            max_budget_usd=self.max_budget_usd,
+            # Reviews need this to work out identities. Only `run` ever sends anything.
+            allow_remote=True,
+            use_provider_default=self.model is None,
+            reasoning_effort=self.reasoning_effort,
+            cancel=cancel,
+        )
+
+
+def analysis_settings(cfg, effort, max_budget_usd=None):
+    """Settings for one analysis or a new batch, from the saved ones and the chosen effort."""
+    return AnalysisSettings(
+        provider=cfg.runtime,
+        model=cfg.model,
+        reasoning_effort=effort or None,
+        profile=cfg.profile,
+        output_language=cfg.output_language,
+        timeout=cfg.timeout_seconds,
+        max_budget_usd=max_budget_usd,
+    )
 
 
 @dataclass(frozen=True)
@@ -150,20 +191,21 @@ def environment_checks():
             Check("Codex sign-in", "warning", "Could not check the sign-in"),
         )
         checks.append(login)
-    claude = shutil.which("claude") is not None
-    key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    claude = claude_code.detect()
+    state = engines.readiness("claude-code", claude)
     checks.append(
         Check(
-            "Claude Code (optional)",
-            "ok" if claude and key else "info",
-            ("installed" if claude else "not installed")
-            + (", ANTHROPIC_API_KEY set" if key else ", no ANTHROPIC_API_KEY"),
-            "Optional and billed per API call. The key is read from the environment only.",
+            "Claude Code",
+            "ok" if state.ready else "warning" if claude["installed"] else "info",
+            (claude["version"] or "installed") + ", ANTHROPIC_API_KEY set"
+            if state.ready
+            else state.detail,
+            state.hint,
         )
     )
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
-    return checks, found | {"youtube_tooling": tooling}
+    return checks, found | {"claude": claude, "youtube_tooling": tooling}
 
 
 def _json(path, limit=512_000):
@@ -362,14 +404,6 @@ def import_file(workspace, request: ImportRequest):
 def acquire_video(workspace, request: youtube.Request, cancel=None):
     """Fetch one YouTube video's subtitles into the Library. Never starts an analysis."""
     return youtube.acquire(workspace_root(workspace), request, cancel=cancel)
-
-
-def model_efforts(provider, model):
-    if provider == "codex":
-        return codex.model_efforts(model)
-    if provider == "claude-code":
-        return claude_code.model_efforts(model)
-    return ()
 
 
 def analyze_source(workspace, request: AnalysisRequest):

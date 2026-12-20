@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .archive import Failure
+from .runtime import EFFORT_LEVELS
 
 VERSION = 1
 RUNTIMES = ("codex", "mock", "claude-code")
@@ -49,6 +50,8 @@ class Config:
     # A preference only: whether to offer and check YouTube support. Never installs.
     youtube: bool = False
     note_editor: str = "system"
+    # None: Medium wherever the model supports it. "default": the provider's own effort.
+    reasoning_effort: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.workspace, Path) or not self.workspace.is_absolute():
@@ -71,6 +74,8 @@ class Config:
             or not 0 < self.timeout_seconds <= MAX_TIMEOUT
         ):
             raise ConfigError("Timeout must be 1 to 1800 seconds")
+        if self.reasoning_effort not in (None, "default", *EFFORT_LEVELS):
+            raise ConfigError("Unknown reasoning effort in configuration")
         if type(self.youtube) is not bool:
             raise ConfigError("YouTube setting must be true or false")
         if self.note_editor not in NOTE_EDITORS:
@@ -98,6 +103,9 @@ def dumps(config):
     ]
     if data["model"] is not None:
         lines.append(f"model = {_string(data['model'])}")
+    if data["reasoning_effort"] is not None:
+        # Version 0.3.0 and older reject this key, so it is written only when used.
+        lines.append(f"reasoning_effort = {_string(data['reasoning_effort'])}")
     lines += [
         f"profile = {_string(data['profile'])}",
         f"output_language = {_string(data['output_language'])}",
@@ -129,7 +137,14 @@ def parse(text):
         or not isinstance(notes, dict)
         or notes.keys() - {"editor"}
         or analysis.keys()
-        - {"runtime", "model", "profile", "output_language", "timeout_seconds"}
+        - {
+            "runtime",
+            "model",
+            "reasoning_effort",
+            "profile",
+            "output_language",
+            "timeout_seconds",
+        }
         or not isinstance(data.get("workspace"), str)
     ):
         raise ConfigError("Unsupported or unknown configuration fields")

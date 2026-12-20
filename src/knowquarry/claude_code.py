@@ -232,6 +232,31 @@ def supported(version):
     return found is not None and tuple(map(int, found.groups())) >= MINIMUM_VERSION
 
 
+def detect():
+    """Read-only facts for setup: installed, version and whether a key is set."""
+    executable = shutil.which("claude")
+    version = None
+    if executable is not None:
+        with task_directory("knowquarry-claude-") as root:
+            version = runtime_version(
+                [os.path.abspath(executable), "--version"],
+                {
+                    "HOME": str(root / "home"),
+                    "TMPDIR": str(root / "tmp"),
+                    "PATH": os.defpath,
+                    "DISABLE_AUTOUPDATER": "1",
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                },
+                root / "work",
+            )
+    return {
+        "installed": executable is not None,
+        "version": version,
+        "supported": supported(version),
+        "key": bool(os.environ.get("ANTHROPIC_API_KEY")),
+    }
+
+
 def provider_failure(envelope):
     """Classify a failed result. The CLI's own text is read here but never kept."""
     if envelope.get("subtype") in (

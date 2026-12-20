@@ -5,7 +5,6 @@ reopened while it works. They only show its saved state and ask it to stop.
 """
 
 import asyncio
-import math
 from time import monotonic
 from typing import ClassVar
 
@@ -30,7 +29,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import batch, services
+from . import batch, engines, services
 from .archive import Failure
 from .batch import MAX_ITEMS, BatchState, ItemState
 from .library_manage_ui import CheckList, title_text
@@ -39,7 +38,6 @@ from .notes_ui import NoteReader
 ANY = ""
 NEW = "new"
 PROBLEMS = (Failure, OSError, ValueError, RuntimeError, KeyError, TypeError)
-PROVIDERS = {"codex": "OpenAI via Codex", "claude-code": "Anthropic via Claude Code"}
 LABELS = {
     ItemState.PENDING: "Not started",
     ItemState.RUNNING: "Analyzing",
@@ -302,6 +300,21 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         self.reviewed = None
         self.past = None
         self.ready = False
+        self.unavailable = ""  # Why the engine can't run now.
+        self.effort_note = ""
+
+    @property
+    def provider(self):
+        # A paused batch keeps the engine it was reviewed with.
+        return (
+            self.config.runtime
+            if self.paused is None
+            else self.paused.settings.provider
+        )
+
+    @property
+    def engine(self):
+        return engines.ENGINES[self.provider]
 
     def compose(self) -> ComposeResult:
         new = self.paused is None
@@ -312,11 +325,11 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
             )
             yield Static("Checking the transcripts…", id="review-status", markup=False)
             with VerticalScroll(id="review-scroll"):
-                if new and self.config.runtime == "claude-code":
+                if new and self.engine.needs_budget:
                     yield Label("Budget for each transcript (USD)")
                     yield Input(placeholder="Enter a positive amount", id="review-cost")
                 if new:
-                    yield Label("Reasoning effort", id="review-effort-label")
+                    yield Label("Requested effort", id="review-effort-label")
                     yield Select(
                         [("Provider default", ANY)],
                         value=ANY,
@@ -343,21 +356,22 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
     @work
     async def load(self):
         cfg = self.config
-        provider = cfg.runtime if self.paused is None else self.paused.settings.provider
-        if self.paused is None and cfg.model:
+        provider = self.provider
+        state = await asyncio.to_thread(self.app.probes.readiness, provider)
+        self.unavailable = "" if state.ready else str(state)
+        if self.paused is None:
             levels = await asyncio.to_thread(
-                self.app.probes.efforts, cfg.runtime, cfg.model
+                self.app.probes.efforts, provider, cfg.model
             )
-            if levels:
-                picker = self.query_one("#review-effort", Select)
-                with picker.prevent(Select.Changed):
-                    picker.set_options(
-                        [("Provider default", ANY)]
-                        + [(level.capitalize(), level) for level in levels]
-                    )
-                    picker.value = "medium" if "medium" in levels else ANY
-                picker.display = True
-                self.query_one("#review-effort-label").display = True
+            options, value, self.effort_note = engines.effort_choice(
+                cfg.reasoning_effort, levels
+            )
+            picker = self.query_one("#review-effort", Select)
+            with picker.prevent(Select.Changed):
+                picker.set_options(options)
+                picker.value = value
+            picker.display = len(options) > 1
+            self.query_one("#review-effort-label").display = picker.display
         try:
             self.past = await asyncio.to_thread(
                 batch.past_usage, cfg.workspace, provider
@@ -370,23 +384,13 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
     def settings(self):
         if self.paused is not None:
             return self.paused.settings
-        cfg, budget = self.config, None
-        if cfg.runtime == "claude-code":
-            try:
-                budget = float(self.query_one("#review-cost", Input).value)
-            except ValueError:
-                budget = 0
-            if not math.isfinite(budget) or budget <= 0:
-                return None
-        return batch.Settings(
-            provider=cfg.runtime,
-            model=cfg.model,
-            reasoning_effort=self.query_one("#review-effort", Select).value or None,
-            profile=cfg.profile,
-            output_language=cfg.output_language,
-            timeout=cfg.timeout_seconds,
-            max_budget_usd=budget,
-        )
+        effort = self.query_one("#review-effort", Select).value
+        amount = None
+        if self.engine.needs_budget:
+            amount = engines.budget(self.query_one("#review-cost", Input).value)
+        if effort == engines.CHOOSE or (self.engine.needs_budget and amount is None):
+            return None
+        return services.analysis_settings(self.config, effort, amount)
 
     @on(Select.Changed)
     @on(Input.Changed)
@@ -402,7 +406,11 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         settings = self.settings()
         if settings is None:
             self.workers.cancel_group(self, "review")
-            self.status("Enter a positive budget in USD for each transcript.")
+            self.status(
+                self.effort_note
+                if self.query_one("#review-effort", Select).value == engines.CHOOSE
+                else "Enter a positive budget in USD for each transcript."
+            )
             return
         retry = bool(self.query("#review-retry")) and (
             self.query_one("#review-retry", Checkbox).value
@@ -452,6 +460,11 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
             self.status("Nothing needs to be sent.")
             button.label = "Send"
         button.disabled = not number and (self.paused is None or not found.items)
+        if number and self.unavailable:
+            self.status(
+                f"Nothing can be sent yet. {self.unavailable} Then review the batch again."
+            )
+            button.disabled = True
         self.query_one("#review-details", Static).update(self.details(found))
 
     def details(self, found):
@@ -461,24 +474,9 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         if number:  # What is disclosed and billed comes before a long list of titles.
             parts.append(
                 f"The text and caption details of {counted(number)} will be sent, one "
-                "at a time. "
-                + (
-                    f"This is billed to your Anthropic API key: up to "
-                    f"${chosen.max_budget_usd:,.2f} each, ${chosen.max_budget_usd * number:,.2f} "
-                    "in total. Claude Code applies the budget; KnowQuarry has no separate cap."
-                    if chosen.provider == "claude-code"
-                    else "This uses your ChatGPT login and plan limits, not API-key billing. "
-                    "If eligible, your account may use ChatGPT credits."
-                )
+                f"at a time. {engines.billing(chosen, number)}"
             )
-        effort = (chosen.reasoning_effort or "provider default").capitalize()
-        parts.append(
-            f"Provider: {PROVIDERS[chosen.provider]}\n"
-            f"Model: {chosen.model or 'Provider default'}\n"
-            f"Reasoning effort: {effort}\n"
-            f"Profile: {chosen.profile}\n"
-            f"Output language: {chosen.output_language}"
-        )
+        parts.append(engines.requested(chosen))
         if self.paused is not None and self.differs(chosen):
             parts.append(
                 "Your Settings have changed since this batch started. It continues with "
@@ -516,6 +514,11 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
 
     def differs(self, chosen):
         cfg = self.config
+        if cfg.reasoning_effort is not None:
+            own = cfg.reasoning_effort
+            own = None if own == engines.PROVIDER_DEFAULT else own
+            if own != chosen.reasoning_effort:
+                return True
         return (cfg.runtime, cfg.model, cfg.profile, cfg.output_language) != (
             chosen.provider,
             chosen.model,

@@ -26,6 +26,8 @@ from .archive import Failure, bounded, checked_bundle, encode, inside, load
 from .runtime import ErrorCode, RuntimeFailure, exclusive_run
 from .transcript_view import publisher
 
+Settings = services.AnalysisSettings  # Part of the authorization.
+
 MAX_ITEMS = 20
 MAX_REJECTED = 2  # Unusable results in a row before the batch stops.
 VERSION = 1
@@ -106,35 +108,6 @@ REASONS = {
     "closed": "KnowQuarry closed before the batch finished.",
     "discarded": "You discarded the batch.",
 }
-
-
-@dataclass(frozen=True)
-class Settings:
-    """What every transcript in a batch is analyzed with. Part of the authorization."""
-
-    provider: str
-    model: str | None
-    reasoning_effort: str | None
-    profile: str
-    output_language: str
-    timeout: float
-    max_budget_usd: float | None = None
-
-    def request(self, source_id, cancel=None):
-        return services.AnalysisRequest(
-            source_id=source_id,
-            profile=self.profile,
-            timeout=self.timeout,
-            provider=self.provider,
-            model=self.model,
-            output_language=self.output_language,
-            max_budget_usd=self.max_budget_usd,
-            # Reviews need this to work out identities. Only `run` ever sends anything.
-            allow_remote=True,
-            use_provider_default=self.model is None,
-            reasoning_effort=self.reasoning_effort,
-            cancel=cancel,
-        )
 
 
 @dataclass

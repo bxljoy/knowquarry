@@ -36,7 +36,17 @@ from textual.widgets import (
     Static,
 )
 
-from . import batch, codex, config, install, resources, search, services, youtube
+from . import (
+    batch,
+    codex,
+    config,
+    engines,
+    install,
+    resources,
+    search,
+    services,
+    youtube,
+)
 from .archive import Failure
 from .batch_ui import PROBLEMS, Ask, BatchChanged, BatchScreen, Session, brief
 from .library_ui import LibraryScreen
@@ -46,11 +56,6 @@ from .tools_ui import YouTubeSetupScreen, fully_ready, setup_label
 
 MODEL_DEFAULT = ""
 MODEL_CUSTOM = ":custom"
-# Fallbacks from the providers’ public Codex models and Claude Code alias docs.
-MODEL_OPTIONS = {
-    "codex": ("gpt-6.2-sol", "gpt-6-luna"),
-    "claude-code": ("sonnet", "opus", "haiku"),
-}
 LANGUAGES = [
     ("Same as the source", "source"),
     ("English", "en"),
@@ -62,11 +67,14 @@ LANGUAGES = [
     ("Spanish", "es"),
     ("Swedish", "sv"),
 ]
-ENGINES = {
-    "codex": "Codex with your ChatGPT plan",
-    "mock": "Preview mode (offline, no AI)",
-    "claude-code": "Claude Code (API key, billed per call)",
+PREVIEW = "Preview mode (offline, no AI)"
+CHOICES = {
+    "codex": engines.ENGINES["codex"].choice,
+    "claude-code": engines.ENGINES["claude-code"].choice,
+    "mock": PREVIEW,
 }
+# The Dashboard reports the configured engine itself instead of these rows.
+ENGINE_ROWS = {"Codex CLI", "Codex sign-in", "Claude Code"}
 ICONS = {"ok": "✓", "warning": "!", "missing": "✗", "info": "·"}
 YOUTUBE_ROWS = {"yt-dlp", "yt-dlp (optional)", "JavaScript runtime", "yt-dlp EJS"}
 
@@ -93,7 +101,8 @@ class Probes:
 
     checks: Callable = services.environment_checks
     models: Callable = codex.list_models
-    efforts: Callable = services.model_efforts
+    efforts: Callable = engines.model_efforts
+    readiness: Callable = engines.detect
     sign_in: Callable = codex_sign_in
     youtube: Callable = youtube.detect
     install_plan: Callable = install.ytdlp_plan
@@ -115,14 +124,25 @@ def plural(count, word):
 
 
 def describe(cfg):
-    model = f" · {cfg.model or 'Provider default'}" if cfg.runtime != "mock" else ""
+    engine = engines.ENGINES.get(cfg.runtime)
+    ai = (
+        [
+            f"AI engine        {engine.name}, {engine.route.split(' via ')[0]}",
+            f"Model            {cfg.model or 'Provider default'}",
+            f"Effort           {engines.saved_effort_label(cfg)}",
+            f"Sign-in          {engine.sign_in}",
+            f"Billing          {engine.billing}",
+        ]
+        if engine
+        else [f"AI engine        {PREVIEW}"]
+    )
     language = {v: k for k, v in LANGUAGES}.get(
         cfg.output_language, cfg.output_language
     )
     return "\n".join(
         [
             f"Workspace        {cfg.workspace}",
-            f"AI engine        {ENGINES[cfg.runtime]}{model}",
+            *ai,
             f"Learning profile {cfg.profile}",
             f"Output language  {language}",
             f"Timeout          {cfg.timeout_seconds} s per analysis",
@@ -131,25 +151,30 @@ def describe(cfg):
     )
 
 
-def disclosure(cfg, login=None):
+def engine_state(key, found):
+    """Readiness from the facts the environment check already collected."""
+    return engines.readiness(key, found if key == "codex" else found.get("claude", {}))
+
+
+def disclosure(cfg, state=None):
     if cfg.runtime == "codex":
         text = (
             "Analyses you start will send that transcript to OpenAI through your ChatGPT "
             "account. You'll be asked before each one. Your plan's usage limits apply, "
             "and eligible accounts may use additional ChatGPT credits."
         )
-        if login != "chatgpt":
-            text += (
-                "\n\n! Codex isn't signed in with ChatGPT yet. Analyses won't run until "
-                "you sign in with `codex login`. They never fall back to an API key."
-            )
-        return text
-    if cfg.runtime == "claude-code":
-        return (
+        rest = " They never fall back to an API key."
+    elif cfg.runtime == "claude-code":
+        text = (
             "Analyses you start will send that transcript to Anthropic, billed to your "
             "API key. You'll be asked before each one, with a budget."
         )
-    return "Preview mode stays on this computer. No transcript leaves it."
+        rest = ""
+    else:
+        return "Preview mode stays on this computer. No transcript leaves it."
+    if state is not None and not state.ready:
+        text += f"\n\n! {state} Analyses won't run until then.{rest}"
+    return text
 
 
 class ConfirmReplace(ModalScreen[bool]):
@@ -194,6 +219,9 @@ class SetupScreen(Screen):
         self.found = {"installed": False, "login": "unavailable"}
         self.models = None
         self.model_engine = None
+        self.effort = existing.reasoning_effort if existing else None
+        self.effort_for = (existing.runtime, existing.model) if existing else None
+        self.signing_in = False
         self.checks = []
         self.youtube_tooling = None
         self.youtube_plan = None
@@ -233,7 +261,7 @@ class SetupScreen(Screen):
                     "Which AI engine should analyse transcripts?", classes="title"
                 )
                 with RadioSet(id="engine-choice"):
-                    for key, label in ENGINES.items():
+                    for key, label in CHOICES.items():
                         yield RadioButton(label, id=f"engine-{key}")
                 yield Plain("", id="engine-status")
                 yield Button("Sign in with ChatGPT (codex login)", id="sign-in")
@@ -247,6 +275,13 @@ class SetupScreen(Screen):
                     id="model-choice",
                 )
                 yield Input(placeholder="Custom model identifier", id="model-name")
+                yield Label("Reasoning effort", id="model-effort-label")
+                yield Select(
+                    [("Recommended", engines.RECOMMENDED)],
+                    value=engines.RECOMMENDED,
+                    allow_blank=False,
+                    id="model-effort",
+                )
             with VerticalScroll(id="profile"):
                 yield Label("What kind of learner are you?", classes="title")
                 with RadioSet(id="profile-choice"):
@@ -300,6 +335,8 @@ class SetupScreen(Screen):
         self.query_one("#save").display = False
         self.query_one("#back").disabled = self.existing is None
         self.query_one("#model-name").display = False
+        self.query_one("#model-effort").display = False
+        self.query_one("#model-effort-label").display = False
         self.update_step_indicator()
         self.update_youtube()
         self.load_checks()
@@ -392,38 +429,43 @@ class SetupScreen(Screen):
     # Engine
 
     def update_engine(self, initial=False):
-        login = self.found.get("login")
+        saved = self.existing.runtime if self.existing else None
+        states = {key: engine_state(key, self.found) for key in engines.ENGINES}
+        ready = [key for key, state in states.items() if state.ready]
         codex_button = self.query_one("#engine-codex", RadioButton)
-        codex_button.disabled = not self.found.get("installed")
+        # A saved engine stays selected even if it can't run, and is never replaced.
+        codex_button.disabled = not self.found.get("installed") and saved != "codex"
         if initial:
-            preferred = self.existing.runtime if self.existing else None
-            if preferred is None:
-                preferred = "codex" if login == "chatgpt" else "mock"
-            if preferred == "codex" and codex_button.disabled:
-                preferred = "mock"
-            self.query_one(f"#engine-{preferred}", RadioButton).value = True
-        status = {
-            "chatgpt": "Codex is signed in with ChatGPT.",
-            "api_key": "Codex is signed in with an API key. KnowQuarry needs a ChatGPT sign-in for this engine and never bills an API key silently.",
-            "signed_out": "Codex isn't signed in.",
-            "unknown": "Couldn't check the Codex sign-in.",
-            "unavailable": "Codex isn't installed, so this option is unavailable.",
-        }[login]
-        if self.engine() == "claude-code":
+            if self.signing_in:
+                preferred = "codex"
+            else:
+                preferred = self.engine() or saved or engines.suggest(ready)
+            self.signing_in = False
+            if preferred is not None:
+                self.query_one(f"#engine-{preferred}", RadioButton).value = True
+        chosen = self.engine()
+        if chosen in states:
+            status = str(states[chosen])
+        elif chosen is None and ready:
+            status = "Codex and Claude Code are both ready. Choose the one to use."
+        elif ready:
+            status = "No AI is used. " + " ".join(states[k].detail for k in ready)
+        else:
             status = (
-                "Claude Code is billed per API call. It reads ANTHROPIC_API_KEY from your "
-                "environment; KnowQuarry never stores the key. Each analysis asks for a budget."
+                "No AI engine is ready yet, so nothing can be analyzed with AI.\n"
+                + ("\n".join(f"· {state}" for state in states.values()))
             )
         self.query_one("#engine-status", Static).update(status)
         self.query_one("#sign-in").display = (
-            (self.engine() == "codex" or not codex_button.disabled)
-            and self.found.get("installed")
-            and login != "chatgpt"
+            chosen != "claude-code"
+            and bool(self.found.get("installed"))
+            and self.found.get("login") != "chatgpt"
         )
 
     def engine(self):
+        """The chosen engine, or None while the user still has to choose."""
         pressed = self.query_one("#engine-choice", RadioSet).pressed_button
-        return pressed.id.removeprefix("engine-") if pressed else "mock"
+        return pressed.id.removeprefix("engine-") if pressed else None
 
     @on(RadioSet.Changed, "#engine-choice")
     def engine_changed(self, _event):
@@ -434,6 +476,7 @@ class SetupScreen(Screen):
     @on(Button.Pressed, "#sign-in")
     def sign_in(self):
         self.app.probes.sign_in(self.app)
+        self.signing_in = True
         self.query_one("#engine-status", Static).update("Checking the sign-in again…")
         self.load_checks()
 
@@ -441,8 +484,9 @@ class SetupScreen(Screen):
 
     def update_models(self):
         engine = self.engine()
-        if engine == "mock":
+        if engine not in engines.ENGINES:
             return
+        facts = engines.ENGINES[engine]
         select = self.query_one("#model-choice", Select)
         custom = self.query_one("#model-name", Input)
         same = engine == self.model_engine
@@ -452,14 +496,16 @@ class SetupScreen(Screen):
             else (
                 self.existing.model
                 if self.existing and self.existing.runtime == engine
-                else None
+                else facts.default_model
             )
         )
-        models = (
-            self.models if engine == "codex" and self.models else MODEL_OPTIONS[engine]
-        )
-        options = [("Provider default (recommended)", MODEL_DEFAULT)]
-        options += [(model, model) for model in models]
+        models = self.models if engine == "codex" and self.models else facts.models
+
+        def label(model, text):
+            return f"{text} (recommended)" if model == facts.default_model else text
+
+        options = [(label(None, "Provider default"), MODEL_DEFAULT)]
+        options += [(label(model, model), model) for model in models]
         if chosen and chosen not in (*models, MODEL_CUSTOM):
             options.append((f"{chosen} (saved)", chosen))
         options.append(("Custom model…", MODEL_CUSTOM))
@@ -472,7 +518,8 @@ class SetupScreen(Screen):
         help_text = (
             "Codex reported these models. Availability can vary by plan or workspace."
             if engine == "codex" and self.models
-            else "Choose the provider default or a documented option. Availability can vary."
+            else "Choose a documented model or the provider default. Whether your account can "
+            "use it is only known when an analysis runs."
         )
         self.query_one("#model-help", Static).update(help_text)
 
@@ -481,8 +528,53 @@ class SetupScreen(Screen):
     def model_changed(self):
         custom = self.query_one("#model-choice", Select).value == MODEL_CUSTOM
         self.query_one("#model-name", Input).display = custom
+        self.update_effort()
         if self.query_one("#steps", ContentSwitcher).current == "model":
             self.query_one("#error", Static).update("")
+
+    def update_effort(self):
+        """Offer the effort levels of the chosen model. Keeps a saved choice for it."""
+        engine, model = self.engine(), self.model()
+        custom = self.query_one("#model-choice", Select).value == MODEL_CUSTOM
+        saved = self.existing
+        for selector in ("#model-effort", "#model-effort-label"):
+            self.query_one(selector).display = False
+        if (engine, model) != self.effort_for:
+            self.effort_for = engine, model
+            same = saved and (saved.runtime, saved.model) == self.effort_for
+            self.effort = saved.reasoning_effort if same else None
+        if engine in engines.ENGINES and model and not custom:
+            self.load_efforts(engine, model)
+
+    @work(thread=True, exclusive=True, group="efforts")
+    def load_efforts(self, engine, model):
+        levels = self.app.probes.efforts(engine, model)
+        self.app.call_from_thread(self.show_efforts, (engine, model), levels)
+
+    def show_efforts(self, chosen, levels):
+        if chosen != self.effort_for or not levels:
+            return
+        # Medium is what an unset effort means, so choosing it saves nothing extra.
+        medium = "medium" in levels
+        first = "Medium (recommended)" if medium else "Provider default"
+        options = [(first, engines.RECOMMENDED)]
+        options += [(e.capitalize(), e) for e in levels if e != "medium"]
+        if medium:
+            options.append(("Provider default", engines.PROVIDER_DEFAULT))
+        if self.effort not in {value for _, value in options}:
+            self.effort = None
+        picker = self.query_one("#model-effort", Select)
+        with picker.prevent(Select.Changed):
+            picker.set_options(options)
+            # Set twice: the picker redraws its label only when the value changes.
+            picker.value = options[-1][1]
+            picker.value = self.effort or engines.RECOMMENDED
+        picker.display = True
+        self.query_one("#model-effort-label").display = True
+
+    @on(Select.Changed, "#model-effort")
+    def effort_changed(self, event):
+        self.effort = None if event.value == engines.RECOMMENDED else event.value
 
     def model(self):
         choice = self.query_one("#model-choice", Select).value
@@ -502,7 +594,9 @@ class SetupScreen(Screen):
     # Navigation
 
     def steps(self):
-        return [s for s in self.STEPS if s != "model" or self.engine() != "mock"]
+        return [
+            s for s in self.STEPS if s != "model" or self.engine() in engines.ENGINES
+        ]
 
     def show(self, index):
         steps = self.steps()
@@ -527,7 +621,12 @@ class SetupScreen(Screen):
             self.query_one("#save").disabled = False
             self.query_one("#summary", Static).update(describe(cfg))
             self.query_one("#disclosure", Static).update(
-                disclosure(cfg, self.found.get("login"))
+                disclosure(
+                    cfg,
+                    engine_state(cfg.runtime, self.found)
+                    if cfg.runtime in engines.ENGINES
+                    else None,
+                )
             )
 
     def validate_step(self):
@@ -541,6 +640,8 @@ class SetupScreen(Screen):
                 and not self.query_one("#workspace-confirm", Checkbox).value
             ):
                 return "Confirm that this folder may be used, or choose another one."
+        if name == "engine" and self.engine() is None:
+            return "Choose an AI engine, or Preview mode."
         if (
             name == "model"
             and self.query_one("#model-choice", Select).value == MODEL_CUSTOM
@@ -567,13 +668,15 @@ class SetupScreen(Screen):
         self.show(self.step - 1)
 
     def collect(self):
-        engine = self.engine()
+        engine = self.engine() or "mock"
+        model = None if engine == "mock" else self.model()
         language = self.query_one("#language-choice", Select).value
         profile = self.query_one("#profile-choice", RadioSet).pressed_button
         return config.Config(
             workspace=self.workspace_path(),
             runtime=engine,
-            model=None if engine == "mock" else self.model(),
+            model=model,
+            reasoning_effort=self.effort if model else None,
             profile=profile.id.removeprefix("profile-") if profile else "general",
             output_language=language,
             timeout_seconds=self.existing.timeout_seconds
@@ -745,13 +848,22 @@ class DashboardScreen(Screen):
     def load_checks(self):
         checks, found = self.app.probes.checks()
         youtube_on = self.app.config.youtube
+        engine = self.app.config.runtime
         attention = [
             c
             for c in checks
-            if c.name not in YOUTUBE_ROWS
+            if c.name not in YOUTUBE_ROWS | ENGINE_ROWS
             and c.status in ("warning", "missing")
-            and "optional" not in c.name
         ]
+        if engine in engines.ENGINES:
+            state = engine_state(engine, found)
+            if not state.ready:
+                name = engines.ENGINES[engine].name
+                attention.append(
+                    services.Check(
+                        name, "warning", state.detail.rstrip("."), state.hint
+                    )
+                )
         # YouTube rows matter only once YouTube support is enabled.
         tools = [c for c in checks if c.name in YOUTUBE_ROWS and c.status != "ok"]
         if youtube_on:

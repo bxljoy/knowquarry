@@ -4,6 +4,9 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Set up Codex and Claude Code the same way. If only one is ready, setup preselects it; if both are, you choose. New Claude Code setups start with Claude Opus 5.5 at Medium effort. Saved settings don't change, and KnowQuarry never switches engines by itself.
+- Save a reasoning effort in Settings. It applies to single analyses and new batches, and you can still change it each time. If the model doesn't support the saved effort, you are asked to choose another. **Downgrade:** version 0.3.0 and older can't read a configuration with a saved effort other than the recommended one. Set it back to the recommended effort first.
+- See whether the chosen engine is ready before you send anything, with the same provider, sign-in, model, effort and billing details for single analyses and batches. `knowquarry doctor` reports both engines under `analysis_engines`.
 - Turn off Claude Code's own retries and model changes, so a failed request stops instead of being repeated or answered by another model. A few rejected requests are still repeated by Claude Code itself; see the [adapter review](docs/CLAUDE_CODE_ADAPTER.md). Claude Code 2.1.285 or later is now required for Claude analysis.
 - Report Claude Code usage limits and refused API keys as such, for single analyses and batches.
 - Reject a Claude result if an exact model was requested and another one was used.

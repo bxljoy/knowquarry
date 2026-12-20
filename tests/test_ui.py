@@ -30,6 +30,7 @@ from knowquarry import (
     codex,
     collection,
     config,
+    engines,
     install,
     services,
     weekly,
@@ -85,11 +86,13 @@ def probes(
     installed=True,
     models=("gpt-6.2-sol", "other-model"),
     tools=READY,
+    claude=None,
 ):
     calls = []
 
     def checks():
         found = {"installed": installed, "version": "codex-cli 0.0.0", "login": login}
+        found["claude"] = claude or {}
         signed_in = login == "chatgpt"
         return [
             Check("Python", "ok", "3.12"),
@@ -107,6 +110,7 @@ def probes(
         checks=checks,
         models=lambda: list(models) or None,
         efforts=lambda _provider, _model: (),
+        readiness=lambda _provider: engines.Readiness(True, "Ready."),
         sign_in=sign_in,
         youtube=lambda: tools,
         install_plan=lambda _tooling: None,
@@ -263,7 +267,7 @@ def test_existing_config_opens_dashboard_with_notes(tmp_path):
     workspace = tmp_path / "ws"
     existing_workspace(workspace)
     location = tmp_path / "config.toml"
-    config.save(config.Config(workspace=workspace), location)
+    config.save(config.Config(workspace=workspace, runtime="codex"), location)
     fake, _ = probes(login="signed_out")
 
     async def steps(app, pilot):
@@ -275,7 +279,7 @@ def test_existing_config_opens_dashboard_with_notes(tmp_path):
             "complete",
             "codex",
         ]
-        assert "Not signed in" in text(app, "#health")
+        assert "Codex isn't signed in" in text(app, "#health")
 
     asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
 
@@ -436,6 +440,7 @@ def test_doctor_output_is_backward_compatible(tmp_path):
         "default_runtime",
         "paid_calls",
         "optional_on_path",
+        "analysis_engines",
         "youtube",
         "search",
     }
