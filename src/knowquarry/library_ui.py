@@ -25,8 +25,9 @@ from textual.widgets import (
     Static,
 )
 
-from . import services, youtube
+from . import batch, services, youtube
 from .archive import Failure
+from .batch_ui import PROBLEMS, brief, open_batch
 from .library_manage_ui import (
     ALL,
     ChooseTranscripts,
@@ -426,6 +427,7 @@ class LibraryScreen(Screen):
     LibraryScreen DataTable { height: 1fr; overflow-x: hidden; }
     LibraryScreen #library-language { height: 3; }
     LibraryScreen #library-status { height: auto; margin: 1 0; }
+    LibraryScreen #library-batch { height: 1; color: $text-muted; }
     LibraryScreen .buttons Button { width: auto; min-width: 0; }
     """
 
@@ -436,6 +438,7 @@ class LibraryScreen(Screen):
         self.visible_sources = []
         self.results = {}
         self.running = None
+        self.batch_notes = 0
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -450,6 +453,7 @@ class LibraryScreen(Screen):
             )
             yield DataTable(id="sources", cursor_type="row")
             yield Static("", id="library-status", markup=False)
+            yield Static("", id="library-batch", markup=False)
             with Horizontal(classes="buttons"):
                 yield Button("Add transcripts", id="library-add")
                 yield Button("Read transcript", id="library-read")
@@ -467,6 +471,22 @@ class LibraryScreen(Screen):
     def on_mount(self):
         self.refresh_sources()
         self.progress = self.set_interval(1, self.show_progress, pause=True)
+        self.batch_changed()
+
+    def batch_changed(self):
+        """Follow a running batch: one line, and its notes as they are finished."""
+        session = self.app.batch_for(self.config.workspace)
+        current = session.batch if session else None
+        line = self.query_one("#library-batch", Static)
+        line.update(brief(current) if self.app.batch_running else "")
+        line.display = self.app.batch_running
+        done = current.count(batch.ItemState.COMPLETED) if current else 0
+        if done != self.batch_notes:
+            self.batch_notes = done
+            message = self.query_one("#library-status", Static).content
+            self.refresh_sources()
+            self.status(message)
+        self.update_buttons()
 
     @property
     def busy(self):
@@ -584,7 +604,7 @@ class LibraryScreen(Screen):
             "#library-preview" if self.config.runtime == "mock" else "#library-analyze",
             Button,
         )
-        study.disabled = self.busy or source is None
+        study.disabled = self.busy or self.app.batch_running or source is None
         study.display = source is not None and (
             not note_ready or self.config.runtime != "mock"
         )
@@ -613,21 +633,28 @@ class LibraryScreen(Screen):
         if self.busy:
             return
         actions = [("queue", "Open offline Queue")]
+        active = self.app.batch_running  # Analysis and deletion wait for the batch.
+        if self.config.runtime != "mock" or active:
+            actions.insert(
+                0, ("batch", "View batch" if active else "Analyze several transcripts")
+            )
         if source := self.selection():
             if self.note_for(source):
                 actions.append(("evidence", "Evidence details"))
-                actions.append(("delete-note", "Delete learning note"))
-            if self.config.runtime != "mock" or self.note_for(source):
+                if not active:
+                    actions.append(("delete-note", "Delete learning note"))
+            if not active and (self.config.runtime != "mock" or self.note_for(source)):
                 actions.append(("preview", "Run offline preview"))
             actions.append(("reveal", "Reveal transcript in file browser"))
             if source.video_id:
                 actions.append(("reacquire", "Reacquire subtitles in another language"))
-            actions.extend(
-                [
-                    ("delete-source", "Delete transcript and analyses"),
-                    ("delete-many", "Select transcripts to delete…"),
-                ]
-            )
+            if not active:
+                actions.extend(
+                    [
+                        ("delete-source", "Delete transcript and analyses"),
+                        ("delete-many", "Select transcripts to delete…"),
+                    ]
+                )
         actions.append(("back", "Back to Dashboard"))
         self.app.push_screen(
             LibraryMenu("More Library actions", actions), self.run_menu_action
@@ -636,6 +663,7 @@ class LibraryScreen(Screen):
     def run_menu_action(self, action):
         if action:
             {
+                "batch": self.open_batch,
                 "import": self.choose_import,
                 "youtube": self.choose_youtube,
                 "subscriptions": self.open_subscriptions,
@@ -649,6 +677,16 @@ class LibraryScreen(Screen):
                 "delete-many": self.choose_deletion,
                 "back": self.action_back,
             }[action]()
+
+    def open_batch(self):
+        try:
+            open_batch(self.app, self.config)
+        except PROBLEMS as exc:
+            self.status(
+                str(exc)
+                if isinstance(exc, Failure)
+                else "Could not read the workspace."
+            )
 
     def reveal_source(self):
         if source := self.selection():
@@ -846,7 +884,7 @@ class LibraryScreen(Screen):
             self.start_analysis(request)
 
     def start_analysis(self, request):
-        if self.busy:
+        if self.busy or self.app.batch_running:
             return
         source = next(
             source for source in self.sources if source.source_id == request.source_id

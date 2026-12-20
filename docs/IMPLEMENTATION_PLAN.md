@@ -146,6 +146,17 @@ Planned. The version is not bumped, and the release needs its own approval.
 - [x] Global Knowledge Search (PR #39, PR #40), with the maintainer's hands-on check.
 - [ ] Batch AI Analysis ([ADR 0008](adr/0008-batch-analysis.md)): design approved on 2026-12-20. Delivered as a tested core, then the terminal screens. Command-line batches, scheduled or parallel analysis and automatic retries are out of scope.
 
+### Batch AI Analysis · manual check
+
+Uses normal product steps. It makes real model calls, so it needs separate approval. Use two or three transcripts of ordinary length.
+
+- [ ] Choose transcripts in **Library → More actions → Analyze several transcripts**, and check that the review matches your choice and settings.
+- [ ] Confirm, then leave the batch screen. Browse the Library, read a note, and search while it runs.
+- [ ] Find and open the first finished note before the batch ends.
+- [ ] Choose **Stop after this transcript**, quit, and open KnowQuarry again. The batch is paused and nothing is sent.
+- [ ] Continue it. The review lists only what is left, and the finished note is not analyzed again.
+- [ ] Choose the same transcripts again. The review shows that they already have matching notes and offers nothing to send.
+
 ### Global Knowledge Search
 
 Measured with the merged code on the maintainer's Mac, including checksum verification:

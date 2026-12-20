@@ -72,6 +72,20 @@ With Codex or Claude Code configured, **Analyze with AI** uses the saved model, 
 
 Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
+## Analyze several transcripts
+
+*Batch analysis will be in the next release. Version 0.2.2 does not include it.*
+
+In the Library, choose **More actions → Analyze several transcripts**. The list starts with transcripts that have no note, and can be filtered by channel. Pick up to 20, then review the batch: what will be sent and to whom, which transcripts already have a matching note, and which cannot be analyzed. Nothing is sent until you confirm, and the confirmation covers only that list.
+
+Transcripts are analyzed one at a time. You can leave the batch screen to browse, read and search; each note is available as soon as it is finished. Changing Settings, deleting items and starting another analysis wait until the batch ends.
+
+- **Stopping:** stop after the current transcript, or stop now. Stopping now ends the running call without a note, and its usage may still count.
+- **Problems:** the batch stops at the first usage limit, sign-in problem, timeout or other provider failure. A result that fails the evidence checks only fails that transcript, but two in a row stop the batch. Nothing is retried automatically.
+- **Continuing:** finished notes are kept, and progress is saved in the workspace. Open the paused batch from the Dashboard or Library, review what is left and confirm again. Failed or stopped transcripts are sent again only if you tick that option. You can also discard the rest.
+
+Nothing runs after KnowQuarry closes, and a saved batch never starts by itself.
+
 ## Search your library
 
 *Search is on `main` and will be in the next release. Version 0.2.2 does not include it.*
@@ -180,7 +194,8 @@ The summary reports work done this run, recent candidates still to check, and a 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
-- Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.2.
+- Batch analysis has no command, runs one transcript at a time and stops at any provider problem, even one that affects a single transcript. Claude Code does not report usage limits separately, so they appear as a general provider failure. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
+- Scheduled collection and advanced Library filters, sorting and management are not included.
 
 ## Local weekly workflow
 

@@ -4,6 +4,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Analyze up to 20 chosen transcripts in one batch: in the Library, choose **More actions → Analyze several transcripts**. Review what will be sent and confirm once. Transcripts run one at a time while you keep reading and searching. Existing matching notes are reused, progress is saved, and a stopped batch can be continued after a new review. Usage limits and provider problems stop the batch, and nothing is retried automatically.
 - Search learning notes or all archived transcripts: press **/** on the Dashboard or in the Library, or run `knowquarry search`. Results are ranked by relevance, open at the matching section or timestamp, and can be filtered by channel and publication date. Search runs on your computer, without AI calls or changes to the workspace.
 
 ## [0.2.2]
