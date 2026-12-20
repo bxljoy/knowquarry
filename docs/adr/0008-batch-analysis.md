@@ -1,0 +1,36 @@
+# ADR 0008 · Analyze reviewed batches through the single-transcript pipeline
+
+Accepted by the maintainer on 2026-12-20
+
+## Context
+
+Most archived transcripts have no learning note, and analyzing them one at a time needs attention for each. A batch takes tens of minutes, so a usage limit, a closed app or a change of mind partway through are normal events. None of them may cost a finished note or cause a second call for the same transcript.
+
+## Decision
+
+1. **One pipeline.** `batch.py` calls the existing single-transcript analysis for each item. Lock, validation, run record, publication and cache identity are the same. There is no second output contract.
+2. **A review is the unit of consent.** It lists what would be sent, what already has a matching note and what cannot be analyzed, with the provider settings. One confirmation covers exactly that list, up to 20 transcripts. Continuing a batch needs a new review and confirmation.
+3. **One small JSON file per batch** in `.knowquarry/batches`, replaced atomically and flushed to disk before and after every call. It holds source IDs, settings, states and reasons, but no titles or transcript text. The weekly queue database is unchanged.
+4. **Archived analyses are the source of truth.** A started item whose process died is settled by looking for its published analysis. Each item is also checked again just before it is sent.
+5. **Failures are sorted by what they say about the next transcript.** An unusable result (invalid, rejected citations, oversized, tool use) fails that item, and two in a row stop the batch. Everything else stops it at once: limits, sign-in, provider or process failure, timeout, or an unwritable workspace. Nothing is retried and no other provider or model is tried.
+6. **Cancellation ends the provider's process group** through the shared process code. No partial result is published. If the result was already saved, the item counts as completed.
+7. **One batch at a time per workspace**, guarded by a lock. Nothing runs after the app exits, and no saved batch starts by itself.
+
+## States
+
+- **Batch:** running, paused (can continue), completed, canceled (discarded).
+- **Item:** pending, running, completed, cached, failed, skipped, canceled.
+
+An item returns to pending only when the problem arose before its transcript could be sent. Failed and stopped items are sent again only when the user asks.
+
+## Alternatives
+
+- **Rows in `weekly.sqlite3`** would need a migration that version 0.2 cannot read, to hold a list of at most 20 items.
+- **Continuing after a timeout** risks several long waits, because a stalled provider looks the same as a slow transcript.
+- **Telling Claude Code limits apart from its other errors** would mean editing its adapter. Adapter files are part of the cache identity, so every existing note would be analyzed again. Stopping on any provider failure is correct without it.
+
+## Consequences
+
+- A provider problem limited to one transcript also stops the batch. The user can continue with the rest.
+- Usage for a stopped or interrupted call may already have been counted.
+- If KnowQuarry is killed, a provider process that is already running may finish on its own. Its result is not saved.

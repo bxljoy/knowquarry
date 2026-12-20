@@ -100,6 +100,7 @@ class RunDiagnostics:
     exit_code: int | None = None
     runtime_version: str | None = None
     stderr_limit: int = STDERR_LIMIT
+    cancel: object | None = None  # An optional threading.Event that stops the task.
 
     def capture_stderr(self, raw, secret, total):
         self.stderr, truncated = redact(raw, secret, self.stderr_limit)
@@ -194,7 +195,12 @@ def run_process(
     """Run one bounded task: stdin payload, capped stdout, redacted stderr, group kill.
 
     `cancel` is an optional threading.Event; setting it stops the task like a timeout.
+    Without one, the record's own event applies.
     """
+    if cancel is None:
+        cancel = record.cancel
+    if cancel is not None and cancel.is_set():
+        raise RuntimeFailure(label, ErrorCode.CANCELLED, "Canceled.")
     with tempfile.TemporaryFile() as stdin:
         stdin.write(payload)
         stdin.seek(0)
@@ -252,7 +258,9 @@ def runtime_version(argv, environment, cwd):
 
 
 @contextmanager
-def record_run(root, provider, analysis_key, source_id, details, empty_telemetry):
+def record_run(
+    root, provider, analysis_key, source_id, details, empty_telemetry, cancel=None
+):
     """Write a private run.json for every uncached remote attempt, whatever its outcome."""
     parent = inside(root, ".knowquarry", provider)
     parent.mkdir(parents=True, exist_ok=True)
@@ -277,7 +285,7 @@ def record_run(root, provider, analysis_key, source_id, details, empty_telemetry
 
     started_at = datetime.now(UTC).isoformat()
     started = monotonic()
-    record = RunDiagnostics()
+    record = RunDiagnostics(cancel=cancel)
     write_record("started")
     state = "interrupted"
     try:
@@ -285,9 +293,10 @@ def record_run(root, provider, analysis_key, source_id, details, empty_telemetry
         state = "published"
     except Failure as exc:
         state = getattr(exc, "code", "rejected")
-        raise Failure(
-            f"{exc} Private diagnostics: {directory.relative_to(root)}"
-        ) from None
+        error = Failure(f"{exc} Private diagnostics: {directory.relative_to(root)}")
+        # Callers may need to tell causes apart.
+        error.code = getattr(exc, "code", None)
+        raise error from None
     finally:
         if state != "published" and record.stderr:
             (directory / "stderr.txt").write_bytes(record.stderr)
