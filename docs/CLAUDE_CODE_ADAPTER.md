@@ -1,7 +1,9 @@
 # Claude Code adapter review
 
-The V1 adapter adds an opt-in single-source analysis path. It uses an Anthropic API key only. Claude subscription login is out of scope ([ADR 0005](adr/0005-runtime-authentication.md)), so `--bare` stays. The default CLI and
-weekly queue continue to use the offline mock. A successful response is
+The adapter runs one opt-in analysis at a time, for a single transcript or each one in
+a [batch](adr/0008-batch-analysis.md). It uses an Anthropic API key only. Claude subscription sign-in is
+deferred ([ADR 0005](adr/0005-runtime-authentication.md)), so `--bare` stays. The `analyze` command and
+weekly queue use the offline mock by default. A successful response is
 published through the existing note validation and archive code.
 
 ## Request boundary
@@ -27,6 +29,16 @@ published through the existing note validation and archive code.
   overflow. That stops local processes. Remote work already started may incur
   charges. The budget flag is a provider-side control. Check actual behavior on
   the first live run and treat the configured budget as a planning limit.
+
+## Which credential is used
+
+Claude Code can take credentials from several places. The adapter starts it with a small,
+fixed environment, so only `ANTHROPIC_API_KEY` reaches it. Other tokens, cloud-provider
+settings, a custom API address and the user's own Claude Code sign-in and settings are not
+passed on. A missing or refused key stops the run. Nothing else is tried.
+
+Setup, the Dashboard and `doctor` check that Claude Code is installed, its version, and
+whether the variable is set. They never show the key or test it, and never call a model.
 
 ## Retries, model changes and failures
 
@@ -132,5 +144,5 @@ knowquarry analyze 'local:YOUR_SOURCE_HASH' --provider claude-code --allow-remot
 ```
 
 Confirm actual credential and tool behavior, compare the reported estimate with
-the requested budget and provider billing, and independently review one resulting note. A fake-executable pass
+the requested budget and provider billing, and independently review one resulting note. An offline pass
 does not satisfy the V1 live acceptance gate.

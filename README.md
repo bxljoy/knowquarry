@@ -23,20 +23,28 @@ To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To p
 ```sh
 knowquarry          # first run opens the setup wizard, later runs the dashboard
 knowquarry setup    # change settings later
-knowquarry doctor   # the same checks as JSON, for scripts
+knowquarry doctor   # tools, engines and sign-in as JSON, for scripts
 ```
 
 The wizard checks this computer and asks for a workspace folder, an AI engine, a learning profile, a note language and, optionally, YouTube support. Preferences are saved at the end. Signing in or explicitly approving a yt-dlp installation takes effect immediately.
 
 ### 3. Choose an AI engine (optional)
 
-| Engine | You need | Billing |
-|---|---|---|
-| Preview mode | Nothing. Offline extractive previews, no AI | None |
-| Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply |
-| Claude Code | The [Claude Code](https://code.claude.com/docs) CLI, version 2.1.285 or later, and `ANTHROPIC_API_KEY` in your environment | Per API call, with a budget you set for each run |
+| Engine | You need | Billing | Default model and effort |
+|---|---|---|---|
+| Preview mode | Nothing. Offline extractive previews, no AI | None | None |
+| Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
+| Claude Code | The official [Claude Code](https://code.claude.com/docs) CLI, version 2.1.285 or later, and `ANTHROPIC_API_KEY` in your environment | Your Anthropic API key, per call, with a budget you set for each transcript | Claude Opus 5.5, Medium |
 
-KnowQuarry never installs these engines or stores their credentials, and it asks before sending each transcript. The interactive wizard offers the provider default, a model picker, or a custom identifier. Preview mode skips model selection. Use an explicit versioned model when you need reproducible settings; provider defaults can change.
+Both engines run through their official command-line tool on your computer. KnowQuarry never installs them or stores their credentials, and it asks before sending anything.
+
+- **Choosing:** if only one engine is ready, setup preselects it. If both are, you choose. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
+- **Models:** pick a listed model, the provider default, or a custom identifier. Use an exact model name for reproducible settings, because provider defaults can change. Whether your account can use a model is only known when an analysis runs.
+- **Reasoning effort:** models with known support start at Medium. You can save another level in Settings or change it for each analysis.
+- **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
+- **Claude Code** uses your API key only. Signing in with a Claude subscription is not supported, even if you use one in Claude Code yourself.
+
+These details describe the current code, which is ahead of v0.3.0. See what is [unreleased](CHANGELOG.md#unreleased).
 
 ### 4. Add YouTube support (optional)
 
@@ -68,7 +76,7 @@ On the Dashboard, choose **Open Library → Add transcripts → Import a local f
 
 For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
 
-With Codex or Claude Code configured, **Analyze with AI** uses the saved engine, model, reasoning effort, profile, and output language, for one transcript or a batch. If the saved engine isn't ready, KnowQuarry explains why and sends nothing. It never switches to the other one. New Claude Code setups start with Claude Opus 5.5 at Medium effort; you can change both in Settings. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Codex uses ChatGPT login; Claude Code requires an explicit USD budget for each run. Canceling the prompt sends nothing, and failures are not retried automatically. In the Library, known supported models start at Medium reasoning effort and offer per-run overrides. A provider default or model with unknown support leaves effort to the provider. The requested setting is recorded; effective effort is unknown unless the provider reports it.
+With Codex or Claude Code configured, **Analyze with AI** uses the saved engine, model, reasoning effort, profile, and output language, for one transcript or a batch. If the saved engine isn't ready, KnowQuarry explains why and sends nothing. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Claude Code also needs a USD budget for each transcript. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
 
 Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
@@ -190,7 +198,8 @@ The summary reports work done this run, recent candidates still to check, and a 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
-- Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. Claude Code does not report usage limits separately, so they appear as a general provider failure. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
+- Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
+- KnowQuarry doesn't retry failed analyses, and turns off Claude Code's own retries and model changes. Claude Code still repeats a few rejected requests on the same model, such as an unavailable model or a safety refusal. See the [measurements](docs/CLAUDE_CODE_ADAPTER.md#retries-model-changes-and-failures). Codex's own connection retries have not been measured.
 - Scheduled collection and advanced Library filters, sorting and management are not included.
 
 ## Local weekly workflow

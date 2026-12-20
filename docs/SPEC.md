@@ -48,7 +48,7 @@ knowquarry schedule install
 knowquarry schedule remove
 knowquarry eval run --dataset PATH
 ```
-Default commands should be safe to repeat. `run --days` explicitly backfills a window; scheduled run uses the persisted discovery watermark with overlap. Require explicit `--force` or equivalent to create a fresh analysis of identical inputs. `doctor` checks installed versions, filesystem and agent availability without exposing tokens.
+Default commands should be safe to repeat. `run --days` explicitly backfills a window; scheduled run uses the persisted discovery watermark with overlap. Require explicit `--force` or equivalent to create a fresh analysis of identical inputs. `doctor` checks installed versions, filesystem and agent availability without exposing tokens or calling a model.
 
 ## Example configuration
 
