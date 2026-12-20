@@ -8,11 +8,10 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
-from knowquarry import archive, batch, codex, resources, search, services
+from knowquarry import archive, batch, resources, search, services
 from knowquarry.archive import Failure
 from knowquarry.batch import BatchState, ItemState
 
@@ -573,7 +572,8 @@ def test_analysis_identity_is_unchanged(bench):
         "normalization_version": 1,
         "renderer_version": 1,
         "response_sha256": None,
-        "worker_sha256": archive.digest(Path(codex.__file__).read_bytes()),
+        # The hash of codex.py in v0.2.0 to v0.3.0.
+        "worker_sha256": "beb85c3cbbf8885f9119a07c1bc4e16907d6e88adfb1ef7ddcf21b56ffa594b2",
         "metadata_sha256": archive.digest(archive.encode(meta)),
         "auth_mode": "chatgpt",
         "max_budget_usd": None,

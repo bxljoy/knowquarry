@@ -28,6 +28,56 @@ published through the existing note validation and archive code.
   charges. The budget flag is a provider-side control. Check actual behavior on
   the first live run and treat the configured budget as a planning limit.
 
+## Retries, model changes and failures
+
+Claude Code repeats failed requests and can change models by itself. The adapter turns
+this off with Claude Code's documented settings, and refuses versions older than 2.1.285,
+which lack one of them. Nothing is sent in that case.
+
+| Behavior | Control |
+|---|---|
+| Repeating a failed request, 10 times by default | `CLAUDE_CODE_MAX_RETRIES=0` |
+| Asking again for a malformed answer, 4 times by default | `MAX_STRUCTURED_OUTPUT_RETRIES=1` |
+| Asking again after a plain-text answer | `--max-turns 1` |
+| Repeating an interrupted stream without streaming | `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` |
+| Repeating a flagged request on an older model | `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` |
+| Changing model when one is not available | `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1` |
+
+If an exact model such as `claude-opus-5-5` was requested and Claude Code reports using
+any other model, the result is rejected. Aliases such as `opus` name no exact model, so
+they are not checked.
+
+Failures are recorded by type only. The provider's message is not kept.
+
+| Code | Meaning |
+|---|---|
+| `quota_exhausted` | Usage, rate, spending or credit limit |
+| `auth_rejected` | The API key or its permissions were refused |
+| `runtime_outdated` | Claude Code is too old, or its version could not be read |
+| `invalid_response` | The answer did not have the required format |
+| `provider_error` | Anything else the provider reported, including outages, refusals and the run's budget |
+
+Measured on 2026-12-20 with Claude Code 2.1.353, a local fake API and a fake key, with
+other network access blocked. Limits that remain:
+
+- **Some rejected requests are still repeated on the same model,** and no documented
+  setting prevents it. Claude Code sent a request refused with HTTP 400 four times, one
+  refused with 404 twice, and one stopped by a safety check twice.
+- **The model check relies on Claude Code's own report.** When the fake API answered as a
+  different model, Claude Code still reported the requested one. A successful result
+  without a model report is accepted, and its model is recorded as unknown.
+- Limits reported without a distinct HTTP status are recognized by their wording. An
+  unfamiliar wording counts as `provider_error`, which also stops a batch.
+- An organization's managed settings can still change Claude Code's behavior.
+
+## Cache identity
+
+Each adapter declares an `IDENTITY`, which is part of every note's cache key. Its first
+value is the adapter file's hash in v0.2.0 to v0.3.0, so notes from those versions are
+still reused. Set a new value when a change could alter a successful result. The controls
+above only make some runs fail, so they keep the first value. `tests/test_identity.py` fails when the prompt, schema, command or
+request code changes, until that decision is recorded.
+
 ## Run evidence and failure diagnostics
 
 Each uncached attempt creates `.knowquarry/claude-code/run-*/run.json` inside the
@@ -66,8 +116,8 @@ A successful fake candidate exercises the same artifact path as a live
 candidate.
 
 Run the suite from the installed wheel environment with
-`python -m pytest -q tests/test_claude_code.py`. The real CLI was inspected
-with `--help` and `--version` only. No live or paid model call was made.
+`python -m pytest -q tests/test_claude_code.py`. The real CLI was also run against a
+local fake API, as described above. No live or paid model call was made.
 
 ## Review gate before the first live run
 

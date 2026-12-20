@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,32 @@ from .runtime import (
 )
 
 LABEL = "Claude Code"
+# Part of every stored note's identity. Revision 1 is this file's hash in v0.2.0 to v0.3.0,
+# so notes made with those versions still match. Set a new value, such as "claude-code/2",
+# when a change could alter a successful result: the prompt, response schema, model,
+# sign-in, tools or isolation. Older notes are then kept but no longer reused.
+# tests/test_identity.py fails until that decision is recorded.
+IDENTITY = "1b64d60d007bda208e4263171df6ec7b8cc29e6adf5ad01366ecc836f9a727ee"
+# Claude Code repeats requests and changes models by itself unless told otherwise.
+# The last control below needs 2.1.285, so older versions are refused.
+MINIMUM_VERSION = (2, 1, 285)
+CONTROLS = {
+    "CLAUDE_CODE_MAX_RETRIES": "0",
+    "MAX_STRUCTURED_OUTPUT_RETRIES": "1",  # Attempts, including the first.
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+}
+# Error texts the CLI shows without a distinct HTTP status.
+QUOTA = re.compile(
+    r"credit balance is too low|usage credits|usage limit|rate limit|spend(?:ing)? limit|"
+    r"hit your .{0,40}limit",
+    re.IGNORECASE,
+)
+SIGN_IN = re.compile(
+    r"invalid api key|not logged in|login expired|invalid authentication",
+    re.IGNORECASE,
+)
 STRING = {"type": "string"}
 STRING_ARRAY = {"type": "array", "items": STRING}
 RESPONSE_SCHEMA = {
@@ -159,6 +186,8 @@ class Options:
             "mcp__*",
             "--permission-prompts",
             "none",
+            "--max-turns",
+            "1",  # A plain-text answer is not prompted again.
             "--model",
             self.model if self.model is not None else "default",
             *(["--effort", self.reasoning_effort] if self.reasoning_effort else []),
@@ -198,6 +227,78 @@ def telemetry(envelope, key):
 EMPTY_TELEMETRY = telemetry({}, "")
 
 
+def supported(version):
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return found is not None and tuple(map(int, found.groups())) >= MINIMUM_VERSION
+
+
+def provider_failure(envelope):
+    """Classify a failed result. The CLI's own text is read here but never kept."""
+    if envelope.get("subtype") in (
+        "error_max_structured_output_retries",
+        "error_max_turns",
+    ):
+        return failure(
+            ErrorCode.INVALID_RESPONSE, "The answer did not have the required format."
+        )
+    if envelope.get("subtype") == "error_max_budget_usd":
+        return failure(ErrorCode.PROVIDER_ERROR, "The budget for this run was reached.")
+    if envelope.get("stop_reason") == "refusal":
+        return failure(
+            ErrorCode.PROVIDER_ERROR,
+            "The model's safety checks stopped this request. No other model was tried.",
+        )
+    status = envelope.get("api_error_status")
+    text = envelope.get("result")
+    text = text if isinstance(text, str) and status in (None, 400) else ""
+    if status in (402, 429) or QUOTA.search(text):
+        return failure(
+            ErrorCode.QUOTA_EXHAUSTED,
+            "Usage, rate or credit limit reached. Not retried.",
+        )
+    if status in (401, 403) or SIGN_IN.search(text):
+        return failure(
+            ErrorCode.AUTH_REJECTED,
+            "Anthropic refused the API key or its permissions. Check ANTHROPIC_API_KEY.",
+        )
+    if status == 404:
+        return failure(
+            ErrorCode.PROVIDER_ERROR,
+            "The requested model was not found or is not available to this API key.",
+        )
+    return failure(
+        ErrorCode.PROVIDER_ERROR, "The provider did not return a successful result."
+    )
+
+
+def other_model(requested, envelope):
+    """Whether an exact model was requested and the CLI reports using another one.
+
+    Aliases and the provider default name no exact model. A missing report is not proof
+    of a switch, so it stays unknown in the run record.
+    """
+    usage = envelope.get("modelUsage")
+    if not (requested or "").startswith("claude-") or not isinstance(usage, dict):
+        return False
+
+    def plain(name):
+        # The same model may be reported with its release date or context size.
+        return re.sub(r"(-\d{8})?(\[1m\])?$", "", name, count=1)
+
+    return any(
+        plain(requested)
+        not in {
+            plain(name)
+            for name in (
+                reported,
+                detail.get("canonicalModel") if isinstance(detail, dict) else None,
+            )
+            if isinstance(name, str)
+        }
+        for reported, detail in usage.items()
+    )
+
+
 def analyze(
     options: Options,
     profile: dict,
@@ -233,10 +334,18 @@ def analyze(
             "PATH": os.defpath,
             "DISABLE_AUTOUPDATER": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            **CONTROLS,
         }
         record.runtime_version = runtime_version(
             [executable, "--version"], environment, Path(root / "work")
         )
+        if not supported(record.runtime_version):
+            raise failure(
+                ErrorCode.RUNTIME_OUTDATED,
+                "Nothing was sent. Update Claude Code to "
+                + ".".join(map(str, MINIMUM_VERSION))
+                + " or later, so that its automatic retries and model changes can be turned off.",
+            )
         raw = run_process(
             LABEL,
             options.argv(executable, system_prompt),
@@ -253,6 +362,8 @@ def analyze(
         envelope = None
     if isinstance(envelope, dict) and envelope.get("type") == "result":
         record.telemetry = telemetry(envelope, key)
+        if envelope.get("is_error") is True or envelope.get("subtype") != "success":
+            raise provider_failure(envelope)
     if record.exit_code:
         raise failure(
             ErrorCode.PROCESS_FAILED,
@@ -260,9 +371,10 @@ def analyze(
         )
     if record.telemetry is None:
         raise failure(ErrorCode.INVALID_RESPONSE, "Expected a JSON result envelope.")
-    if envelope.get("is_error") is True or envelope.get("subtype") != "success":
+    if other_model(options.model, envelope):
         raise failure(
-            ErrorCode.PROVIDER_ERROR, "The provider did not return a successful result."
+            ErrorCode.PROVIDER_ERROR,
+            "Claude Code reported a different model than the one requested.",
         )
     if envelope.get("is_error") is not False or not isinstance(
         envelope.get("structured_output"), dict

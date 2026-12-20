@@ -30,4 +30,11 @@ Subscription login avoids per-token API charges for personal analysis, but only 
 - **Standalone skill.** The learning skill stays usable interactively inside Claude Code or Codex, without KnowQuarry managing authentication or invoking either CLI. See [skill setup](../SKILL_SETUP.md).
 - **Build for today.** Only the single-source `analyze` path uses remote runtimes in this change. Weekly `run` with model runtimes comes in a later change, with tasks per run, no automatic retries and a stop on quota exhaustion.
 
+## Amendment, 2026-12-20
+
+- **Claude Code's own retries and model changes are turned off** where it documents a setting, and versions without those settings are refused. This makes "not retried automatically" true inside the CLI too, apart from the exceptions listed in the [adapter review](../CLAUDE_CODE_ADAPTER.md).
+- **Adapters declare their cache identity** instead of using their file's hash. Existing notes still match. A change that could alter results needs a new identity.
+
+Authentication is unchanged: Claude Code uses an explicit API key with a required budget.
+
 Sources: [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

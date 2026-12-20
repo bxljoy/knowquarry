@@ -163,7 +163,7 @@ Limits:
 
 - A batch holds up to 20 transcripts and runs one at a time, only from the terminal app and only while it is open.
 - Any provider failure or timeout stops the batch, even if it affects one transcript, because a stalled provider looks the same as a slow transcript.
-- Claude Code does not report usage limits separately, so they appear as a general provider failure.
+- In v0.3.0, Claude Code usage limits appear as a general provider failure. Later versions report them separately.
 - Usage for a call that was stopped or interrupted may already have been counted.
 - If KnowQuarry is killed, a provider call that has already started may finish on its own. Its result is not saved.
 - A continued batch keeps the settings it started with. Failed or stopped transcripts are sent again as a group, and only if chosen in the review.
