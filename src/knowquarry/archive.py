@@ -172,6 +172,11 @@ def youtube_asr(body):
             yield a, b, text, str(index) if part == 1 else f"{index}.{part}"
 
 
+def segment_id(position):
+    """The archived ID of the segment at this zero-based position."""
+    return f"s{position + 1:04}"
+
+
 def segments(raw, ext, normalizer=None):
     body = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not body or "\0" in body:
@@ -217,7 +222,7 @@ def segments(raw, ext, normalizer=None):
         seen.add(cue_id)
         rows.append(
             {
-                "id": f"s{i:04}",
+                "id": segment_id(i - 1),
                 "start_ms": a,
                 "end_ms": b,
                 "text": t,

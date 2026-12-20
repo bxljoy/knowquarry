@@ -2,6 +2,10 @@
 
 KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vMAJOR.MINOR.PATCH`; the package version is declared in `pyproject.toml`.
 
+## Unreleased
+
+- Search learning notes or all archived transcripts with `knowquarry search`. Results are ranked by relevance, link to the matching statement or timestamp, and can be filtered by channel and publication date. Search runs on your computer, without AI calls or changes to the workspace.
+
 ## [0.2.2]
 
 - Open the terminal interface on another workspace for one session with `knowquarry --workspace PATH`. The option was ignored before. Your saved settings keep their own workspace.

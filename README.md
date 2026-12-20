@@ -72,6 +72,23 @@ With Codex or Claude Code configured, **Analyze with AI** uses the saved model, 
 
 Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
+## Search your library
+
+Find material across everything you have saved. Search learning notes, or add `--in transcripts` to search every archived transcript, whether or not it has a note:
+
+```sh
+knowquarry search context engineering
+knowquarry search '"tool calls" latency' --in transcripts
+knowquarry search caching --in transcripts --channel 'CHANNEL NAME' --from 2026-11-01 --to 2026-11-30
+```
+
+- **Results** list the most relevant sources first, with up to three excerpts each. Note excerpts show their section and kind; transcript excerpts show their time. Add `--json` for structured output with segment IDs.
+- **Matching** ignores case and accents, and finds related English forms such as "agent" and "agents". Put a phrase in double quotes. If your words never appear in the same passage, sources containing all of them are listed separately.
+- **Notes** means the newest analysis of each source. Offline previews are not searched.
+- **Nothing leaves your computer.** Search makes no AI calls and changes no files. Sources with missing or damaged files are counted instead of silently skipped.
+
+Search needs SQLite's FTS5 feature, which standard Python builds include. `knowquarry doctor` shows whether it is available. See [ADR 0007](docs/adr/0007-search.md) for the design.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).

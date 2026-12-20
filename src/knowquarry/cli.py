@@ -8,12 +8,15 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from contextlib import closing
+from datetime import date
 from importlib import metadata
 from pathlib import Path
 
-from . import collection, config, weekly, youtube
+from . import collection, config, search, weekly, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
-from .archive import Failure, ingest
+from .archive import Failure, ingest, stamp
+from .note_render import HEADINGS
 
 
 def doctor(root, args):
@@ -29,6 +32,7 @@ def doctor(root, args):
             for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
         },
         "youtube": youtube.detect().as_dict(),
+        "search": search.available(),
     }
 
 
@@ -71,6 +75,98 @@ def scan_collect(root, args):
         )
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+def find(root, args):
+    scope = search.Scope(args.scope)
+    with closing(search.Index(root)) as index:
+        results = index.search(
+            scope,
+            " ".join(args.query),
+            channel=args.channel,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        )
+    return search_json(results) if args.json else search_text(scope, results)
+
+
+def search_json(results):
+    return {
+        "hint": results.hint or None,
+        "words_together": results.together,
+        "words_apart": results.apart,
+        "unknown_date": results.undated,
+        "unavailable": results.unavailable,
+        "results": [
+            {
+                "source_id": hit.source_id,
+                "title": hit.title,
+                "channel": hit.channel,
+                "published_on": hit.published_on and hit.published_on.isoformat(),
+                "note": hit.note and str(hit.note),
+                "words_together": hit.together,
+                "matches": [
+                    {
+                        "text": "".join(text for text, _ in match.snippet),
+                        "segments": match.segments,
+                        "start_ms": match.start_ms,
+                        "section": match.section,
+                        "kind": match.kind,
+                    }
+                    for match in hit.matches
+                ],
+            }
+            for hit in results.hits
+        ],
+    }
+
+
+def search_text(scope, results):
+    notes = scope is search.Scope.NOTES
+    label = "learning notes" if notes else "transcripts"
+    total = results.together + results.apart
+    lines = []
+    if results.hint:
+        lines.append(results.hint)
+    elif not total:
+        lines.append(f"No matches in {label}.")
+    else:
+        shown = len(results.hits)
+        more = f", showing the first {shown}" if shown < total else ""
+        lines.append(f"{total} matching {label}{more}")
+    apart = False
+    for number, hit in enumerate(results.hits, 1):
+        if not hit.together and not apart:
+            lines.extend(("", "Words found in separate passages"))
+            apart = True
+        details = [hit.channel]
+        if hit.published_on:
+            details.append(hit.published_on.isoformat())
+        if not notes:
+            details.append("Has note" if hit.note else "No note")
+        lines.extend(("", f"{number}. {hit.title}", "   " + " · ".join(details)))
+        for match in hit.matches:
+            text = "".join(piece for piece, _ in match.snippet)
+            place = (
+                f"{HEADINGS.get(match.section, match.section)} · {match.kind.replace('_', ' ')}"
+                if notes
+                else stamp(match.start_ms).split(".")[0] or match.segments[0]
+            )
+            lines.append(f"   [{place}] {text}")
+        lines.append(f"   {hit.source_id}")
+    for count, reason in (
+        (results.undated, "left out because the publication date is unknown"),
+        (
+            results.unavailable,
+            "could not be searched because files are missing or damaged",
+        ),
+    ):
+        if count:
+            lines.extend(("", f"{count} {label}: {reason}."))
+    if notes and not total and not results.hint:
+        lines.append("Add `--in transcripts` to search all archived transcripts.")
+    return "\n".join(lines)
 
 
 def interactive():
@@ -269,6 +365,34 @@ def main():
         help="Claude Code only: positive API budget passed to the CLI",
     )
     note.set_defaults(run=analyze)
+    finder = commands.add_parser(
+        "search",
+        help="Search learning notes or transcripts on this computer",
+        description=(
+            "Finds sources containing every word, most relevant first. Put a phrase in "
+            "double quotes inside the query. Offline: no model calls and no changes to "
+            "the workspace."
+        ),
+    )
+    finder.add_argument("query", nargs="+")
+    finder.add_argument(
+        "--in",
+        dest="scope",
+        choices=[scope.value for scope in search.Scope],
+        default=search.Scope.NOTES.value,
+        help="What to search (default: notes)",
+    )
+    finder.add_argument("--channel", help="Only this channel name")
+    for flag, name, text in (
+        ("--from", "since", "Published on or after YYYY-MM-DD"),
+        ("--to", "until", "Published on or before YYYY-MM-DD"),
+    ):
+        finder.add_argument(flag, dest=name, type=date.fromisoformat, help=text)
+    finder.add_argument(
+        "--limit", type=int, choices=range(1, 101), default=20, metavar="1-100"
+    )
+    finder.add_argument("--json", action="store_true", help="Print structured results")
+    finder.set_defaults(run=find)
     catalog = commands.add_parser(
         "discover", help="Queue sources from a local JSON catalog"
     )
@@ -322,8 +446,10 @@ def main():
         if args.workspace.is_symlink():
             raise Failure("Unsafe workspace path")
         root = args.workspace.resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        print(json.dumps(args.run(root, args)))
+        if args.run is not find:  # Searching never changes the workspace.
+            root.mkdir(parents=True, exist_ok=True)
+        result = args.run(root, args)
+        print(result if isinstance(result, str) else json.dumps(result))
     except Failure as exc:
         print(str(exc), file=sys.stderr)
         return 2
