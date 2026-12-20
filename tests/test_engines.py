@@ -453,11 +453,12 @@ def test_an_unsupported_saved_effort_has_to_be_chosen_again(bench, tmp_path):  #
     async def steps(app, pilot):
         (source,) = services.list_sources(bench.root)
         one = await opened(app, pilot, ConfirmAnalysis(source, cfg))
-        assert "Your saved effort, Max, isn't available" in text(app, "#effort-note")
-        app.screen.query_one("#consent-send", Button).press()
-        await pilot.pause()
-        assert "Choose an effort" in text(app, "#consent-error") and not one
+        assert "Your saved effort, Max, isn't available" in text(app, "#consent-status")
+        assert app.screen.query_one("#consent-send", Button).disabled and not one
         app.screen.query_one("#analysis-effort", Select).value = "low"
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         app.screen.query_one("#consent-send", Button).press()
         await pilot.pause()
         assert one[0].reasoning_effort == "low"

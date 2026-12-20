@@ -50,13 +50,12 @@ from . import (
 )
 from .archive import Failure
 from .batch_ui import PROBLEMS, Ask, BatchChanged, BatchScreen, Session, brief
+from .engines import MODEL_CUSTOM, MODEL_DEFAULT
 from .library_ui import LibraryScreen
 from .search_ui import SearchScreen
 from .subscriptions_ui import CollectionScreen, SubscriptionsScreen
 from .tools_ui import YouTubeSetupScreen, fully_ready, setup_label
 
-MODEL_DEFAULT = ""
-MODEL_CUSTOM = ":custom"
 LANGUAGES = [
     ("Same as the source", "source"),
     ("English", "en"),
@@ -512,25 +511,14 @@ class SetupScreen(Screen):
                 else facts.default_model
             )
         )
-        models = self.models if engine == "codex" and self.models else facts.models
-
-        def label(model, text):
-            return f"{text} (recommended)" if model == facts.default_model else text
-
-        options = (
-            []
-            if facts.default_model
-            else [(label(None, "Provider default"), MODEL_DEFAULT)]
+        options, value = engines.model_options(
+            engine, self.models if engine == "codex" else None, chosen
         )
-        options += [(label(model, model), model) for model in models]
-        if chosen and chosen not in (*models, MODEL_CUSTOM):
-            options.append((f"{chosen} (saved)", chosen))
-        options.append(("Custom model…", MODEL_CUSTOM))
         self.model_engine = engine
         if not same:
             custom.value = ""
         select.set_options(options)
-        select.value = chosen or facts.default_model or MODEL_DEFAULT
+        select.value = value
         self.model_changed()
         help_text = (
             "Codex reported these models. Availability can vary by plan or workspace."

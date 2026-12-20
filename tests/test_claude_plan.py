@@ -244,7 +244,8 @@ def test_a_batch_stops_at_a_limit_and_continues_after_review(fake, library):
     # A paused batch can't continue once the sign-in changes to an API key.
     fake.set(auth=signed_in(authMethod="api_key"))
     other = replace(SETTINGS, reasoning_effort="high")
-    done = batch.run(root, batch.review(root, ids, other), authorized=True)
+    reviewed = batch.review(root, ids, other, batch.Policy.CURRENT)
+    done = batch.run(root, reviewed, authorized=True)
     assert (done.state, done.code) == ("paused", ErrorCode.AUTH_MISMATCH)
     assert len(fake.sent) == 4
 

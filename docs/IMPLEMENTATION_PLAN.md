@@ -203,7 +203,9 @@ A direct API runtime is not included.
 - [x] Account details removed from kept error text (PR #50).
 - [x] Claude Code API-key mode removed, with existing notes, caches and batch files unchanged. Its live check is dropped.
 - [x] Claude Code with the user's Claude plan (PR #52), checked offline.
-- [ ] Maintainer's hands-on check and one real analysis, with the [live check](CLAUDE_CODE_ADAPTER.md#check-it-with-your-own-plan).
+- [x] Maintainer's hands-on check and real analyses, with the [live check](CLAUDE_CODE_ADAPTER.md#check-it-with-your-own-plan).
+- [x] Engine, model and effort for one analysis or batch, and batches that only fill in missing notes ([ADR 0008](adr/0008-batch-analysis.md)).
+- [ ] Maintainer's hands-on check of the review screens.
 - [ ] **Release gate:** decide separately whether to publish this, given the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
 ## Suggested first coding session

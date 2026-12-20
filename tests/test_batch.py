@@ -233,7 +233,9 @@ def test_existing_notes_are_reused_without_a_call(bench):
     with pytest.raises(Failure, match="Nothing"):
         bench.run(bench.review(ids))
     other = replace(bench.settings, output_language="de")
-    assert len(batch.review(bench.root, ids, other).send) == 3
+    assert not batch.review(bench.root, ids, other).send
+    again = batch.review(bench.root, ids, other, batch.Policy.CURRENT)
+    assert len(again.send) == 3 and all(item.noted for item in again.send)
 
 
 def test_note_saved_after_the_review_is_reused(bench):
