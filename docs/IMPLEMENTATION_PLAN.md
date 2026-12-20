@@ -210,7 +210,7 @@ A direct API runtime is not included.
 - [x] Offline preview, weekly queue and their commands removed ([ADR 0004](adr/0004-weekly-workflow.md)).
 - [x] Maintainer's hands-on check of the review screens and of using the app without an engine (XIA-89, XIA-92, XIA-93).
 - [x] Prepare the version, changelog, [release notes](RELEASE_NOTES_0.4.0.md) and documentation; complete the offline, packaging, clean-install and upgrade checks.
-- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Publishing has to weigh the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
+- [x] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2026-12-20. The maintainer weighed the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
