@@ -35,7 +35,7 @@ Each uncached attempt writes `.knowquarry/codex/run-*/run.json` in the workspace
 - final state, exit code and local wall time;
 - the token usage the event stream reports, summed over `turn.completed` events, and the number of turns.
 
-`cost_usd` is always `null`: the CLI reports no cost, and KnowQuarry never estimates one. A provider error message is kept, capped at 500 characters with any API key redacted. A usage or rate limit fails with `quota_exhausted`. The exact wording of OpenAI's limit errors is not documented, so other errors are reported as `process_failed` or `provider_error` with that message. Failed runs keep up to 8 KiB of redacted stderr in `stderr.txt`.
+`cost_usd` is always `null`: the CLI reports no cost, and KnowQuarry never estimates one. A provider error message is kept, capped at 500 characters with any API key, email address and account or organization ID removed. Names have no recognizable form and can remain. A usage or rate limit fails with `quota_exhausted`. The exact wording of OpenAI's limit errors is not documented, so other errors are reported as `process_failed` or `provider_error` with that message. Failed runs keep up to 8 KiB of redacted stderr in `stderr.txt`.
 
 ## Offline evidence
 

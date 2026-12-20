@@ -22,6 +22,16 @@ STDERR_LIMIT = 8192
 VERSION_TIMEOUT = 30
 CANCEL_POLL = 0.2
 MODEL_IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}")
+# Account details that a provider's CLI may print. Names have no recognizable form.
+EMAIL = re.compile(
+    r"[\w.+%-]{1,64}(?:@|%40)[\w-]{1,63}(?:\.[\w-]{1,63})*\.[a-zA-Z]{2,63}"
+)
+ACCOUNT_ID = re.compile(
+    r"\b(?:org|user|acct|account|proj)[-_][A-Za-z0-9_-]{8,}"
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+CUT_WORD = re.compile(r"[\w.+%@-]{1,254}\Z")
 VERSION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,79}")
 
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -92,6 +102,18 @@ def redact(raw: bytes, secret: bytes, limit: int) -> tuple[bytes, bool]:
         offset = match + len(secret)
     redacted.extend(raw[offset:end])
     return bytes(redacted[:limit]), len(raw) > limit or len(redacted) > limit
+
+
+def without_account_details(raw: bytes, limit: int, cut=False) -> bytes:
+    """Remove email addresses and account IDs from text that already has no secret.
+
+    If the text was cut, its last word may be part of one, so that word is dropped.
+    """
+    text = raw.decode(errors="replace")
+    if cut:
+        text = CUT_WORD.sub("", text)
+    text = ACCOUNT_ID.sub("[ID]", EMAIL.sub("[EMAIL]", text))
+    return text.encode()[:limit]
 
 
 @dataclass
@@ -301,7 +323,11 @@ def record_run(
         raise error from None
     finally:
         if state != "published" and record.stderr:
-            (directory / "stderr.txt").write_bytes(record.stderr)
+            (directory / "stderr.txt").write_bytes(
+                without_account_details(
+                    record.stderr, record.stderr_limit, record.stderr_truncated
+                )
+            )
         write_record(
             state,
             local_wall_ms=round((monotonic() - started) * 1000),

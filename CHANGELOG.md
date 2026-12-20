@@ -11,6 +11,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 - Report Claude Code usage limits and refused API keys as such, for single analyses and batches.
 - Continue a batch after one malformed Claude Code answer. Two unusable results in a row still stop it.
 - Reject a Claude result if an exact model was requested and another one was used.
+- Remove email addresses and account or organization IDs from the error text kept for failed Codex and Claude Code runs. API keys were already removed.
 - Keep reusing existing notes when the code that runs Codex or Claude Code changes without affecting results.
 
 ## [0.3.0]
