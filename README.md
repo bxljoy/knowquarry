@@ -2,7 +2,7 @@
 
 KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Collecting, reading and searching work without AI. Using Codex or Claude Code is optional, and nothing is sent until you confirm the exact transcripts.
 
-**v0.3.0** adds [search](#search-your-library) across notes and transcripts, and [analysis of several transcripts](#analyze-several-transcripts) after one review. **v0.2.2** fixed `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
+**v0.4.0** adds Claude Code with your own [Claude plan](#3-choose-an-ai-engine-optional), lets you choose the engine for each analysis, fills in only missing notes in batches, and removes the offline preview and weekly queue. **v0.3.0** added [search](#search-your-library) across notes and transcripts, and [analysis of several transcripts](#analyze-several-transcripts) after one review. **v0.2.2** fixed `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
 ## Quick start
 
@@ -14,7 +14,7 @@ On macOS or Linux with Python 3.11 or newer:
 uv tool install knowquarry
 ```
 
-To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.3.0'`. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.3.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
+To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.4.0'`. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.4.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
 
 **Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts and notes. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 
@@ -44,8 +44,6 @@ KnowQuarry runs the official command-line tool on your computer. It never instal
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
 - **Claude Code** needs a Claude Pro or Max sign-in, checked before every analysis. KnowQuarry doesn't pass your Anthropic API keys or Claude Code settings to it, so it can't fall back to API billing. The API-key mode of v0.3.0 and earlier was removed: its notes stay readable, and you choose an engine again in Settings.
 - **Claude plan terms:** Anthropic has not reviewed or endorsed this use. Its [terms](https://code.claude.com/docs/en/legal-and-compliance) allow you to sign in to the unmodified Claude Code with your own plan, but restrict what other products may do with plan sign-ins. Read them and decide for yourself. See [ADR 0005](docs/adr/0005-runtime-authentication.md).
-
-These details describe the current code, which is ahead of v0.3.0. See what is [unreleased](CHANGELOG.md#unreleased).
 
 ### 4. Add YouTube support (optional)
 

@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+## [0.4.0]
+
 - **Claude Code now uses your own Claude plan (Pro or Max)** through the official Claude Code on your computer, the same way Codex uses ChatGPT. Choose it in setup or Settings. New setups start with Claude Opus 5.5 at Medium effort. Your sign-in is checked before every analysis, and an API key is never used. Anthropic has not endorsed this use; see [billing and limits](README.md#3-choose-an-ai-engine-optional). **Downgrade:** version 0.3.0 and older can't read a configuration that uses it.
 - **Removed: running Claude Code with an API key.**
   - Your existing notes, caches and run records are kept and stay readable.
@@ -21,6 +23,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 - See whether the chosen engine is ready before you send anything, with the same provider, sign-in, model, effort and billing details for single analyses and batches. `knowquarry doctor` reports the engines under `analysis_engines`. KnowQuarry never switches engines by itself.
 - Remove email addresses and account or organization IDs from the error text kept for failed Codex runs. API keys were already removed.
 - Keep reusing existing notes when the code that runs an engine changes without affecting results.
+
+**Upgrade:** Back up your workspace first. Upgrading changes no file in the workspace: notes, evidence, caches, transcripts, old previews, queue records and paused batches are kept as they are. 0.3.0 can still open the workspace afterwards, but not settings that use Claude Code with your plan or a non-recommended saved effort, and it can't continue a batch started with Claude Code with your plan. See the [release notes](docs/RELEASE_NOTES_0.4.0.md).
 
 ## [0.3.0]
 
@@ -60,6 +64,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 Initial local-first preview. Archive authorized local transcripts, preserve raw bytes and stable segment IDs, generate deterministic mock previews, and validate citations in structured study notes. A manual SQLite-backed weekly queue produces a reading index. The wheel includes the standalone learning skill and profiles.
 
+[0.4.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.3.0
 [0.2.2]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.2
 [0.2.1]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.1

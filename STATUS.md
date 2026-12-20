@@ -1,3 +1,13 @@
+# v0.4.0 · release preparation
+
+**v0.4.0 is prepared, not released.** It contains:
+
+- **Claude Code with the user's Claude plan** ([PR #51](https://github.com/bxljoy/knowquarry/pull/51), [PR #52](https://github.com/bxljoy/knowquarry/pull/52)), replacing the API-key mode, after the shared engine settings and safer adapter ([PR #47](https://github.com/bxljoy/knowquarry/pull/47) to [PR #50](https://github.com/bxljoy/knowquarry/pull/50)). See [ADR 0005](docs/adr/0005-runtime-authentication.md).
+- **Engine, model and effort for each analysis, and batches that fill in missing notes** ([PR #53](https://github.com/bxljoy/knowquarry/pull/53)). See [ADR 0008](docs/adr/0008-batch-analysis.md).
+- **The offline preview and weekly queue removed**, with use without an engine ([PR #54](https://github.com/bxljoy/knowquarry/pull/54)). See [ADR 0004](docs/adr/0004-weekly-workflow.md).
+
+The maintainer's hands-on checks of all three passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged, and no migration runs. Publishing needs separate approval and has to weigh the open question about Anthropic's terms. See the [release notes](docs/RELEASE_NOTES_0.4.0.md).
+
 # v0.3.0 · released
 
 **v0.3.0 was published on 2026-12-20** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.3.0) and [PyPI](https://pypi.org/project/knowquarry/0.3.0/). It adds two features:
