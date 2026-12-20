@@ -14,7 +14,7 @@ On macOS or Linux with Python 3.11 or newer:
 uv tool install knowquarry
 ```
 
-To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.3.0'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.3.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
+To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.3.0'`. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.3.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
 
 **Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts, notes and weekly jobs. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 

@@ -146,7 +146,7 @@ Scope is frozen: Global Knowledge Search and Batch AI Analysis. Command-line bat
 - [x] Global Knowledge Search (PR #39, PR #40), with the maintainer's hands-on check.
 - [x] Batch AI Analysis ([ADR 0008](adr/0008-batch-analysis.md)): core (PR #43) and terminal screens (PR #44), with the maintainer's hands-on check.
 - [x] Prepare the version, changelog, release notes and documentation; complete the offline, packaging, clean-install and upgrade checks.
-- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment.
+- [x] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2026-12-20.
 
 ### Batch AI Analysis
 
