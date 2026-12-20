@@ -277,6 +277,29 @@ def test_the_app_stays_usable_while_a_batch_runs(bench, make):  # noqa: F811
     play(app, steps)
 
 
+def test_progress_that_arrives_while_a_screen_opens(bench, make):  # noqa: F811
+    ids = bench.add("a", "b")
+    bench.plan(a="wait")
+    app = make()
+
+    async def steps(app, pilot):
+        app.start_batch(bench.root, bench.review(ids))
+        await until(pilot, lambda: bench.calls == ["a"])
+        opening = app.push_screen(BatchScreen(app.config))
+        app.on_batch_changed()  # Not mounted yet, so it must be left alone.
+        await opening
+        # Even if a message is missed, the screen catches up by itself.
+        app.screen.batch_changed = lambda: None
+        (bench.base / "go").touch()
+        await until(pilot, lambda: not app.batch_running)
+        assert "Analyzing" in shown_states(app)
+        del app.screen.batch_changed
+        await until(pilot, lambda: shown_states(app) == ["Completed", "Completed"])
+        assert "Batch finished." in text(app, "#batch-summary")
+
+    play(app, steps)
+
+
 def test_continue_needs_a_new_review_after_a_restart(bench, make):  # noqa: F811
     ids = bench.add("a", "b", "c")
     bench.plan(b="quota")

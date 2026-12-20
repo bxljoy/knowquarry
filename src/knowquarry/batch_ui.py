@@ -556,6 +556,7 @@ class BatchScreen(Screen):
         self.elsewhere = False
         self.titles = {}
         self.message = ""
+        self.read = None  # What the list on screen was drawn from.
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -593,8 +594,17 @@ class BatchScreen(Screen):
     def running(self):
         return self.session is not None and self.session.running
 
+    def latest(self):
+        session = self.session
+        if session is None:
+            return None
+        current = session.batch
+        return current and (current.id, current.revision), session.running
+
     def tick(self):
-        if self.running:
+        if self.read != self.latest():
+            self.batch_changed()
+        elif self.running:
             self.show_summary()
         elif self.elsewhere:
             self.batch_changed()
@@ -602,6 +612,7 @@ class BatchScreen(Screen):
     def batch_changed(self):
         """Read the current state again: from this app's batch, or from disk."""
         self.elsewhere = False
+        self.read = self.latest()
         if self.running:
             self.batch = self.session.batch
         else:

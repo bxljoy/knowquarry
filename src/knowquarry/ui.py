@@ -892,7 +892,8 @@ class KnowQuarryApp(App):
             self.exit()
             return
         for screen in self.screen_stack:
-            if hasattr(screen, "batch_changed"):
+            # One still being built reads the current state when it is mounted.
+            if screen.is_mounted and hasattr(screen, "batch_changed"):
                 screen.batch_changed()
         if (
             session is not None
