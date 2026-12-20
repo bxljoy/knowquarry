@@ -36,7 +36,9 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [ ] **V1 gate:** freeze held-out annotations and run independent human review and learning checks.
 - [ ] **Conditional:** evaluate evidence-first C only if a measured single-pass failure justifies another model stage.
 
-## Phase 3 — durable weekly workflow · local slice approved
+## Phase 3 — durable weekly workflow · local slice approved, later retired
+
+The local queue and its commands were removed on 2026-12-20 ([ADR 0004](adr/0004-weekly-workflow.md)). The list below is history; the open items are not planned in this form.
 
 - [x] Add a versioned SQLite queue, stable source IDs, catalog rediscovery, unresolved dates, locking and bounded retry.
 - [x] Implement `run`, `status`, `retry` and `digest` with repeat-run, late-arrival and interruption recovery tests. Current job identity is source plus profile. [Phase 3 evidence](PHASE_3.md)
@@ -205,7 +207,8 @@ A direct API runtime is not included.
 - [x] Claude Code with the user's Claude plan (PR #52), checked offline.
 - [x] Maintainer's hands-on check and real analyses, with the [live check](CLAUDE_CODE_ADAPTER.md#check-it-with-your-own-plan).
 - [x] Engine, model and effort for one analysis or batch, and batches that only fill in missing notes ([ADR 0008](adr/0008-batch-analysis.md)).
-- [ ] Maintainer's hands-on check of the review screens.
+- [x] Offline preview, weekly queue and their commands removed ([ADR 0004](adr/0004-weekly-workflow.md)).
+- [ ] Maintainer's hands-on check of the review screens and of using the app without an engine.
 - [ ] **Release gate:** decide separately whether to publish this, given the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
 ## Suggested first coding session

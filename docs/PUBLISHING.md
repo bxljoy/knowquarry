@@ -29,7 +29,7 @@ wheel=$(uv run --no-project --python 3.12 python .github/scripts/release.py veri
 .github/scripts/clean-install.sh "$out/smoke" 3.12 "$wheel"
 ```
 
-The clean install checks the installed `SKILL.md`, note contract and both profiles byte-for-byte, exercises the Python-defined provider schemas and generated configuration, and replays the offline weekly demo. Normal CI also runs the positive and negative release validation cases in `tests/test_release.py`.
+The clean install checks the installed `SKILL.md`, note contract and both profiles byte-for-byte, exercises the Python-defined provider schemas and generated configuration, and runs the offline demo. Normal CI also runs the positive and negative release validation cases in `tests/test_release.py`.
 
 ## Recover from failure
 

@@ -16,7 +16,7 @@ from .archive import Failure
 from .runtime import EFFORT_LEVELS
 
 VERSION = 1
-RUNTIMES = ("codex", "claude-plan", "mock", "claude-code")
+RUNTIMES = ("codex", "claude-plan", "claude-code")
 NOTE_EDITORS = ("system", "cursor", "vscode")
 PROFILES = ("general", "ai-engineering")
 DEFAULT_TIMEOUT = 600
@@ -42,7 +42,7 @@ def path():
 @dataclass(frozen=True)
 class Config:
     workspace: Path
-    runtime: str = "mock"
+    runtime: str | None = None  # None: no AI engine is set up.
     model: str | None = None
     profile: str = "general"
     output_language: str = "source"
@@ -56,7 +56,7 @@ class Config:
     def __post_init__(self):
         if not isinstance(self.workspace, Path) or not self.workspace.is_absolute():
             raise ConfigError("Workspace must be an absolute path")
-        if self.runtime not in RUNTIMES:
+        if self.runtime not in (None, *RUNTIMES):
             raise ConfigError("Unknown runtime in configuration")
         if self.model is not None and not (
             isinstance(self.model, str) and MODEL.fullmatch(self.model)
@@ -99,8 +99,9 @@ def dumps(config):
         f"workspace = {_string(str(data['workspace']))}",
         "",
         "[analysis]",
-        f"runtime = {_string(data['runtime'])}",
     ]
+    if data["runtime"] is not None:
+        lines.append(f"runtime = {_string(data['runtime'])}")
     if data["model"] is not None:
         lines.append(f"model = {_string(data['model'])}")
     if data["reasoning_effort"] is not None:
@@ -148,6 +149,9 @@ def parse(text):
         or not isinstance(data.get("workspace"), str)
     ):
         raise ConfigError("Unsupported or unknown configuration fields")
+    if analysis.get("runtime") == "mock":
+        # The removed offline preview. It never sent anything, and neither does None.
+        analysis = {key: analysis[key] for key in analysis if key != "runtime"}
     try:
         return Config(
             workspace=Path(data["workspace"]).expanduser(),

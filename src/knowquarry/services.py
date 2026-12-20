@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_plan, codex, collection, engines, library_data, weekly, youtube
+from . import claude_plan, codex, collection, engines, library_data, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 from .languages import language_key
@@ -65,7 +65,7 @@ class AnalysisRequest:
     source_id: str
     profile: str
     timeout: float
-    provider: str = "mock"
+    provider: str
     model: str | None = None
     output_language: str = "source"
     max_budget_usd: float | None = None
@@ -124,28 +124,6 @@ class PublishedNote:
     path: Path
     coverage: str
     runtime: str
-
-
-@dataclass(frozen=True)
-class QueueJob:
-    source_id: str
-    title: str
-    profile: str
-    published_on: str | None
-    state: str
-    attempts: int
-    retry_after: int | None
-    error: str | None
-    note: Path | None
-    note_missing: bool
-
-    @property
-    def key(self):
-        return self.source_id, self.profile
-
-    @property
-    def can_requeue(self):
-        return self.state in ("failed", "retry_pending")
 
 
 @dataclass(frozen=True)
@@ -342,7 +320,9 @@ def list_sources(workspace):
     if not local.exists():
         return []
     latest = {}
-    for note in recent_notes(root, limit=None):
+    notes = recent_notes(root, limit=None)
+    # An old offline preview is shown only where there is no real note.
+    for note in sorted(notes, key=lambda note: note.runtime == engines.PREVIEW):
         latest.setdefault(note.path.parent.parent.name, note)
     sources = []
     for folder in local.iterdir():
@@ -405,43 +385,6 @@ def analyze_source(workspace, request: AnalysisRequest):
         outcome["coverage"],
         outcome["runtime"],
     )
-
-
-def queue_jobs(workspace):
-    root = workspace_root(workspace)
-    try:
-        rows = weekly.snapshot(root)
-    except sqlite3.Error:
-        raise Failure("Could not read the weekly queue. Try refreshing.") from None
-    jobs = []
-    for row in rows:
-        note = None
-        if row["note"]:
-            try:
-                path = weekly.job_note_path(root, row["source_id"], row["note"])
-                if path.is_file():
-                    note = path
-            except (Failure, OSError):
-                pass  # An unavailable note should not hide the rest of the queue.
-        jobs.append(
-            QueueJob(
-                **(
-                    row
-                    | {"note": note, "note_missing": bool(row["note"] and note is None)}
-                )
-            )
-        )
-    return jobs
-
-
-def requeue_source(workspace, source_id: str):
-    """Reset local weekly jobs for one source. Never execute them here."""
-    if not source_id:
-        raise Failure("Choose a source to requeue")
-    try:
-        return weekly.requeue(workspace_root(workspace), source_id)
-    except sqlite3.Error:
-        raise Failure("Could not requeue jobs. Try refreshing.") from None
 
 
 def note_path(workspace, path):

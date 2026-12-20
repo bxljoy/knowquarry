@@ -11,7 +11,7 @@ on:
       - .github/scripts/**
       - .github/release-build-constraints.txt
       - tests/test_release.py
-      - examples/local-week.sh
+      - examples/local-library.sh
       - CHANGELOG.md
       - LICENSE
       - README.md

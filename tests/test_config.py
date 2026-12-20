@@ -185,11 +185,10 @@ def test_workspace_falls_back_to_config_only(tmp_path):
     result = run_cli(tmp_path, "import", str(source))
     assert result.returncode == 0, result.stderr
     assert (configured / "sources" / "local").is_dir()
-    # A saved remote runtime never authorizes remote analysis: the CLI default stays mock.
+    # A saved engine never authorizes an analysis: the command needs its own choice.
     key = __import__("json").loads(result.stdout)["source_id"]
     result = run_cli(tmp_path, "analyze", key)
-    assert result.returncode == 0, result.stderr
-    assert '"runtime": "mock"' in result.stdout
+    assert result.returncode == 2 and "Nothing was sent" in result.stderr
     assert not (configured / ".knowquarry").exists()
     # An explicit flag wins.
     other = tmp_path / "flag"

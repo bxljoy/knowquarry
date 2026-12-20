@@ -785,11 +785,16 @@ class BatchScreen(Screen):
 
 
 def open_batch(app, config):
-    """Go to the unfinished batch, or choose transcripts for a new one."""
+    """Go to the unfinished batch, or choose transcripts for a new one.
+
+    False if a new one would need an AI engine and none is set up.
+    """
     session = app.batch_for(config.workspace)
     if (session and session.running) or batch.saved(config.workspace).batch:
         app.push_screen(BatchScreen(config))
-        return
+        return True
+    if config.runtime is None:
+        return False
     candidates = batch.candidates(config.workspace)
 
     def review(ids):
@@ -802,3 +807,4 @@ def open_batch(app, config):
             app.push_screen(BatchScreen(config))
 
     app.push_screen(ChooseBatch(candidates), review)
+    return True

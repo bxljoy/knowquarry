@@ -17,7 +17,7 @@ from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
-from . import note_access, services, transcript_view
+from . import engines, note_access, services, transcript_view
 from .archive import Failure, inside, segment_id, stamp
 from .note_render import HEADINGS
 
@@ -316,7 +316,7 @@ class Index:
             _, _, _, metadata, manifest, candidate, _ = note_access.note_assets(
                 self.workspace, path
             )
-            if manifest["runtime"] == "mock":
+            if manifest["runtime"] == engines.PREVIEW:
                 continue
             self._describe(entry, metadata)
             entry.note = path
@@ -471,7 +471,7 @@ class Index:
     def _note(self, key):
         root = services.workspace_root(self.workspace)
         for note in services.recent_notes(root, limit=None, source_key=key):
-            if note.runtime != "mock":
+            if note.runtime != engines.PREVIEW:
                 return note.path
         return None
 

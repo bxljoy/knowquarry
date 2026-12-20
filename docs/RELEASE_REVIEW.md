@@ -16,7 +16,7 @@ flowchart LR
   E --> H
 ```
 
-The [synthetic weekly demo](../examples/local-week.sh) exercises discovery, mock analysis, Markdown output and a repeat run. The [standalone skill guide](SKILL_SETUP.md) covers installation and removal. The CLI works on trusted local workspaces. Use a single writer. SHA-256 checks detect accidental changes to archived files. For installation from source, see the [README](../README.md). To remove the installed command from its virtual environment, run `python -m pip uninstall knowquarry`. User-created workspaces are separate from the installed package.
+The synthetic weekly demo, since removed with the queue, exercised discovery, mock analysis, Markdown output and a repeat run. The [standalone skill guide](SKILL_SETUP.md) covers installation and removal. The CLI works on trusted local workspaces. Use a single writer. SHA-256 checks detect accidental changes to archived files. For installation from source, see the [README](../README.md). To remove the installed command from its virtual environment, run `python -m pip uninstall knowquarry`. User-created workspaces are separate from the installed package.
 
 ## Compatibility and release verification
 

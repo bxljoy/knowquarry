@@ -1,8 +1,5 @@
 import json
 import re
-import subprocess
-import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,25 +73,6 @@ class Settings:
             raise Failure("Invalid profile or timeout")
 
 
-def mock(request, timeout):
-    with tempfile.TemporaryDirectory() as task:
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-I", PACKAGE / "mock.py"],
-                input=request,
-                capture_output=True,
-                check=False,
-                cwd=task,
-                env={"HOME": task},
-                timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            raise Failure("Runtime timeout") from None
-        if proc.returncode:
-            raise Failure("Mock runtime failed")
-        return json.loads(proc.stdout)
-
-
 def source_context(meta):
     """Caption metadata the model may use to judge transcript reliability. Nothing else."""
     language = meta.get("language")
@@ -110,10 +88,12 @@ def source_context(meta):
 
 
 def analyze(root, args):
-    adapter = RUNTIMES.get(args.provider) if args.candidate is None else None
-    if adapter is None:
+    if args.candidate is not None:
         with runtime.exclusive_run(root, "Analysis"):
             return _analyze(root, args, None, None)
+    adapter = RUNTIMES.get(args.provider)
+    if adapter is None:
+        raise Failure("Choose an AI engine first. Nothing was sent.")
     if adapter.UNAVAILABLE:
         raise adapter.failure(
             runtime.ErrorCode.ENGINE_UNAVAILABLE,
@@ -196,9 +176,7 @@ def prepare(root, args, adapter, options):
         # Historical key field: changing presentation must not invalidate inference.
         "renderer_version": 1,
         "response_sha256": digest(response) if response is not None else None,
-        "worker_sha256": digest((PACKAGE / "mock.py").read_bytes())
-        if response is None
-        else None,
+        "worker_sha256": None,
         "metadata_sha256": digest(encode(meta)),
     }
     if adapter:
@@ -226,29 +204,25 @@ def _analyze(root, args, adapter, options):
     if (stored := prepared.cached()) is not None:
         return stored
     if prepared.response is not None:
-        candidate = json.loads(prepared.response)
-    elif adapter:
-        with runtime.record_run(
-            root,
-            args.provider,
-            prepared.target.name,
-            args.source_id,
-            options.details(),
-            options.empty_telemetry(),
-            getattr(args, "cancel", None),
-        ) as run:
-            candidate = adapter.analyze(
-                options,
-                prepared.profile,
-                prepared.skill,
-                prepared.context,
-                args.timeout,
-                run,
-            )
-            return _save(*parts, candidate)
-    else:
-        candidate = mock(prepared.request, args.timeout)
-    return _save(*parts, candidate)
+        return _save(*parts, json.loads(prepared.response))
+    with runtime.record_run(
+        root,
+        args.provider,
+        prepared.target.name,
+        args.source_id,
+        options.details(),
+        options.empty_telemetry(),
+        getattr(args, "cancel", None),
+    ) as run:
+        candidate = adapter.analyze(
+            options,
+            prepared.profile,
+            prepared.skill,
+            prepared.context,
+            args.timeout,
+            run,
+        )
+        return _save(*parts, candidate)
 
 
 def _save(target, meta, rows, manifest, candidate):
@@ -257,7 +231,7 @@ def _save(target, meta, rows, manifest, candidate):
         report = validate(candidate, meta["source_id"], rows)
     except Failure as exc:
         raise ResultRejected(str(exc)) from None
-    note = learning_note(meta, candidate, preview=runtime_name == "mock").encode()
+    note = learning_note(meta, candidate).encode()
     publish(
         target,
         {

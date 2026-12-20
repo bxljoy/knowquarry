@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
+import legacy
 import pytest
 
 from knowquarry import archive, collection, services, weekly, youtube
@@ -654,7 +655,7 @@ def test_channel_collection_filters_and_never_uses_analyzed_queue(tmp_path, fake
     assert result["reasons"]["shorts_status_unknown"] == 1
     assert result["reasons"]["publication_date_unknown"] == 1
     assert result["remaining"] == 2
-    assert weekly.snapshot(root) == [] and not (root / "analyses").exists()
+    assert legacy.jobs(root) == [] and not (root / "analyses").exists()
     saved = next((root / "sources" / "local").iterdir())
     assert (saved / "original.vtt").read_text().startswith(MANUAL.rstrip())
     requests = [
@@ -806,7 +807,7 @@ def test_collection_cli_subscription_migration_leaves_existing_queue(tmp_path, f
     assert denied.returncode == 2 and "Confirm permission" in denied.stderr
     result = command("collect", "--allow-collection", "--discovery-only")
     assert result.returncode == 0 and json.loads(result.stdout)["subscriptions"] == 1
-    assert weekly.snapshot(root)[0]["title"] == "Keep me"
+    assert legacy.jobs(root)[0]["title"] == "Keep me"
     assert command("unsubscribe", "@example").returncode == 0
     assert json.loads(command("subscriptions").stdout) == {"subscriptions": []}
 

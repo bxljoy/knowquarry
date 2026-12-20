@@ -1,8 +1,10 @@
 import json
+from types import SimpleNamespace
 
 import pytest
+from legacy import extracts, preview
 
-from knowquarry import archive, note_access, services
+from knowquarry import analysis, archive, note_access, services
 from knowquarry.analysis import RUNTIMES
 
 
@@ -16,10 +18,7 @@ def saved_note(tmp_path):
     source_id = services.import_file(
         root, services.ImportRequest(transcript, origin="https://example.test/talk")
     )
-    note = services.analyze_source(
-        root, services.AnalysisRequest(source_id, "general", 10)
-    )
-    return root, note.path, source_id
+    return root, preview(root, source_id), source_id
 
 
 def republish_legacy_text(note):
@@ -70,17 +69,21 @@ def test_legacy_note_reads_without_inference_or_writes(tmp_path, monkeypatch):
 
 
 def test_legacy_renderer_does_not_invalidate_analysis_key(tmp_path, monkeypatch):
-    root, note, source = saved_note(tmp_path)
+    root, _, source = saved_note(tmp_path)
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps(extracts(root, source)))
+    request = SimpleNamespace(
+        source_id=source, profile="general", timeout=10, candidate=result
+    )
+    note = services.analyze_source(root, request).path
     legacy = republish_legacy_text(note)
 
     def forbidden(*args, **kwargs):
-        pytest.fail("A renderer-only change must not rerun inference")
+        pytest.fail("A renderer-only change must not publish again")
 
-    monkeypatch.setattr("knowquarry.analysis.mock", forbidden)
-    result = services.analyze_source(
-        root, services.AnalysisRequest(source, "general", 10)
-    )
-    assert result.path == note and result.path.read_text() == legacy
+    monkeypatch.setattr(analysis, "publish", forbidden)
+    assert services.analyze_source(root, request).path == note
+    assert note.read_text() == legacy
 
 
 def test_evaluation_records_require_an_exact_analysis_match():

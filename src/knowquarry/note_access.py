@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import resources
+from . import engines, resources
 from .archive import Failure, bounded, checked_bundle, digest, inside
 from .note_render import evidence_text, learning_note, source_url
 from .services import note_path, workspace_root
@@ -44,7 +44,7 @@ def reading(workspace, path):
     if digest(bounded(original)) != key:
         raise Failure("Original transcript integrity check failed")
     return Reading(
-        learning_note(meta, candidate, preview=manifest["runtime"] == "mock"),
+        learning_note(meta, candidate, preview=manifest["runtime"] == engines.PREVIEW),
         original,
         source_url(meta.get("origin")),
     )

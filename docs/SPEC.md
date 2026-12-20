@@ -30,7 +30,7 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 
 ## Proposed CLI (partly implemented)
 
-Implemented: `doctor`, `import`, `analyze`, `discover` (local catalog), `status`, `retry`, `run`, `digest`. `setup` and the no-argument interactive entry arrive in M1. The remainder follows the [UX roadmap](UX_PROPOSAL.md#phased-plan).
+Implemented: `setup`, `ui`, `doctor`, `import`, `acquire`, `subscribe`, `subscriptions`, `unsubscribe`, `collect`, `analyze` and `search`. The local queue commands `discover`, `status`, `retry`, `run` and `digest` were retired ([ADR 0004](adr/0004-weekly-workflow.md)), so those in the list below are proposals again. The remainder follows the [UX roadmap](UX_PROPOSAL.md#phased-plan).
 ```
 knowquarry init
 knowquarry doctor
@@ -103,6 +103,8 @@ Versioned YAML: name, domain, expertise, background, interests, output_language,
 Distinguish source claims, explanations, background knowledge from outside the source, inferences and unverified assumptions. When captions are automated, acknowledge possible transcription errors in names and specialised terms. Correct clear ASR errors only in an explicitly derived note or correction log; retain original wording and segment ID for uncertain changes. Missing slide/code details are unknown, not invented. External fact-checking is opt-in and out of default V1; label claims as unverified when appropriate.
 
 ## Weekly digest
+Not implemented. The local index of the retired queue was removed; a digest of real notes is future work.
+
 Local calendar week (ISO week, configured timezone) with published-date membership, generated-at time and coverage. List discovered, completed, partial, missing captions, deferred and failed items. Each recommendation links to note/source and explains why. Distinguish patterns among processed sources from broader real-world trends. Regeneration after late completion updates same week with revision metadata. Empty weeks are valid.
 
 ## Nonfunctional requirements

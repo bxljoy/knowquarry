@@ -10,6 +10,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from legacy import preview
 
 from knowquarry import archive, batch, resources, search, services
 from knowquarry.archive import Failure
@@ -539,9 +540,7 @@ def test_looking_at_a_workspace_without_batches_changes_nothing(bench):
 def test_candidates_and_past_usage(bench):
     ids = bench.add("a", "b", "c")
     bench.run(bench.review(ids[:1]))
-    services.analyze_source(  # An offline preview is not an analysis.
-        bench.root, services.AnalysisRequest(ids[1], "general", 20)
-    )
+    preview(bench.root, ids[1])  # Not an analysis.
     found = {c.source.source_id: c.analyzed for c in batch.candidates(bench.root)}
     assert found == {ids[0]: True, ids[1]: False, ids[2]: False}
     usage = batch.past_usage(bench.root, "codex")

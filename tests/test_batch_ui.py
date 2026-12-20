@@ -211,7 +211,7 @@ def test_the_app_stays_usable_while_a_batch_runs(bench, make):  # noqa: F811
         await pilot.pause()
         offered = {button.id for button in app.screen.query(Button)}
         assert {"library-batch", "library-evidence"} <= offered
-        assert not {i for i in offered if "delete" in i or "preview" in i}
+        assert not {i for i in offered if "delete" in i}
         await pilot.press("escape")
         await press(app, pilot, "#library-read")  # Read a transcript.
         assert isinstance(app.screen, TranscriptReader)
@@ -410,17 +410,3 @@ def test_screens_fit_a_small_terminal(bench, make):  # noqa: F811
         check(app, "#ask-text", "#ask-discard", "#ask-keep")
 
     play(app, steps, size=(60, 20))
-
-
-def test_offline_engine_offers_no_batch(bench, make):  # noqa: F811
-    bench.add("a")
-    app = make(runtime="mock", model=None)
-
-    async def steps(app, pilot):
-        app.screen.action_library()
-        await pilot.pause()
-        app.screen.more_actions()
-        await pilot.pause()
-        assert not app.screen.query("#library-batch")
-
-    play(app, steps)
