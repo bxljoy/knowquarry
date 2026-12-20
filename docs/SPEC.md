@@ -21,7 +21,7 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 | FR-04 | Record caption type and language for every transcript. Missing transcripts and acquisition restrictions are explicit statuses. |
 | FR-05 | Preserve original bytes, metadata, hash and normalized segments/Markdown. Deduplicate rolling captions conservatively without changing semantic content. |
 | FR-06 | Generate full-source notes using profile and portable skill; no silent truncation. Label partial coverage and missing visuals. |
-| FR-07 | Support Codex, and Claude Code once cleared, through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code is unavailable until its use with the user's own Claude plan is cleared; it is not run with an API key. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
+| FR-07 | Support Codex, and Claude Code once cleared, through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code uses only the user's own Claude Pro or Max plan, never an API key, and stays switched off until that use is cleared. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
 | FR-08 | Persist state, retry transient errors, resume interruptions, prevent overlapping runs, publish files atomically. |
 | FR-09 | Generate weekly digest with counts, topic synthesis, reading priorities, links and failures; no unsupported trend claims. |
 | FR-10 | Reanalyze cached source with selected profile/runtime and preserve version provenance. |
@@ -73,7 +73,7 @@ schedule:
   timezone: Europe/Stockholm
 runtime:
   provider: codex
-  auth: chatgpt               # codex: chatgpt (default) or api-key; claude-code: not available
+  auth: chatgpt               # codex: chatgpt (default) or api-key; claude-plan: no auth option, not available yet
   max_parallel: 1
   timeout_seconds: 600        # at most 1800
   max_tasks_per_run: 30

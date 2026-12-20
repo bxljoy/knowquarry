@@ -32,7 +32,9 @@ def doctor(root, args):
             for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
         },
         "analysis_engines": {
-            key: asdict(engines.detect(key)) for key in engines.ENGINES
+            key: asdict(engines.detect(key))
+            for key, engine in engines.ENGINES.items()
+            if not engine.retired
         },
         "youtube": youtube.detect().as_dict(),
         "search": search.available(),
@@ -324,7 +326,14 @@ def main():
     runtime = note.add_mutually_exclusive_group()
     runtime.add_argument("--candidate", type=Path)
     runtime.add_argument(
-        "--provider", type=provider, choices=["mock", "codex"], default="mock"
+        "--provider",
+        type=provider,
+        choices=["mock", "codex", "claude-plan"],
+        default="mock",
+        help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan"
+        + (
+            " (not available yet)" if engines.ENGINES["claude-plan"].unavailable else ""
+        ),
     )
     note.add_argument(
         "--allow-remote",
@@ -409,7 +418,7 @@ def main():
     if args.run in (None, "setup", "auto"):
         return launch(args.run or "auto", args.workspace)
     if args.run is analyze:
-        remote = args.provider == "codex" and args.candidate is None
+        remote = args.provider != "mock" and args.candidate is None
         if not remote and (
             args.allow_remote
             or args.model is not None
@@ -417,7 +426,7 @@ def main():
             or args.auth is not None
             or args.allow_paid_api
         ):
-            parser.error("Remote options require --provider codex")
+            parser.error("Remote options require --provider codex or claude-plan")
     os.umask(0o077)
     try:
         if args.workspace is None:

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codex, collection, engines, library_data, weekly, youtube
+from . import claude_plan, codex, collection, engines, library_data, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 from .languages import language_key
@@ -190,11 +190,14 @@ def environment_checks():
             Check("Codex sign-in", "warning", "Could not check the sign-in"),
         )
         checks.append(login)
-    claude = engines.detect("claude-code")
-    checks.append(Check("Claude Code", "info", claude.detail.rstrip(".")))
+    claude = claude_plan.detect()
+    state = engines.readiness("claude-plan", claude)
+    checks.append(
+        Check("Claude Code", "ok" if state.ready else "info", state.detail.rstrip("."))
+    )
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
-    return checks, found | {"youtube_tooling": tooling}
+    return checks, found | {"claude-plan": claude, "youtube_tooling": tooling}
 
 
 def _json(path, limit=512_000):

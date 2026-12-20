@@ -40,4 +40,4 @@ An item returns to pending only when the problem arose before its transcript cou
 - **Reviews and single analyses share one settings object and the same wording** for provider, sign-in, model, effort and billing. A continued batch keeps the settings it was reviewed with, and checks that its own engine is ready.
 - **New stop reasons:** a refused API key, and a command-line tool that is too old. The second is found before anything is sent, so the transcript stays pending.
 - **A malformed Claude Code answer** now fails only its transcript, like other unusable results. Before, it stopped the batch as a process failure.
-- **Batches paused with Claude Code can't continue**, because its API-key mode was removed ([ADR 0005](0005-runtime-authentication.md)). The file is read and shown as it is, never converted. Notes that already exist can still be recorded, and the rest can be discarded.
+- **Batches paused with Claude Code's API-key mode can't continue**, because that mode was removed ([ADR 0005](0005-runtime-authentication.md)). The file is read and shown as it is, never converted. Notes that already exist can still be recorded, and the rest can be discarded.

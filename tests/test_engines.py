@@ -12,7 +12,7 @@ from test_batch import bench  # noqa: F401
 from test_ui import drive, next_step, probes, text
 from textual.widgets import Button, Input, RadioButton, Select, Static
 
-from knowquarry import batch, claude_code, config, engines, services
+from knowquarry import batch, claude_plan, config, engines, services
 from knowquarry.batch_ui import ReviewBatch
 from knowquarry.library_ui import ConfirmAnalysis
 from knowquarry.ui import DashboardScreen, KnowQuarryApp, SetupScreen
@@ -34,7 +34,15 @@ NOT_READY = engines.Readiness(False, "It isn't ready.", "Fix it.")
         ("codex", {"installed": False}, False, "isn't installed"),
         # Whatever is installed, signed in or set.
         ("claude-code", {}, False, "no longer runs Claude Code with an API key"),
-        ("claude-code", {"installed": True, "key": True}, False, "isn't available yet"),
+        ("claude-code", {"installed": True, "login": "pro"}, False, "no longer runs"),
+        # The gate is closed, but the sign-in is still reported.
+        ("claude-plan", {}, False, "isn't installed"),
+        (
+            "claude-plan",
+            {"installed": True, "supported": True, "login": "pro"},
+            False,
+            "signed in with your Claude Pro plan. KnowQuarry can't use your Claude plan yet",
+        ),
     ],
 )
 def test_readiness(key, facts, ready, words):
@@ -44,18 +52,18 @@ def test_readiness(key, facts, ready, words):
 
 def test_only_a_single_ready_engine_is_suggested():
     assert engines.suggest(["codex"]) == "codex"
-    assert engines.suggest(["claude-code"]) == "claude-code"
-    assert engines.suggest(["codex", "claude-code"]) is None
+    assert engines.suggest(["claude-plan"]) == "claude-plan"
+    assert engines.suggest(["codex", "claude-plan"]) is None
     assert engines.suggest([]) == "mock"
 
 
 def test_new_setup_defaults():
-    claude, codex = engines.ENGINES["claude-code"], engines.ENGINES["codex"]
+    claude, codex = engines.ENGINES["claude-plan"], engines.ENGINES["codex"]
     assert claude.default_model == OPUS
-    assert "medium" in engines.model_efforts("claude-code", OPUS)
+    assert "medium" in engines.model_efforts("claude-plan", OPUS)
     assert codex.default_model is None  # Unchanged.
     # Every model offered for Claude has known effort levels.
-    assert all(engines.model_efforts("claude-code", m) for m in claude.models)
+    assert all(engines.model_efforts("claude-plan", m) for m in claude.models)
     assert engines.model_efforts("mock", None) == ()
 
 
@@ -91,7 +99,7 @@ def test_doctor_reports_engines_without_secrets(tmp_path):
         },
     )
     found = json.loads(result.stdout)["analysis_engines"]
-    assert set(found) == {"codex", "claude-code"}
+    assert set(found) == {"codex", "claude-plan"}
     assert not found["codex"]["ready"] and found["codex"]["hint"]
     assert "fixture-secret" not in result.stdout + result.stderr
 
@@ -149,13 +157,13 @@ def pressed(app):
 
 
 def both_ready(monkeypatch):
-    """As if Claude Code could run again, so that the choice between engines stays tested."""
-    monkeypatch.setattr(claude_code, "UNAVAILABLE", None)
-    monkeypatch.setattr(
-        engines,
-        "readiness",
-        lambda key, _facts: engines.Readiness(True, f"{key} ready."),
-    )
+    """The execution gate open, and both engines signed in."""
+    monkeypatch.setattr(claude_plan, "UNAVAILABLE", None)
+    ready = {
+        key: engines.Readiness(key != "claude-code", f"{key} checked.")
+        for key in engines.ENGINES
+    }
+    monkeypatch.setattr(engines, "states", lambda _found: ready)
 
 
 def test_claude_is_shown_but_cannot_be_chosen(tmp_path):
@@ -164,12 +172,11 @@ def test_claude_is_shown_but_cannot_be_chosen(tmp_path):
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        button = app.screen.query_one("#engine-claude-code", RadioButton)
-        assert button.disabled and "Claude plan (not available yet)" in str(
-            button.label
-        )
+        button = app.screen.query_one("#engine-claude-plan", RadioButton)
+        assert button.disabled and "not available yet" in str(button.label)
+        assert not app.screen.query("#engine-claude-code")  # Only if it was saved.
         assert pressed(app) == "mock"
-        await pilot.click("#engine-claude-code")
+        await pilot.click("#engine-claude-plan")
         assert pressed(app) == "mock"
         await finish(app, pilot)
 
@@ -244,7 +251,7 @@ def test_changing_effort_and_model_in_settings(tmp_path, monkeypatch):
     both_ready(monkeypatch)
     fake, _ = probes()
     app, location = setup_app(
-        tmp_path, fake, runtime="claude-code", model=OPUS, reasoning_effort="high"
+        tmp_path, fake, runtime="claude-plan", model=OPUS, reasoning_effort="high"
     )
 
     async def settled(app, pilot):

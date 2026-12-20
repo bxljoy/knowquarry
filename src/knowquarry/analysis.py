@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import claude_code, codex, resources, runtime
+from . import claude_code, claude_plan, codex, resources, runtime
 from .archive import (
     Failure,
     bounded,
@@ -24,7 +24,11 @@ PACKAGE = Path(__file__).parent
 # Execution limits, independent of billing. Model runs are never retried automatically.
 DEFAULT_TIMEOUT = 600
 MAX_TIMEOUT = 1800
-RUNTIMES = {"claude-code": claude_code, "codex": codex}
+RUNTIMES = {
+    "claude-code": claude_code,  # Earlier notes and settings only. It can't run.
+    "claude-plan": claude_plan,
+    "codex": codex,
+}
 KINDS = (
     "source_claim",
     "explanation",

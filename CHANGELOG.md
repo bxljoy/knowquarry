@@ -4,7 +4,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
-- **Removed: running Claude Code with an API key.** Claude Code is planned to return for use with your own Claude plan, once Anthropic confirms in writing that this is allowed. Until then it can't be chosen.
+- **Removed: running Claude Code with an API key.** Support for your own Claude plan (Pro or Max) is built but switched off until it is confirmed that Anthropic's terms allow it. Until then Claude Code can't be chosen.
   - Your existing notes, caches and run records are kept and stay readable.
   - If Claude Code is your saved engine, nothing is sent and the app asks you to choose another one. Your settings are not changed for you.
   - A batch paused with Claude Code can't continue. Its finished notes are kept, and you can discard the rest.

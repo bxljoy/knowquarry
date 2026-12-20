@@ -8,7 +8,7 @@ switches from one engine to another.
 from dataclasses import dataclass
 from types import ModuleType
 
-from . import claude_code, codex
+from . import claude_code, claude_plan, codex
 
 # A saved effort of None means Medium wherever the model supports it.
 PROVIDER_DEFAULT = "default"  # Saved when the user prefers the provider's own effort.
@@ -27,6 +27,10 @@ class Engine:
     terms: str  # What sending a transcript uses, shown before consent.
     models: tuple  # Offered when the CLI can't list its own.
     default_model: str | None  # For new setups. None is the provider's default.
+    disclosure: str = ""  # Setup's summary of what analyses will use.
+    sign_in_button: str = ""
+    sign_in_command: tuple = ()  # The official CLI's own sign-in, run in the terminal.
+    retired: bool = False  # Never offered. Only explains what was saved for it.
 
     @property
     def unavailable(self):
@@ -48,18 +52,47 @@ ENGINES = {
         ),
         models=("gpt-6.2-sol", "gpt-6-luna"),
         default_model=None,
+        disclosure=(
+            "Analyses you start will send that transcript to OpenAI through your ChatGPT "
+            "account. You'll be asked before each one. Your plan's usage limits apply, "
+            "and eligible accounts may use additional ChatGPT credits."
+        ),
+        sign_in_button="Sign in with ChatGPT (codex login)",
+        sign_in_command=("codex", "login"),
     ),
-    "claude-code": Engine(
+    "claude-plan": Engine(
+        adapter=claude_plan,
+        name="Claude Code",
+        choice="Claude Code with your Claude plan (Pro / Max)",
+        route="Anthropic via Claude Code",
+        sign_in="Claude plan login",
+        billing="Your Claude plan and its limits",
+        terms=(
+            "This uses your Claude Pro or Max login and plan limits, not API-key billing. "
+            "If you turned on usage credits in your Claude account, Claude may use them "
+            "after the plan limit."
+        ),
+        models=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+        default_model="claude-opus-5-5",
+        disclosure=(
+            "Analyses you start will send that transcript to Anthropic through your Claude "
+            "account. You'll be asked before each one. Your plan's usage limits apply. If "
+            "you turned on usage credits there, Claude may use them after the limit."
+        ),
+        sign_in_button="Sign in with Claude (claude auth login)",
+        sign_in_command=("claude", "auth", "login", "--claudeai"),
+    ),
+    "claude-code": Engine(  # The removed API-key mode.
         adapter=claude_code,
         name="Claude Code",
-        choice="Claude Code with your Claude plan (not available yet)",
+        choice="Claude Code with an API key (no longer supported)",
         route="Anthropic via Claude Code",
-        # Settings and batches that name this engine were all saved for the API-key mode.
         sign_in="API key, no longer supported",
         billing="None. Nothing can be sent",
         terms="Nothing can be sent with this engine.",
-        models=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
-        default_model="claude-opus-5-5",
+        models=(),
+        default_model=None,
+        retired=True,
     ),
 }
 
@@ -76,45 +109,114 @@ class Readiness:
         return f"{self.detail} {self.hint}".strip()
 
 
-def readiness(key, facts):
-    """Judge what an adapter's `detect()` reported."""
-    if reason := ENGINES[key].unavailable:
-        return Readiness(False, reason, "Choose another engine in Settings.")
-    if key == "codex":
-        if not facts.get("installed"):
-            return Readiness(
-                False,
-                "Codex isn't installed.",
-                "Install the official Codex CLI, then sign in with ChatGPT.",
-            )
-        login = facts.get("login")
-        if login == "chatgpt":
-            return Readiness(True, "Codex is signed in with ChatGPT.")
-        return {
-            "api_key": Readiness(
-                False,
-                "Codex is signed in with an API key.",
-                "KnowQuarry needs a ChatGPT sign-in here and never bills an API key silently.",
-            ),
-            "signed_out": Readiness(
-                False,
-                "Codex isn't signed in.",
-                "Sign in with ChatGPT through `codex login`.",
-            ),
-        }.get(
-            login,
-            Readiness(
-                False,
-                "Couldn't check the Codex sign-in.",
-                "Run `codex login status` to see why.",
-            ),
+CODEX = {
+    "chatgpt": Readiness(True, "Codex is signed in with ChatGPT."),
+    "api_key": Readiness(
+        False,
+        "Codex is signed in with an API key.",
+        "KnowQuarry needs a ChatGPT sign-in here and never bills an API key silently.",
+    ),
+    "signed_out": Readiness(
+        False, "Codex isn't signed in.", "Sign in with ChatGPT through `codex login`."
+    ),
+}
+CLAUDE = {
+    **{
+        plan: Readiness(True, f"Claude Code is signed in with your Claude {name} plan.")
+        for plan, name in claude_plan.PLANS.items()
+    },
+    "api": Readiness(
+        False,
+        "Claude Code would use an API key or another provider, not a Claude plan.",
+        "Check `claude auth status` and your Claude Code settings. KnowQuarry never uses "
+        "API billing here.",
+    ),
+    "other_plan": Readiness(
+        False,
+        "Claude Code isn't signed in with a Pro or Max plan.",
+        "Sign in with one through `claude auth login`.",
+    ),
+    "signed_out": Readiness(
+        False,
+        "Claude Code isn't signed in.",
+        "Sign in with your Claude plan through `claude auth login`.",
+    ),
+}
+
+
+def _codex(facts):
+    if not facts.get("installed"):
+        return Readiness(
+            False,
+            "Codex isn't installed.",
+            "Install the official Codex CLI, then sign in with ChatGPT.",
         )
-    raise ValueError(f"No readiness rule for {key}")
+    unknown = Readiness(
+        False,
+        "Couldn't check the Codex sign-in.",
+        "Run `codex login status` to see why.",
+    )
+    return CODEX.get(facts.get("login"), unknown)
+
+
+def _claude(facts):
+    if not facts.get("installed"):
+        return Readiness(
+            False,
+            "Claude Code isn't installed.",
+            "Install the official Claude Code, then sign in with your Claude plan.",
+        )
+    if not facts.get("supported"):
+        return Readiness(
+            False,
+            "Claude Code is too old, or its version couldn't be read.",
+            "Update it with `claude update`.",
+        )
+    unknown = Readiness(
+        False,
+        "Couldn't confirm how Claude Code is signed in.",
+        "Run `claude auth status` to see why.",
+    )
+    state = CLAUDE.get(facts.get("login"), unknown)
+    if state.ready and facts.get("unused_key"):
+        return Readiness(
+            True, f"{state.detail} The API key in your environment is not used."
+        )
+    return state
+
+
+def readiness(key, facts):
+    """Judge what the engine's `detect()` reported."""
+    engine = ENGINES[key]
+    if engine.retired:
+        return blocked(key)
+    state = {"codex": _codex, "claude-plan": _claude}[key](facts)
+    if engine.unavailable:
+        return Readiness(False, f"{state.detail} {engine.unavailable}", ELSEWHERE)
+    return state
+
+
+ELSEWHERE = "Choose another engine in Settings."
+
+
+def blocked(key):
+    """Why this engine can't run at all, without checking the computer. Else None."""
+    reason = ENGINES[key].unavailable
+    return Readiness(False, reason, ELSEWHERE) if reason else None
+
+
+def states(found):
+    """Readiness of every engine, from the facts of `services.environment_checks`."""
+    return {
+        # Codex facts are at the top level. A missing entry must never count as ready.
+        key: readiness(key, found if key == "codex" else found.get(key, {}))
+        for key in ENGINES
+    }
 
 
 def detect(key):
     engine = ENGINES[key]
-    return readiness(key, {} if engine.unavailable else engine.adapter.detect())
+    return readiness(key, {} if engine.retired else engine.adapter.detect())
 
 
 def suggest(ready):

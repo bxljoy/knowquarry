@@ -328,7 +328,7 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
         )
         if self.engine.unavailable:
             self.query_one("#effort-note").display = False
-            state = engines.detect(self.config.runtime)
+            state = engines.blocked(self.config.runtime)
             self.query_one("#consent-status", Static).update(f"! {state}\n")
         else:
             self.check_engine()

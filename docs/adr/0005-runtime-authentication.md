@@ -52,4 +52,23 @@ This supersedes the Claude Code rows of the table above and the parts of the pre
 
 The supported sign-in modes are now Codex with ChatGPT, and Codex with an explicit API key from the command line only.
 
+## Amendment, 2026-12-20: Claude plan support built, switched off
+
+This replaces "before implementation" in the amendments above. The maintainer asked for the Claude plan mode to be built and checked offline now. Using it still waits.
+
+**Reading of Anthropic's published terms.** This is not legal advice.
+
+| Use | Reading |
+|---|---|
+| A person runs KnowQuarry from source, on their own computer, with their own plan | Close to what the terms describe: an end user signed in to the unmodified program. The remaining risk is whether transcript analysis started by another program counts as "ordinary, individual usage". Anthropic can enforce its rules without notice |
+| KnowQuarry is published on PyPI with this mode enabled | Unresolved. The terms don't allow developers "to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users", and the Agent SDK page asks for prior approval. Running Claude Code in a product also needs the Commercial Terms |
+
+- **A gate in the code, closed.** `UNAVAILABLE` in [`claude_plan.py`](../../src/knowquarry/claude_plan.py) stops every entry point and the adapter itself. No setting, flag or environment variable opens it. Opening it is a reviewed change that needs the terms to be cleared and the maintainer's approval. A live check needs its own approval.
+- **A separate engine, `claude-plan`.** The old name `claude-code` stands for the API-key mode. Its settings, commands, notes and paused batches therefore can't become plan requests, even with the gate open.
+- **Never API billing.** Claude Code gets an environment without keys, tokens or other providers' settings, and no user settings files. Before every run it must report a claude.ai sign-in with Anthropic and a Pro or Max plan. Anything else, or anything unclear, stops before sending. Team and Enterprise plans are not accepted.
+- **Usage credits stay the user's choice.** If turned on in the Claude account, Claude may use them after the plan limit. KnowQuarry can't see or prevent that, and says so before sending. Fable models are refused, because Claude Code can bill them to credits without asking.
+- **Costs are recorded as unknown.** Claude Code's own estimate assumes API prices.
+
+See the [adapter review](../CLAUDE_CODE_ADAPTER.md) for the isolation and its measurements.
+
 Sources: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

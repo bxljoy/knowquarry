@@ -1,4 +1,4 @@
-"""Claude Code can't be started, and everything made with it earlier stays usable."""
+"""The removed API-key mode can't start anything, and what it made stays usable."""
 
 import json
 import os
@@ -48,7 +48,9 @@ def legacy(tmp_path, monkeypatch):
         prepared.target, prepared.meta, prepared.rows, prepared.manifest, answer(ids[0])
     )
     yield root, ids, prepared.target
-    assert not log.exists(), log.read_text()
+    # Readiness checks of the plan engine may ask for the version and sign-in.
+    started = log.read_text().splitlines() if log.exists() else []
+    assert set(started) <= {"--version", "auth status --json"}
 
 
 def answer(source_id):
@@ -112,8 +114,10 @@ def test_there_is_no_code_that_could_start_it():
     source = Path(claude_code.__file__).read_text()
     for word in ("subprocess", "run_process", "environ", "--bare", "which("):
         assert word not in source
+    # The plan engine only mentions whether a key is set. See test_claude_plan.py.
     for path in Path(claude_code.__file__).parent.glob("*.py"):
-        assert "ANTHROPIC_API_KEY" not in path.read_text(), path
+        if path.name != "claude_plan.py":
+            assert "ANTHROPIC_API_KEY" not in path.read_text(), path
 
 
 @pytest.mark.parametrize(
@@ -140,7 +144,7 @@ def test_old_commands_are_refused_with_an_explanation(legacy, flags):
 def test_help_does_not_offer_it(legacy):
     shown = command(legacy[0], "analyze", "--help").stdout
     assert "codex" in shown
-    for word in ("claude", "Claude", "budget"):
+    for word in ("claude-code", "budget"):
         assert word not in shown
 
 
@@ -202,13 +206,10 @@ def test_a_later_check_also_stops_a_batch(legacy, monkeypatch):
     assert "can't run" in done.reason
 
 
-def test_checks_and_doctor_never_start_it(legacy):
+def test_it_is_never_ready_and_not_in_doctor(legacy):
     assert not engines.detect("claude-code").ready
-    (row,) = [c for c in services.environment_checks()[0] if c.name == "Claude Code"]
-    assert row.status == "info" and "no longer runs" in row.detail
     result = command(legacy[0], "doctor")
-    found = json.loads(result.stdout)["analysis_engines"]["claude-code"]
-    assert not found["ready"] and "Settings" in found["hint"]
+    assert "claude-code" not in json.loads(result.stdout)["analysis_engines"]
     assert FAKE_KEY not in result.stdout + result.stderr
 
 
@@ -227,11 +228,11 @@ def test_earlier_notes_are_listed_recognized_and_unchanged(legacy):
     assert files(target) == before
 
 
-# Request limits and result checks, kept for a later sign-in mode
+# Request limits and result checks, used by claude_plan.py
 
 
 def test_request_limits_are_kept():
-    args = claude_code.Options("claude-test", 1.0, "medium").argv("claude", "PROMPT")
+    args = claude_code.request_argv("claude", "PROMPT", "claude-test", "medium")
     for flag, value in {
         "--tools": "",
         "--permission-prompts": "none",

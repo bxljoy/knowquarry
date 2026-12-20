@@ -100,8 +100,8 @@ def probes(
             ),
         ], found
 
-    def sign_in(_app):
-        calls.append("sign_in")
+    def sign_in(_app, key):
+        calls.append(f"sign_in {key}")
 
     return Probes(
         checks=checks,
@@ -222,7 +222,7 @@ def test_signed_out_codex_offers_official_sign_in(tmp_path):
     asyncio.run(
         drive(KnowQuarryApp(config_path=tmp_path / "c.toml", probes=fake), steps)
     )
-    assert calls == ["sign_in"]
+    assert calls == ["sign_in codex"]
 
 
 def test_foreign_folder_needs_confirmation(tmp_path):

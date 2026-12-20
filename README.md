@@ -34,7 +34,7 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 |---|---|---|---|
 | Preview mode | Nothing. Offline extractive previews, no AI | None | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
-| Claude Code | **Not available yet.** It is planned for use with your own Claude plan (Pro or Max) | None | None |
+| Claude Code | **Not available yet.** Support for your own Claude plan (Pro or Max) is built but switched off | None | None |
 
 KnowQuarry runs the official command-line tool on your computer. It never installs it or stores its credentials, and it asks before sending anything.
 
@@ -42,7 +42,7 @@ KnowQuarry runs the official command-line tool on your computer. It never instal
 - **Models:** pick a listed model, the provider default, or a custom identifier. Use an exact model name for reproducible settings, because provider defaults can change. Whether your account can use a model is only known when an analysis runs.
 - **Reasoning effort:** models with known support start at Medium. You can save another level in Settings or change it for each analysis.
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
-- **Claude Code** can't be used at the moment. KnowQuarry no longer runs it with an API key, and using a Claude plan waits for written confirmation from Anthropic that this is allowed. If you used it in v0.3.0 or earlier, your notes stay readable. Choose another engine in Settings; nothing is sent until you do.
+- **Claude Code** can't be used at the moment. KnowQuarry no longer runs it with an API key. Support for the official [Claude Code](https://code.claude.com/docs/en/overview) with your own Claude plan is built, but switched off until it is confirmed that Anthropic's terms allow it. `knowquarry doctor` already reports whether you are signed in, without a model call. If you used it in v0.3.0 or earlier, your notes stay readable. Choose another engine in Settings; nothing is sent until you do.
 
 These details describe the current code, which is ahead of v0.3.0. See what is [unreleased](CHANGELOG.md#unreleased).
 
@@ -218,7 +218,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) explains what remains of the earlier API-key mode. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
+The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) describes the Claude plan mode, which is switched off, and what remains of the earlier API-key mode. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
 
 See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 
