@@ -4,6 +4,11 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- Turn off Claude Code's own retries and model changes, so a failed request stops instead of being repeated or answered by another model. A few rejected requests are still repeated by Claude Code itself; see the [adapter review](docs/CLAUDE_CODE_ADAPTER.md). Claude Code 2.1.285 or later is now required for Claude analysis.
+- Report Claude Code usage limits and refused API keys as such, for single analyses and batches.
+- Reject a Claude result if an exact model was requested and another one was used.
+- Keep reusing existing notes when the code that runs Codex or Claude Code changes without affecting results.
+
 ## [0.3.0]
 
 - Analyze up to 20 chosen transcripts in one batch: in the Library, choose **More actions → Analyze several transcripts**. Review what will be sent and confirm once. Transcripts run one at a time while you keep reading and searching. Existing matching notes are reused, progress is saved, and a stopped batch can be continued after a new review. Usage limits and provider problems stop the batch, and nothing is retried automatically.

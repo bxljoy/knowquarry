@@ -34,7 +34,7 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 |---|---|---|
 | Preview mode | Nothing. Offline extractive previews, no AI | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply |
-| Claude Code | The [Claude Code](https://code.claude.com/docs) CLI and `ANTHROPIC_API_KEY` in your environment | Per API call, with a budget you set for each run |
+| Claude Code | The [Claude Code](https://code.claude.com/docs) CLI, version 2.1.285 or later, and `ANTHROPIC_API_KEY` in your environment | Per API call, with a budget you set for each run |
 
 KnowQuarry never installs these engines or stores their credentials, and it asks before sending each transcript. The interactive wizard offers the provider default, a model picker, or a custom identifier. Preview mode skips model selection. Use an explicit versioned model when you need reproducible settings; provider defaults can change.
 

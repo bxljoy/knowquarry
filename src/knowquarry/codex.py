@@ -35,6 +35,12 @@ from .runtime import (
 )
 
 LABEL = "Codex"
+# Part of every stored note's identity. Revision 1 is this file's hash in v0.2.0 to v0.3.0,
+# so notes made with those versions still match. Set a new value, such as "codex/2",
+# when a change could alter a successful result: the prompt, response schema, model,
+# sign-in, tools or isolation. Older notes are then kept but no longer reused.
+# tests/test_identity.py fails until that decision is recorded.
+IDENTITY = "beb85c3cbbf8885f9119a07c1bc4e16907d6e88adfb1ef7ddcf21b56ffa594b2"
 LOGIN_TIMEOUT = 30
 RESULT_LIMIT = 512_000
 MESSAGE_LIMIT = 500

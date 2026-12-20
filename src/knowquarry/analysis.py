@@ -199,7 +199,8 @@ def prepare(root, args, adapter, options):
                 "model": options.model,
                 "auth_mode": details["auth_mode"],
                 "max_budget_usd": details["requested_budget_usd"],
-                "worker_sha256": digest(Path(adapter.__file__).read_bytes()),
+                # Historical field name. Adapters now declare this value themselves.
+                "worker_sha256": adapter.IDENTITY,
             }
         )
         if options.reasoning_effort is not None:

@@ -27,7 +27,7 @@ An item returns to pending only when the problem arose before its transcript cou
 
 - **Rows in `weekly.sqlite3`** would need a migration that version 0.2 cannot read, to hold a list of at most 20 items.
 - **Continuing after a timeout** risks several long waits, because a stalled provider looks the same as a slow transcript.
-- **Telling Claude Code limits apart from its other errors** would mean editing its adapter. Adapter files are part of the cache identity, so every existing note would be analyzed again. Stopping on any provider failure is correct without it.
+- **Telling Claude Code limits apart from its other errors** would have meant editing its adapter. Adapter files were part of the cache identity, so every existing note would have been analyzed again. Superseded after v0.3.0: adapters now declare their identity, and Claude Code limits and refused keys stop a batch with their own reason.
 
 ## Consequences
 

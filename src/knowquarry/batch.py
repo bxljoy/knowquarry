@@ -72,6 +72,7 @@ NOT_SENT = {
     ErrorCode.EXECUTABLE_MISSING,
     ErrorCode.CREDENTIALS_MISSING,
     ErrorCode.AUTH_MISMATCH,
+    ErrorCode.RUNTIME_OUTDATED,
     ErrorCode.BUSY,
     ErrorCode.START_FAILED,
 }
@@ -84,6 +85,8 @@ REASONS = {
     ErrorCode.EXECUTABLE_MISSING: "The provider's command-line tool was not found.",
     ErrorCode.CREDENTIALS_MISSING: "The provider's API key is not set.",
     ErrorCode.AUTH_MISMATCH: "The provider sign-in could not be confirmed. Check it in Settings.",
+    ErrorCode.AUTH_REJECTED: "The provider refused the API key or its permissions.",
+    ErrorCode.RUNTIME_OUTDATED: "The provider's command-line tool is too old or its version could not be read. Update it.",
     ErrorCode.BUSY: "Another analysis is running in this workspace.",
     ErrorCode.START_FAILED: "The provider's command-line tool could not start.",
     ErrorCode.QUOTA_EXHAUSTED: "The provider reported a usage or rate limit.",

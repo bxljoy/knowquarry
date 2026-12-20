@@ -33,6 +33,8 @@ class ErrorCode(StrEnum):
     EXECUTABLE_MISSING = "executable_missing"
     CREDENTIALS_MISSING = "credentials_missing"
     AUTH_MISMATCH = "auth_mismatch"
+    AUTH_REJECTED = "auth_rejected"
+    RUNTIME_OUTDATED = "runtime_outdated"
     BUSY = "busy"
     START_FAILED = "start_failed"
     TIMEOUT = "timeout"
