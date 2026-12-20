@@ -23,6 +23,7 @@ from time import monotonic
 from .archive import Failure, bounded, encode
 from .runtime import (
     EFFORT_LEVELS,
+    STDERR_LIMIT,
     ErrorCode,
     RunDiagnostics,
     RuntimeFailure,
@@ -32,6 +33,7 @@ from .runtime import (
     run_process,
     runtime_version,
     task_directory,
+    without_account_details,
 )
 
 LABEL = "Codex"
@@ -396,7 +398,8 @@ def parse_events(raw, secret):
             error = event.get("error") if kind == "turn.failed" else event
             text = error.get("message") if isinstance(error, dict) else None
             if isinstance(text, str) and text:
-                message = redact(text.encode(), secret, MESSAGE_LIMIT)[0].decode(
+                kept, cut = redact(text.encode(), secret, STDERR_LIMIT)
+                message = without_account_details(kept, MESSAGE_LIMIT, cut).decode(
                     errors="replace"
                 )
         elif isinstance(kind, str) and kind.startswith("item."):

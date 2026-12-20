@@ -102,7 +102,8 @@ aliases can change over time, so use the reported model IDs when comparing runs.
 Claude Code's reported cost is a client-side estimate. [Cost reporting](https://code.claude.com/docs/en/headless)
 
 For failed attempts the same private directory can contain `stderr.txt`, with
-up to 8,192 bytes and exact matches of the API key redacted. A longer stream is
+up to 8,192 bytes and exact matches of the API key redacted. Email addresses and account or
+organization IDs are removed too. Names have no recognizable form and can remain. A longer stream is
 drained and marked truncated. The terminal prints the fixed failure message
 and diagnostic path. Treat the excerpt as private because provider output can
 contain transcript text or other context. Inspect it locally before quoting
