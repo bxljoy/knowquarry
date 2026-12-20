@@ -74,6 +74,8 @@ Choose **More actions → Open offline Queue** in the Library to view existing o
 
 ## Search your library
 
+*Search is on `main` and will be in the next release. Version 0.2.2 does not include it.*
+
 Find material across everything you have saved. Press **/** on the Dashboard or in the Library, or choose **Search** on the Dashboard. Choose **Learning notes** or **Transcripts**, type, and press Enter. Transcripts cover every archived transcript, whether or not it has a note. You can filter by channel and publication date.
 
 Press Enter on a result to open it where it matches: a note at that section, or a transcript at that timestamp. **Evidence** opens the transcript passage a note statement cites, and **Open note** opens a transcript's learning note.
@@ -177,6 +179,7 @@ The summary reports work done this run, recent candidates still to check, and a 
 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
+- Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
 - Batch AI analysis, scheduled collection, and advanced Library filters, sorting and management are not included in v0.2.2.
 
 ## Local weekly workflow
