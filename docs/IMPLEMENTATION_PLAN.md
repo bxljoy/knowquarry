@@ -195,7 +195,7 @@ Limits:
 - There is no language filter.
 - Search needs SQLite with FTS5; without it, the rest of the app still works.
 
-## Unreleased · Codex and Claude Code parity
+## v0.4.0 · Codex and Claude Code parity
 
 A direct API runtime is not included.
 
@@ -208,8 +208,9 @@ A direct API runtime is not included.
 - [x] Maintainer's hands-on check and real analyses, with the [live check](CLAUDE_CODE_ADAPTER.md#check-it-with-your-own-plan).
 - [x] Engine, model and effort for one analysis or batch, and batches that only fill in missing notes ([ADR 0008](adr/0008-batch-analysis.md)).
 - [x] Offline preview, weekly queue and their commands removed ([ADR 0004](adr/0004-weekly-workflow.md)).
-- [ ] Maintainer's hands-on check of the review screens and of using the app without an engine.
-- [ ] **Release gate:** decide separately whether to publish this, given the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
+- [x] Maintainer's hands-on check of the review screens and of using the app without an engine (XIA-89, XIA-92, XIA-93).
+- [x] Prepare the version, changelog, [release notes](RELEASE_NOTES_0.4.0.md) and documentation; complete the offline, packaging, clean-install and upgrade checks.
+- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Publishing has to weigh the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
