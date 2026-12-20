@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+## [0.3.0]
+
 - Analyze up to 20 chosen transcripts in one batch: in the Library, choose **More actions → Analyze several transcripts**. Review what will be sent and confirm once. Transcripts run one at a time while you keep reading and searching. Existing matching notes are reused, progress is saved, and a stopped batch can be continued after a new review. Usage limits and provider problems stop the batch, and nothing is retried automatically.
 - Search learning notes or all archived transcripts: press **/** on the Dashboard or in the Library, or run `knowquarry search`. Results are ranked by relevance, open at the matching section or timestamp, and can be filtered by channel and publication date. Search runs on your computer, without AI calls or changes to the workspace.
 
@@ -40,6 +42,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 Initial local-first preview. Archive authorized local transcripts, preserve raw bytes and stable segment IDs, generate deterministic mock previews, and validate citations in structured study notes. A manual SQLite-backed weekly queue produces a reading index. The wheel includes the standalone learning skill and profiles.
 
+[0.3.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.3.0
 [0.2.2]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.2
 [0.2.1]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bxljoy/knowquarry/releases/tag/v0.2.0

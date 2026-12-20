@@ -141,21 +141,33 @@ An operation that includes any channel's first scan uses the larger total and ti
 
 ## v0.3.0 · Search and batch analysis
 
-Planned. The version is not bumped, and the release needs its own approval.
+Scope is frozen: Global Knowledge Search and Batch AI Analysis. Command-line batches, scheduled or parallel analysis, automatic retries and AI-backed queries are not included.
 
 - [x] Global Knowledge Search (PR #39, PR #40), with the maintainer's hands-on check.
-- [ ] Batch AI Analysis ([ADR 0008](adr/0008-batch-analysis.md)): design approved on 2026-12-20. Delivered as a tested core, then the terminal screens. Command-line batches, scheduled or parallel analysis and automatic retries are out of scope.
+- [x] Batch AI Analysis ([ADR 0008](adr/0008-batch-analysis.md)): core (PR #43) and terminal screens (PR #44), with the maintainer's hands-on check.
+- [x] Prepare the version, changelog, release notes and documentation; complete the offline, packaging, clean-install and upgrade checks.
+- [ ] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment.
 
-### Batch AI Analysis · manual check
+### Batch AI Analysis
 
-Uses normal product steps. It makes real model calls, so it needs separate approval. Use two or three transcripts of ordinary length.
+The maintainer's hands-on check passed on 2026-12-20. It covered these steps:
 
-- [ ] Choose transcripts in **Library → More actions → Analyze several transcripts**, and check that the review matches your choice and settings.
-- [ ] Confirm, then leave the batch screen. Browse the Library, read a note, and search while it runs.
-- [ ] Find and open the first finished note before the batch ends.
-- [ ] Choose **Stop after this transcript**, quit, and open KnowQuarry again. The batch is paused and nothing is sent.
-- [ ] Continue it. The review lists only what is left, and the finished note is not analyzed again.
-- [ ] Choose the same transcripts again. The review shows that they already have matching notes and offers nothing to send.
+- Choose transcripts in **Library → More actions → Analyze several transcripts**, and check that the review matches the choice and settings.
+- Confirm, then leave the batch screen. Browse the Library, read a note, and search while it runs.
+- Find and open the first finished note before the batch ends.
+- Choose **Stop after this transcript**, quit, and open KnowQuarry again. The batch is paused and nothing is sent.
+- Continue it. The review lists only what is left, and the finished note is not analyzed again.
+- Choose the same transcripts again. The review shows that they already have matching notes and offers nothing to send.
+
+Limits:
+
+- A batch holds up to 20 transcripts and runs one at a time, only from the terminal app and only while it is open.
+- Any provider failure or timeout stops the batch, even if it affects one transcript, because a stalled provider looks the same as a slow transcript.
+- Claude Code does not report usage limits separately, so they appear as a general provider failure.
+- Usage for a call that was stopped or interrupted may already have been counted.
+- If KnowQuarry is killed, a provider call that has already started may finish on its own. Its result is not saved.
+- A continued batch keeps the settings it started with. Failed or stopped transcripts are sent again as a group, and only if chosen in the review.
+- Settings, deletion and other analyses wait while a batch runs.
 
 ### Global Knowledge Search
 

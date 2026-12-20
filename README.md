@@ -1,8 +1,8 @@
 # KnowQuarry
 
-KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex or Claude Code is optional and requires consent for each transcript.
+KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex or Claude Code is optional, and nothing is sent until you confirm the exact transcripts.
 
-**v0.2.2** fixes `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
+**v0.3.0** adds [search](#search-your-library) across notes and transcripts, and [analysis of several transcripts](#analyze-several-transcripts) after one review. **v0.2.2** fixed `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
 ## Quick start
 
@@ -14,7 +14,7 @@ On macOS or Linux with Python 3.11 or newer:
 uv tool install knowquarry
 ```
 
-To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.2.2'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.2.2'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
+To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.3.0'` after it is available on PyPI. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.3.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
 
 **Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts, notes and weekly jobs. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 
@@ -74,8 +74,6 @@ Choose **More actions → Open offline Queue** in the Library to view existing o
 
 ## Analyze several transcripts
 
-*Batch analysis will be in the next release. Version 0.2.2 does not include it.*
-
 In the Library, choose **More actions → Analyze several transcripts**. The list starts with transcripts that have no note, and can be filtered by channel. Pick up to 20, then review the batch: what will be sent and to whom, which transcripts already have a matching note, and which cannot be analyzed. Nothing is sent until you confirm, and the confirmation covers only that list.
 
 Transcripts are analyzed one at a time. You can leave the batch screen to browse, read and search; each note is available as soon as it is finished. Changing Settings, deleting items and starting another analysis wait until the batch ends.
@@ -87,8 +85,6 @@ Transcripts are analyzed one at a time. You can leave the batch screen to browse
 Nothing runs after KnowQuarry closes, and a saved batch never starts by itself.
 
 ## Search your library
-
-*Search is on `main` and will be in the next release. Version 0.2.2 does not include it.*
 
 Find material across everything you have saved. Press **/** on the Dashboard or in the Library, or choose **Search** on the Dashboard. Choose **Learning notes** or **Transcripts**, type, and press Enter. Transcripts cover every archived transcript, whether or not it has a note. You can filter by channel and publication date.
 
@@ -194,7 +190,7 @@ The summary reports work done this run, recent candidates still to check, and a 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
-- Batch analysis has no command, runs one transcript at a time and stops at any provider problem, even one that affects a single transcript. Claude Code does not report usage limits separately, so they appear as a general provider failure. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
+- Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. Claude Code does not report usage limits separately, so they appear as a general provider failure. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
 - Scheduled collection and advanced Library filters, sorting and management are not included.
 
 ## Local weekly workflow
