@@ -844,7 +844,7 @@ def make_queue(tmp_path, workspace, rows):
 async def visit_queue(app, pilot):
     await pilot.click("#dashboard-library")
     await pilot.click("#library-more")
-    app.screen.query_one("#library-queue").scroll_visible(immediate=True)
+    app.screen.query_one("#library-queue").scroll_visible(animate=False, immediate=True)
     await pilot.pause()
     await pilot.click("#library-queue")
     await app.workers.wait_for_complete()
@@ -1843,7 +1843,7 @@ def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path)
     async def menu(app, pilot, action):
         await pilot.click("#library-more")
         item = app.screen.query_one(f"#library-{action}")
-        item.scroll_visible(immediate=True)
+        item.scroll_visible(animate=False, immediate=True)
         await pilot.pause()
         assert await pilot.click(item)
 
