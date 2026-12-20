@@ -42,6 +42,8 @@ if does == "hang":
     code = "import sys,time;from pathlib import Path;time.sleep(1);Path(sys.argv[1]).touch()"
     subprocess.Popen([sys.executable, "-c", code, str(base / "survived")])
     time.sleep(30)
+while does == "wait" and not (base / "go").exists():
+    time.sleep(0.02)
 active.unlink()
 if does == "quota":
     emit({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit."}}}}); sys.exit(1)

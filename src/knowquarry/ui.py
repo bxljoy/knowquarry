@@ -36,8 +36,9 @@ from textual.widgets import (
     Static,
 )
 
-from . import codex, config, install, resources, search, services, youtube
+from . import batch, codex, config, install, resources, search, services, youtube
 from .archive import Failure
+from .batch_ui import PROBLEMS, Ask, BatchChanged, BatchScreen, Session, brief
 from .library_ui import LibraryScreen
 from .search_ui import SearchScreen
 from .subscriptions_ui import CollectionScreen, SubscriptionsScreen
@@ -628,6 +629,7 @@ class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
         Binding("slash", "app.search", "Search", key_display="/"),
+        Binding("b", "batch", "Batch", show=False),
         Binding("c", "subscriptions", "Subscriptions"),
         Binding("s", "setup", "Settings"),
         Binding("y", "youtube", "YouTube setup"),
@@ -644,6 +646,8 @@ class DashboardScreen(Screen):
         with VerticalScroll():
             yield Plain("", id="settings")
             yield Plain("", id="counts")
+            yield Plain("", id="dashboard-batch-status")
+            yield Button("View batch", id="dashboard-batch")
             yield Label("Recent notes", classes="title")
             yield DataTable(id="notes", cursor_type="row")
             yield Plain("", id="health")
@@ -682,6 +686,37 @@ class DashboardScreen(Screen):
                 Text(note.coverage),
                 Text(note.runtime),
                 note.modified.strftime("%Y-%m-%d"),
+            )
+
+        self.batch_changed()
+
+    def batch_changed(self):
+        """Show the running or unfinished batch, if there is one."""
+        cfg = self.app.config
+        session = self.app.batch_for(cfg.workspace)
+        if session and session.running:
+            text, shown = brief(session.batch) or "Batch: starting", True
+        else:
+            try:
+                found = batch.saved(cfg.workspace)
+            except PROBLEMS:
+                found = batch.Saved(unreadable=1)
+            text, shown = brief(found.batch), found.batch is not None
+            if found.unreadable:
+                text += "\nA saved batch could not be read. Finished notes are not affected."
+        self.query_one("#dashboard-batch-status", Static).update(text.strip())
+        self.query_one("#dashboard-batch-status").display = bool(text.strip())
+        self.query_one("#dashboard-batch").display = shown
+
+    @on(Button.Pressed, "#dashboard-batch")
+    def action_batch(self):
+        if self.query_one("#dashboard-batch").display:
+            self.app.push_screen(
+                BatchScreen(self.app.config), lambda _: self.refresh_summary()
+            )
+        else:
+            self.notify(
+                "There is no batch. In the Library, open More actions to start one."
             )
 
     @on(Button.Pressed, "#dashboard-library")
@@ -741,6 +776,9 @@ class DashboardScreen(Screen):
         self.app.call_from_thread(self.query_one("#health", Static).update, text)
 
     def action_setup(self):
+        if self.app.batch_running:
+            self.notify("Stop the batch before changing Settings.")
+            return
         self.app.push_screen(SetupScreen(self.app.saved_config()))
 
     def action_youtube(self):
@@ -780,6 +818,7 @@ class KnowQuarryApp(App):
         self.config = None
         self.session_workspace = workspace  # From --workspace; never saved by itself.
         self.saved_workspace = None
+        self.batch_session = None
         self._index = None
         self._index_lock = threading.Lock()
 
@@ -795,6 +834,89 @@ class KnowQuarryApp(App):
 
     def action_search(self):
         self.push_screen(SearchScreen(self.config.workspace))
+
+    def batch_for(self, workspace):
+        session = self.batch_session
+        return session if session and session.workspace == workspace else None
+
+    @property
+    def batch_running(self):
+        return self.batch_session is not None and self.batch_session.running
+
+    def start_batch(self, workspace, reviewed):
+        """Run a batch the user has just reviewed and confirmed."""
+        if not self.batch_running:
+            self.batch_session = Session(workspace, reviewed)
+            self.work_batch(self.batch_session)
+
+    @work(thread=True, group="batch")
+    def work_batch(self, session):
+        def progress(current):
+            session.update(current)
+            self.post_message(BatchChanged())
+
+        try:
+            session.update(
+                batch.run(
+                    session.workspace,
+                    session.reviewed,
+                    authorized=True,
+                    control=session.control,
+                    progress=progress,
+                )
+            )
+        except PROBLEMS as exc:
+            session.error = (
+                str(exc)
+                if isinstance(exc, Failure)
+                else "The batch stopped on an unexpected problem."
+            )
+        finally:
+            session.running = False
+            self.post_message(BatchChanged())
+
+    def stop_batch(self, *, now):
+        session = self.batch_session
+        session.stopping = True
+        if now:
+            session.control.now()
+        else:
+            session.control.after_current()
+
+    def batch_discarded(self):
+        self.batch_session = None
+
+    def on_batch_changed(self):
+        session = self.batch_session
+        if session is not None and not session.running and session.quit_after:
+            self.exit()
+            return
+        for screen in self.screen_stack:
+            if hasattr(screen, "batch_changed"):
+                screen.batch_changed()
+        if (
+            session is not None
+            and not session.running
+            and not isinstance(self.screen, BatchScreen)
+        ):
+            self.notify(
+                session.error or brief(session.batch) or "Batch finished.",
+                title="Batch analysis",
+            )
+
+    def quit_batch(self, choice):
+        if not choice:
+            return
+        if not self.batch_running:
+            self.exit()
+            return
+        self.batch_session.quit_after = True
+        self.stop_batch(now=choice == "now")
+        self.notify("KnowQuarry will close when the batch has stopped.")
+
+    def on_unmount(self):
+        if self.batch_running:  # Nothing keeps running after the app closes.
+            self.stop_batch(now=True)
 
     def use_config(self, saved):
         """Apply saved settings, keeping a workspace chosen for this session."""
@@ -815,6 +937,21 @@ class KnowQuarryApp(App):
         if isinstance(self.screen, YouTubeSetupScreen) and self.screen.busy:
             self.notify(
                 "Wait for the dependency check or cancel the installation before quitting."
+            )
+            return
+        if self.batch_running:
+            self.push_screen(
+                Ask(
+                    "Quit while a batch is running?",
+                    "The batch does not continue after KnowQuarry closes. Finished notes "
+                    "are kept, and you can continue it next time.",
+                    [
+                        ("after", "Finish this transcript, then quit"),
+                        ("now", "Stop now and quit"),
+                    ],
+                    "Stay",
+                ),
+                self.quit_batch,
             )
             return
         await super().action_quit()

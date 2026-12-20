@@ -2124,7 +2124,7 @@ def test_library_language_and_safe_batch_selection_in_a_narrow_terminal(
         await pilot.pause(0.25)
         await pilot.click("#library-more")
         button = app.screen.query_one("#library-delete-many")
-        button.scroll_visible(immediate=True)
+        button.scroll_visible(animate=False, immediate=True)
         await pilot.pause()
         assert await pilot.click(button)
         assert isinstance(app.screen, ChooseTranscripts)

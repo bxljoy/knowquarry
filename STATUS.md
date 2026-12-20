@@ -2,7 +2,7 @@
 
 Search across learning notes and all archived transcripts is on `main` ([PR #39](https://github.com/bxljoy/knowquarry/pull/39), [PR #40](https://github.com/bxljoy/knowquarry/pull/40)), from the terminal app and `knowquarry search`. Offline tests and CI passed, and the maintainer's hands-on check passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged. See [ADR 0007](docs/adr/0007-search.md), and the [measurements and limits](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
 
-Search and Batch AI Analysis are planned as the main features of v0.3.0. Batch analysis is being designed; nothing is implemented yet.
+Search and Batch AI Analysis are planned as the main features of v0.3.0. Batch analysis is implemented ([ADR 0008](docs/adr/0008-batch-analysis.md)) and awaits the maintainer's hands-on check.
 
 # v0.2.2 · released
 
