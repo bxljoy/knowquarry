@@ -1,11 +1,11 @@
-# v0.3.0 · prepared, not released
+# v0.3.0 · released
 
-The release is prepared for approval. Nothing has been tagged or published. Feature scope is frozen to two additions:
+**v0.3.0 was published on 2026-12-20** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.3.0) and [PyPI](https://pypi.org/project/knowquarry/0.3.0/). It adds two features:
 
 - **Global Knowledge Search** ([PR #39](https://github.com/bxljoy/knowquarry/pull/39), [PR #40](https://github.com/bxljoy/knowquarry/pull/40)): search learning notes and all archived transcripts, from the terminal app and `knowquarry search`. See [ADR 0007](docs/adr/0007-search.md) and the [measurements and limits](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
 - **Batch AI Analysis** ([PR #43](https://github.com/bxljoy/knowquarry/pull/43), [PR #44](https://github.com/bxljoy/knowquarry/pull/44)): analyze up to 20 chosen transcripts after one review. See [ADR 0008](docs/adr/0008-batch-analysis.md) and the [limits](docs/IMPLEMENTATION_PLAN.md#batch-ai-analysis).
 
-The maintainer's hands-on checks of both features passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged. See the [release notes](docs/RELEASE_NOTES_0.3.0.md).
+The maintainer's hands-on checks of both features passed on 2026-12-20. Archive formats, analysis contracts, evidence mappings and cache identities are unchanged, and workspaces from v0.2.x need no migration. Offline tests, CI, upgrade checks from each v0.2.x version, the release workflow and a fresh install from PyPI passed. See the [release notes](docs/RELEASE_NOTES_0.3.0.md).
 
 # v0.2.2 · released
 
