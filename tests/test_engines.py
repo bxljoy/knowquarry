@@ -17,7 +17,6 @@ from knowquarry.batch_ui import ReviewBatch
 from knowquarry.library_ui import ConfirmAnalysis
 from knowquarry.ui import DashboardScreen, KnowQuarryApp, SetupScreen
 
-CLAUDE = {"installed": True, "version": "2.1.353", "supported": True, "key": True}
 OPUS = "claude-opus-5-5"
 NOT_READY = engines.Readiness(False, "It isn't ready.", "Fix it.")
 
@@ -33,21 +32,9 @@ NOT_READY = engines.Readiness(False, "It isn't ready.", "Fix it.")
         ("codex", {"installed": True, "login": "signed_out"}, False, "codex login"),
         ("codex", {"installed": True, "login": "unknown"}, False, "Couldn't check"),
         ("codex", {"installed": False}, False, "isn't installed"),
-        ("claude-code", CLAUDE, True, "only known when an analysis runs"),
-        ("claude-code", CLAUDE | {"key": False}, False, "ANTHROPIC_API_KEY isn't set"),
-        (
-            "claude-code",
-            CLAUDE | {"supported": False, "version": "2.1.200 (Claude Code)"},
-            False,
-            "2.1.200 is too old. Update it to 2.1.285",
-        ),
-        (
-            "claude-code",
-            CLAUDE | {"supported": False, "version": None},
-            False,
-            "Couldn't read",
-        ),
-        ("claude-code", {}, False, "isn't installed"),
+        # Whatever is installed, signed in or set.
+        ("claude-code", {}, False, "no longer runs Claude Code with an API key"),
+        ("claude-code", {"installed": True, "key": True}, False, "isn't available yet"),
     ],
 )
 def test_readiness(key, facts, ready, words):
@@ -89,33 +76,6 @@ def test_an_unsupported_effort_is_never_replaced_silently(saved, levels, value, 
     options, chosen, note = engines.effort_choice(saved, levels)
     assert chosen == value and value in {v for _, v in options}
     assert bool(note) is asks
-
-
-@pytest.mark.parametrize("text_", ["", "x", "0", "-1", "nan", "inf"])
-def test_budget_must_be_positive_and_finite(text_):
-    assert engines.budget(text_) is None
-    assert engines.budget("0.5") == 0.5
-
-
-def test_claude_detection_reads_only_version_and_key_presence(tmp_path, monkeypatch):
-    fake = tmp_path / "claude"
-    log = tmp_path / "log"
-    fake.write_text(
-        f"#!{sys.executable}\nimport json, os, sys\n"
-        f"open({str(log)!r}, 'a').write(json.dumps([sys.argv[1:], sorted(os.environ)]) + '\\n')\n"
-        "print('2.1.353 (Claude Code)')\n"
-    )
-    fake.chmod(0o700)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-secret")
-    found = claude_code.detect()
-    assert found == CLAUDE | {"version": "2.1.353 (Claude Code)"}
-    (call,) = [json.loads(line) for line in log.read_text().splitlines()]
-    assert call[0] == ["--version"] and "ANTHROPIC_API_KEY" not in call[1]
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
-    assert not engines.detect("claude-code").ready
-    monkeypatch.setenv("PATH", str(tmp_path / "none"))
-    assert "isn't installed" in str(engines.detect("claude-code"))
 
 
 def test_doctor_reports_engines_without_secrets(tmp_path):
@@ -188,52 +148,44 @@ def pressed(app):
     return app.screen.engine()
 
 
-def test_claude_only_is_preselected_with_opus_at_medium(tmp_path):
-    fake, _ = probes(installed=False, login="unavailable", claude=CLAUDE)
+def both_ready(monkeypatch):
+    """As if Claude Code could run again, so that the choice between engines stays tested."""
+    monkeypatch.setattr(claude_code, "UNAVAILABLE", None)
+    monkeypatch.setattr(
+        engines,
+        "readiness",
+        lambda key, _facts: engines.Readiness(True, f"{key} ready."),
+    )
+
+
+def test_claude_is_shown_but_cannot_be_chosen(tmp_path):
+    fake, _ = probes(installed=False, login="unavailable")
     app, location = setup_app(tmp_path, fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        assert pressed(app) == "claude-code"
-        await next_step(app, pilot)
-        assert app.screen.query_one("#model-choice", Select).value == OPUS
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        picker = app.screen.query_one("#model-effort", Select)
-        assert picker.display and picker.value == engines.RECOMMENDED
-        # What the user sees, not only the value behind it.
-        shown = picker.query_one("SelectCurrent #label", Static)
-        assert str(shown.render()) == "Medium (recommended)"
-        while app.screen.query_one("#steps").current != "review":
-            await next_step(app, pilot)
-        summary = text(app, "#summary")
-        for part in (
-            "Claude Code, Anthropic",
-            OPUS,
-            "Medium",
-            "ANTHROPIC_API_KEY",
-            "budget",
-        ):
-            assert part in summary
+        button = app.screen.query_one("#engine-claude-code", RadioButton)
+        assert button.disabled and "Claude plan (not available yet)" in str(
+            button.label
+        )
+        assert pressed(app) == "mock"
+        await pilot.click("#engine-claude-code")
+        assert pressed(app) == "mock"
         await finish(app, pilot)
 
     asyncio.run(drive(app, steps))
-    saved = config.load(location)
-    assert (saved.runtime, saved.model, saved.reasoning_effort) == (
-        "claude-code",
-        OPUS,
-        None,
-    )
+    assert config.load(location).runtime == "mock"
 
 
-def test_both_ready_asks_once(tmp_path):
-    fake, _ = probes(claude=CLAUDE)
+def test_both_ready_asks_once(tmp_path, monkeypatch):
+    both_ready(monkeypatch)
+    fake, _ = probes()
     app, location = setup_app(tmp_path, fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
         assert pressed(app) is None
-        assert "both ready" in text(app, "#engine-status")
+        assert "More than one engine is ready" in text(app, "#engine-status")
         await next_step(app, pilot)
         assert app.screen.query_one("#steps").current == "engine"
         assert "Choose" in text(app, "#error")
@@ -247,14 +199,14 @@ def test_both_ready_asks_once(tmp_path):
 
 
 def test_neither_ready_offers_help_and_preview(tmp_path):
-    fake, _ = probes(login="signed_out", claude=CLAUDE | {"key": False})
+    fake, _ = probes(login="signed_out")
     app, _ = setup_app(tmp_path, fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
         assert pressed(app) == "mock"
         status = text(app, "#engine-status")
-        assert "codex login" in status and "ANTHROPIC_API_KEY isn't set" in status
+        assert "codex login" in status and "API key" not in status
         assert app.screen.query_one("#sign-in").display
 
     asyncio.run(drive(app, steps))
@@ -263,19 +215,15 @@ def test_neither_ready_offers_help_and_preview(tmp_path):
 @pytest.mark.parametrize(
     ("saved", "found"),
     [
-        # The other engine is ready each time.
         (
             {"runtime": "codex", "model": "codex-test"},
-            {"installed": False, "login": "unavailable", "claude": CLAUDE},
+            {"installed": False, "login": "unavailable"},
         ),
-        (
-            {"runtime": "claude-code", "model": "opus"},
-            {"claude": CLAUDE | {"key": False}},
-        ),
-        ({"runtime": "claude-code"}, {"claude": {}}),
+        ({"runtime": "claude-code", "model": "opus"}, {}),
+        ({"runtime": "claude-code"}, {"login": "signed_out"}),
         ({"runtime": "claude-code", "model": OPUS, "reasoning_effort": "high"}, {}),
         ({"runtime": "claude-code", "model": OPUS, "reasoning_effort": "default"}, {}),
-        ({"runtime": "mock"}, {"claude": CLAUDE}),
+        ({"runtime": "mock"}, {}),
     ],
 )
 def test_saved_settings_survive_settings_unchanged(tmp_path, saved, found):
@@ -292,8 +240,9 @@ def test_saved_settings_survive_settings_unchanged(tmp_path, saved, found):
     assert location.read_bytes() == before
 
 
-def test_changing_effort_and_model_in_settings(tmp_path):
-    fake, _ = probes(claude=CLAUDE)
+def test_changing_effort_and_model_in_settings(tmp_path, monkeypatch):
+    both_ready(monkeypatch)
+    fake, _ = probes()
     app, location = setup_app(
         tmp_path, fake, runtime="claude-code", model=OPUS, reasoning_effort="high"
     )
@@ -313,6 +262,9 @@ def test_changing_effort_and_model_in_settings(tmp_path):
         app.screen.query_one("#model-choice", Select).value = "claude-sonnet-5-5"
         await settled(app, pilot)
         assert picker.display and picker.value == engines.RECOMMENDED
+        # What the user sees, not only the value behind it.
+        shown = picker.query_one("SelectCurrent #label", Static)
+        assert str(shown.render()) == "Medium (recommended)"
         picker.value = "max"
         await settled(app, pilot)
         await finish(app, pilot)
@@ -322,25 +274,32 @@ def test_changing_effort_and_model_in_settings(tmp_path):
     assert (saved.model, saved.reasoning_effort) == ("claude-sonnet-5-5", "max")
 
 
-def test_dashboard_names_the_configured_engine_only(tmp_path):
-    fake, _ = probes(login="signed_out", claude=CLAUDE)
-    app, _ = setup_app(tmp_path, fake, runtime="claude-code", model="opus")
+def test_saved_claude_settings_are_explained_and_can_be_changed(tmp_path):
+    fake, _ = probes()
+    app, location = setup_app(tmp_path, fake, runtime="claude-code", model="opus")
     app.start = "auto"
 
-    async def ready(app, _pilot):
+    async def dashboard(app, _pilot):
         shown = text(app, "#settings")
-        assert "Claude Code, Anthropic" in shown and "opus" in shown
-        assert "Everything needed is in place" in text(app, "#health")
+        assert "Claude Code, Anthropic" in shown and "no longer supported" in shown
+        assert "no longer runs Claude Code with an API key" in text(app, "#health")
 
-    asyncio.run(drive(app, ready))
-    fake, _ = probes(claude=CLAUDE | {"key": False})
-    app.probes = replace(fake, efforts=engines.model_efforts)
-    app2 = KnowQuarryApp(config_path=tmp_path / "config.toml", probes=app.probes)
+    asyncio.run(drive(app, dashboard))
+    app = KnowQuarryApp("setup", config_path=location, probes=app.probes)
 
-    async def unready(app, _pilot):
-        assert "ANTHROPIC_API_KEY isn't set" in text(app, "#health")
+    async def change(app, pilot):
+        await fill(tmp_path)(app, pilot)
+        button = app.screen.query_one("#engine-claude-code", RadioButton)
+        assert pressed(app) == "claude-code" and "no longer" in str(button.label)
+        assert "Choose another engine" in text(app, "#engine-status")
+        assert "model" not in app.screen.steps()
+        app.screen.query_one("#engine-codex", RadioButton).value = True
+        await pilot.pause()
+        await finish(app, pilot)
 
-    asyncio.run(drive(app2, unready))
+    asyncio.run(drive(app, change))
+    saved = config.load(location)
+    assert (saved.runtime, saved.model) == ("codex", None)
 
 
 # Single analysis and batches
@@ -371,39 +330,24 @@ async def opened(app, pilot, screen):
 @pytest.mark.parametrize(
     ("settings", "effort"),
     [
-        ({"runtime": "claude-code", "model": OPUS}, "medium"),
-        ({"runtime": "claude-code", "model": OPUS, "reasoning_effort": "high"}, "high"),
-        (
-            {"runtime": "claude-code", "model": OPUS, "reasoning_effort": "default"},
-            None,
-        ),
-        ({"runtime": "claude-code", "model": "opus"}, None),
-        ({"runtime": "claude-code"}, None),
-        ({"runtime": "codex"}, None),
+        ({"model": "codex-test"}, "medium"),
+        ({"model": "codex-test", "reasoning_effort": "high"}, "high"),
+        ({"model": "codex-test", "reasoning_effort": "default"}, None),
+        ({}, None),
     ],
 )
 def test_single_and_batch_request_the_same(bench, tmp_path, settings, effort):  # noqa: F811
     (sid,) = bench.add("a")
-    app, cfg = library(bench, tmp_path, **settings)
-    levels = engines.model_efforts if settings["runtime"] != "codex" else lambda *_: ()
-    app.probes = replace(app.probes, efforts=levels)
-    claude = settings["runtime"] == "claude-code"
+    levels = ("low", "medium", "high") if settings else ()
+    app, cfg = library(bench, tmp_path, levels=levels, runtime="codex", **settings)
 
     async def steps(app, pilot):
         (source,) = services.list_sources(bench.root)
         one = await opened(app, pilot, ConfirmAnalysis(source, cfg))
         shown = text(app, "#consent-details")
-        if claude:
-            app.screen.query_one("#analysis-budget", Input).value = "0.5"
         app.screen.query_one("#consent-send", Button).press()
         await pilot.pause()
-
         await opened(app, pilot, ReviewBatch(cfg, [sid]))
-        if claude:
-            app.screen.query_one("#review-cost", Input).value = "0.5"
-            await pilot.pause()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
         reviewed = app.screen.reviewed
         assert one[0] == reviewed.settings.request(sid)
         assert reviewed.settings.reasoning_effort == effort
@@ -417,10 +361,9 @@ def test_single_and_batch_request_the_same(bench, tmp_path, settings, effort):  
     assert bench.calls == []
 
 
-@pytest.mark.parametrize("runtime", ["codex", "claude-code"])
-def test_nothing_can_be_sent_while_the_engine_is_not_ready(bench, tmp_path, runtime):  # noqa: F811
+def test_nothing_can_be_sent_while_the_engine_is_not_ready(bench, tmp_path):  # noqa: F811
     (sid,) = bench.add("a")
-    app, cfg = library(bench, tmp_path, levels=(), state=NOT_READY, runtime=runtime)
+    app, cfg = library(bench, tmp_path, levels=(), state=NOT_READY, runtime="codex")
 
     async def steps(app, pilot):
         (source,) = services.list_sources(bench.root)
@@ -430,15 +373,47 @@ def test_nothing_can_be_sent_while_the_engine_is_not_ready(bench, tmp_path, runt
         app.screen.action_cancel()
         await pilot.pause()
         await opened(app, pilot, ReviewBatch(cfg, [sid]))
-        if runtime == "claude-code":
-            app.screen.query_one("#review-cost", Input).value = "0.5"
-            await pilot.pause()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
         assert "It isn't ready. Fix it." in text(app, "#review-status")
         assert app.screen.query_one("#review-send", Button).disabled
 
     asyncio.run(drive(app, steps))
+
+
+def test_saved_claude_settings_cannot_send_from_any_screen(bench, tmp_path):  # noqa: F811
+    ids = bench.add("a", "b")
+    # Even if a readiness check were wrong.
+    app, cfg = library(bench, tmp_path, runtime="claude-code", model=OPUS)
+    settings = batch.Settings("claude-code", OPUS, None, "general", "source", 20, 0.1)
+    old = batch.Batch(
+        "20261201T120000-0a1b2c3d",
+        settings,
+        [batch.Item(sid) for sid in ids],
+        state=batch.BatchState.PAUSED,
+        code="quota_exhausted",
+    )
+    batch._save(bench.root, old)
+
+    async def steps(app, pilot):
+        source = services.list_sources(bench.root)[0]
+        await opened(app, pilot, ConfirmAnalysis(source, cfg))
+        assert "no longer runs Claude Code" in text(app, "#consent-status")
+        assert "will be sent" not in text(app, "#consent-details")
+        assert app.screen.query_one("#consent-send", Button).disabled
+        app.screen.action_cancel()
+        await pilot.pause()
+        await opened(app, pilot, ReviewBatch(cfg, ids))
+        assert "Choose another engine" in text(app, "#review-status")
+        assert app.screen.query_one("#review-send", Button).disabled
+        app.screen.action_cancel()
+        await pilot.pause()
+        await opened(app, pilot, ReviewBatch(cfg, paused=batch.saved(bench.root).batch))
+        assert "This batch can't continue" in text(app, "#review-status")
+        details = text(app, "#review-details")
+        assert "Can't be sent (2)" in details and "will be sent" not in details
+        assert app.screen.query_one("#review-send", Button).disabled
+
+    asyncio.run(drive(app, steps))
+    assert batch.saved(bench.root).batch.settings == settings
 
 
 def test_an_unsupported_saved_effort_has_to_be_chosen_again(bench, tmp_path):  # noqa: F811

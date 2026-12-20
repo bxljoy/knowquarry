@@ -317,7 +317,7 @@ def test_budget_and_consent_rules(harness, monkeypatch):
         ),
         (
             ["--provider", "claude-code", "--allow-remote", "--model", "claude-test"],
-            "--max-budget-usd",
+            "no longer runs Claude Code",
         ),
     ]
     for flags, error in cases:

@@ -36,6 +36,7 @@ from .runtime import (
     without_account_details,
 )
 
+UNAVAILABLE = None  # See claude_code.py.
 LABEL = "Codex"
 # Part of every stored note's identity. Revision 1 is this file's hash in v0.2.0 to v0.3.0,
 # so notes made with those versions still match. Set a new value, such as "codex/2",

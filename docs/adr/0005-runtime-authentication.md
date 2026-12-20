@@ -40,4 +40,16 @@ Subscription login avoids per-token API charges for personal analysis, but only 
 
 The supported sign-in modes are unchanged: Codex with ChatGPT, Codex with an explicit API key from the command line only, and Claude Code with an explicit API key and a required budget. Third-party OAuth and credential reuse stay out of scope.
 
+## Amendment, 2026-12-20: Claude Code API-key mode removed
+
+This supersedes the Claude Code rows of the table above and the parts of the previous amendment about running it.
+
+- **Decision:** the maintainer wants one Claude Code mode, with the user's own Pro or Max plan, matching Codex with ChatGPT. The API-key mode is removed instead of being kept beside it.
+- **Until then Claude Code can't run.** Using a Claude plan still needs a written answer from Anthropic and a separate approval. The question has not been sent, and no permission is assumed. Setup shows the option as not available.
+- **Nothing is converted.** Saved settings, commands and paused batches from the API-key mode are recognized and refused with an explanation. Reading them as consent to use a subscription would change who is billed.
+- **History stays.** Notes, run records and cache identities are unchanged. The Claude identity now stands for the removed mode only, so a later mode needs its own.
+- **Codex is unaffected,** including its API-key mode on the command line. Direct API providers, if added, are separate engines with their own keys.
+
+The supported sign-in modes are now Codex with ChatGPT, and Codex with an explicit API key from the command line only.
+
 Sources: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

@@ -40,6 +40,7 @@ EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 class ErrorCode(StrEnum):
     CONSENT_REQUIRED = "consent_required"
     INVALID_OPTIONS = "invalid_options"
+    ENGINE_UNAVAILABLE = "engine_unavailable"
     EXECUTABLE_MISSING = "executable_missing"
     CREDENTIALS_MISSING = "credentials_missing"
     AUTH_MISMATCH = "auth_mismatch"

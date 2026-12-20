@@ -71,6 +71,7 @@ RESULT_PROBLEMS = {
 NOT_SENT = {
     ErrorCode.CONSENT_REQUIRED,
     ErrorCode.INVALID_OPTIONS,
+    ErrorCode.ENGINE_UNAVAILABLE,
     ErrorCode.EXECUTABLE_MISSING,
     ErrorCode.CREDENTIALS_MISSING,
     ErrorCode.AUTH_MISMATCH,
@@ -84,10 +85,11 @@ REASONS = {
     ErrorCode.TOOL_USE_DETECTED: "The model tried to use a tool, so its result was rejected.",
     analysis.ResultRejected.code: "The result did not pass the evidence checks.",
     ErrorCode.INVALID_OPTIONS: "The provider settings are no longer valid.",
+    ErrorCode.ENGINE_UNAVAILABLE: "KnowQuarry can't run this AI engine.",
     ErrorCode.EXECUTABLE_MISSING: "The provider's command-line tool was not found.",
     ErrorCode.CREDENTIALS_MISSING: "The provider's API key is not set.",
     ErrorCode.AUTH_MISMATCH: "The provider sign-in could not be confirmed. Check it in Settings.",
-    ErrorCode.AUTH_REJECTED: "The provider refused the API key or its permissions.",
+    ErrorCode.AUTH_REJECTED: "The provider refused the sign-in, API key or permissions.",
     ErrorCode.RUNTIME_OUTDATED: "The provider's command-line tool is too old or its version could not be read. Update it.",
     ErrorCode.BUSY: "Another analysis is running in this workspace.",
     ErrorCode.START_FAILED: "The provider's command-line tool could not start.",
@@ -284,6 +286,15 @@ def _adapter(settings):
     return adapter, adapter.Options.from_args(settings.request(""))
 
 
+def _require_engine(settings):
+    """Refuse an engine that can't run. Its saved batches and notes stay readable."""
+    adapter = analysis.RUNTIMES.get(settings.provider)
+    if adapter is not None and adapter.UNAVAILABLE:
+        raise Failure(
+            f"{adapter.UNAVAILABLE} Nothing was sent. Choose another engine in Settings."
+        )
+
+
 def _title(root, source_id):
     """The title of a transcript whose text can't be read, if its details still can."""
     try:
@@ -324,6 +335,7 @@ def review(workspace, source_ids, settings):
         raise Failure(f"Choose at most {MAX_ITEMS} transcripts for one batch.")
     if not all(SOURCE_ID.fullmatch(sid) for sid in ids):
         raise Failure("Invalid source ID")
+    _require_engine(settings)
     root = services.workspace_root(workspace)
     adapter, options = _adapter(settings)
     return Review(
@@ -542,6 +554,8 @@ def run(workspace, reviewed, *, authorized, control=None, progress=None):
     """
     if not authorized:
         raise Failure("Review and confirm the batch before anything is sent.")
+    if reviewed.send:  # Recording notes that already exist sends nothing.
+        _require_engine(reviewed.settings)
     root = services.workspace_root(workspace)
     control = control or Control()
     adapter, options = _adapter(reviewed.settings)

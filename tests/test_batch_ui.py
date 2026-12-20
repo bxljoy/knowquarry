@@ -186,35 +186,6 @@ def test_channel_filter_keeps_hidden_choices_visible_in_the_count(make):
     play(app, steps)
 
 
-def test_claude_needs_a_budget_and_shows_the_total(bench, make):  # noqa: F811
-    bench.add("a", "b")
-    app = make(runtime="claude-code", model="claude-test")
-
-    async def steps(app, pilot):
-        app.push_screen(
-            ReviewBatch(
-                app.config, [s.source_id for s in services.list_sources(bench.root)]
-            )
-        )
-        await pilot.pause()
-        await until(pilot, lambda: "budget" in text(app, "#review-status"))
-        assert not enabled(app, "#review-send")
-        cost = app.screen.query_one("#review-cost", Input)
-        for wrong in ("0", "-1", "nan", "x"):
-            cost.value = wrong
-            await pilot.pause()
-            assert not enabled(app, "#review-send")
-        cost.value = "1.5"
-        await until(pilot, lambda: enabled(app, "#review-send"))
-        details = text(app, "#review-details")
-        assert "$1.50 each, $3.00 in total" in details and "Anthropic" in details
-        cost.value = ""
-        await pilot.pause()
-        assert not enabled(app, "#review-send") and app.screen.reviewed is None
-
-    play(app, steps)
-
-
 def test_the_app_stays_usable_while_a_batch_runs(bench, make):  # noqa: F811
     bench.add("alpha", "beta", "gamma")
     bench.plan(beta="hang")

@@ -1,35 +1,36 @@
-"""Noninteractive Claude Code boundary for one transcript. Anthropic API key only."""
+"""Claude Code, which KnowQuarry can't start at the moment.
+
+The API-key mode of v0.2.0 to v0.3.0 was removed, and using a Claude plan waits for
+Anthropic's written answer (ADR 0005). Nothing here starts a process or reads a credential.
+What stays: the identity of existing notes and paused batches, and the request limits and
+result checks that a later sign-in mode needs.
+"""
 
 import json
 import math
-import os
 import re
-import shutil
 from dataclasses import dataclass
-from pathlib import Path
 
-from .archive import encode
 from .runtime import (
     ErrorCode,
-    RunDiagnostics,
     RuntimeFailure,
     counts,
     model_identifier,
     number,
-    run_process,
-    runtime_version,
-    task_directory,
 )
 
 LABEL = "Claude Code"
+# Why this engine can't run. Every entry point checks it before doing anything else.
+UNAVAILABLE = (
+    "KnowQuarry no longer runs Claude Code with an API key, and using your Claude plan "
+    "isn't available yet."
+)
 # Part of every stored note's identity. Revision 1 is this file's hash in v0.2.0 to v0.3.0,
-# so notes made with those versions still match. Set a new value, such as "claude-code/2",
-# when a change could alter a successful result: the prompt, response schema, model,
-# sign-in, tools or isolation. Older notes are then kept but no longer reused.
-# tests/test_identity.py fails until that decision is recorded.
+# and stands for the removed API-key mode only. It must never change, or those notes and
+# paused batches would no longer be recognized. Another sign-in mode needs its own value.
 IDENTITY = "1b64d60d007bda208e4263171df6ec7b8cc29e6adf5ad01366ecc836f9a727ee"
 # Claude Code repeats requests and changes models by itself unless told otherwise.
-# The last control below needs 2.1.285, so older versions are refused.
+# The last control below needs 2.1.285.
 MINIMUM_VERSION = (2, 1, 285)
 CONTROLS = {
     "CLAUDE_CODE_MAX_RETRIES": "0",
@@ -121,6 +122,8 @@ def model_efforts(model):
 
 @dataclass(frozen=True)
 class Options:
+    """The settings of the removed API-key mode, as stored with its notes and batches."""
+
     model: str | None
     budget_usd: float
     reasoning_effort: str | None = None
@@ -167,10 +170,10 @@ class Options:
         return EMPTY_TELEMETRY
 
     def argv(self, executable: str, prompt: str) -> list[str]:
+        """The request limits only. A sign-in check and settings isolation must be added."""
         return [
             executable,
             "--print",
-            "--bare",
             "--no-session-persistence",
             "--output-format",
             "json",
@@ -191,29 +194,25 @@ class Options:
             "--model",
             self.model if self.model is not None else "default",
             *(["--effort", self.reasoning_effort] if self.reasoning_effort else []),
-            "--max-budget-usd",
-            str(self.budget_usd),
             "--system-prompt",
             prompt,
         ]
 
 
-def telemetry(envelope, key):
+def telemetry(envelope):
     model_usage = envelope.get("modelUsage")
     models = None
     if isinstance(model_usage, dict):
         models = {}
         for model, detail in model_usage.items():
             tokens = counts(detail, MODEL_TOKEN_FIELDS)
-            if not model_identifier(model, key) or tokens is None:
+            if not model_identifier(model) or tokens is None:
                 continue
             canonical = detail.get("canonicalModel")
             models[model] = {
                 **tokens,
                 "costUSD": number(detail.get("costUSD")),
-                "canonicalModel": canonical
-                if model_identifier(canonical, key)
-                else None,
+                "canonicalModel": canonical if model_identifier(canonical) else None,
             }
     return {
         "total_cost_usd": number(envelope.get("total_cost_usd")),
@@ -224,37 +223,12 @@ def telemetry(envelope, key):
     }
 
 
-EMPTY_TELEMETRY = telemetry({}, "")
+EMPTY_TELEMETRY = telemetry({})
 
 
 def supported(version):
     found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
     return found is not None and tuple(map(int, found.groups())) >= MINIMUM_VERSION
-
-
-def detect():
-    """Read-only facts for setup: installed, version and whether a key is set."""
-    executable = shutil.which("claude")
-    version = None
-    if executable is not None:
-        with task_directory("knowquarry-claude-") as root:
-            version = runtime_version(
-                [os.path.abspath(executable), "--version"],
-                {
-                    "HOME": str(root / "home"),
-                    "TMPDIR": str(root / "tmp"),
-                    "PATH": os.defpath,
-                    "DISABLE_AUTOUPDATER": "1",
-                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                },
-                root / "work",
-            )
-    return {
-        "installed": executable is not None,
-        "version": version,
-        "supported": supported(version),
-        "key": bool(os.environ.get("ANTHROPIC_API_KEY")),
-    }
 
 
 def provider_failure(envelope):
@@ -284,12 +258,12 @@ def provider_failure(envelope):
     if status in (401, 403) or SIGN_IN.search(text):
         return failure(
             ErrorCode.AUTH_REJECTED,
-            "Anthropic refused the API key or its permissions. Check ANTHROPIC_API_KEY.",
+            "Anthropic refused the sign-in or its permissions.",
         )
     if status == 404:
         return failure(
             ErrorCode.PROVIDER_ERROR,
-            "The requested model was not found or is not available to this API key.",
+            "The requested model was not found or is not available to this account.",
         )
     return failure(
         ErrorCode.PROVIDER_ERROR, "The provider did not return a successful result."
@@ -324,79 +298,24 @@ def other_model(requested, envelope):
     )
 
 
-def analyze(
-    options: Options,
-    profile: dict,
-    skill: str,
-    context: dict,
-    timeout: float,
-    record: RunDiagnostics,
-):
-    executable = shutil.which("claude")
-    if executable is None:
-        raise failure(
-            ErrorCode.EXECUTABLE_MISSING,
-            "Install the native Claude Code executable on PATH.",
-        )
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise failure(
-            ErrorCode.CREDENTIALS_MISSING, "Set ANTHROPIC_API_KEY for the approved run."
-        )
-    executable = os.path.abspath(executable)
-    system_prompt = (
-        RULES
-        + skill
-        + "\n\nLearning profile\n"
-        + json.dumps(profile, ensure_ascii=False)
-    )
-    # The request context: source ID, caption metadata and segments. Untrusted evidence.
-    payload = encode(context)
-    with task_directory("knowquarry-claude-") as root:
-        environment = {
-            "HOME": str(root / "home"),
-            "TMPDIR": str(root / "tmp"),
-            "PATH": os.defpath,
-            "DISABLE_AUTOUPDATER": "1",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            **CONTROLS,
-        }
-        record.runtime_version = runtime_version(
-            [executable, "--version"], environment, Path(root / "work")
-        )
-        if not supported(record.runtime_version):
-            raise failure(
-                ErrorCode.RUNTIME_OUTDATED,
-                "Nothing was sent. Update Claude Code to "
-                + ".".join(map(str, MINIMUM_VERSION))
-                + " or later, so that its automatic retries and model changes can be turned off.",
-            )
-        raw = run_process(
-            LABEL,
-            options.argv(executable, system_prompt),
-            payload,
-            timeout,
-            {**environment, "ANTHROPIC_API_KEY": key},
-            root / "work",
-            key.encode(),
-            record,
-        )
+def read_result(raw, requested_model, record):
+    """The candidate in Claude Code's answer. Anything unclear or unexpected is refused."""
     try:
         envelope = json.loads(raw)
     except (ValueError, UnicodeError):
         envelope = None
     if isinstance(envelope, dict) and envelope.get("type") == "result":
-        record.telemetry = telemetry(envelope, key)
+        record.telemetry = telemetry(envelope)
         if envelope.get("is_error") is True or envelope.get("subtype") != "success":
             raise provider_failure(envelope)
     if record.exit_code:
         raise failure(
             ErrorCode.PROCESS_FAILED,
-            "Process failed. Check Claude Code and Anthropic API configuration.",
+            "Process failed. Check Claude Code and its sign-in.",
         )
     if record.telemetry is None:
         raise failure(ErrorCode.INVALID_RESPONSE, "Expected a JSON result envelope.")
-    if other_model(options.model, envelope):
+    if other_model(requested_model, envelope):
         raise failure(
             ErrorCode.PROVIDER_ERROR,
             "Claude Code reported a different model than the one requested.",

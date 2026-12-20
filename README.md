@@ -1,6 +1,6 @@
 # KnowQuarry
 
-KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex or Claude Code is optional, and nothing is sent until you confirm the exact transcripts.
+KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex is optional, and nothing is sent until you confirm the exact transcripts.
 
 **v0.3.0** adds [search](#search-your-library) across notes and transcripts, and [analysis of several transcripts](#analyze-several-transcripts) after one review. **v0.2.2** fixed `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
@@ -34,15 +34,15 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 |---|---|---|---|
 | Preview mode | Nothing. Offline extractive previews, no AI | None | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
-| Claude Code | The official [Claude Code](https://code.claude.com/docs) CLI, version 2.1.285 or later, and `ANTHROPIC_API_KEY` in your environment | Your Anthropic API key, per call, with a budget you set for each transcript | Claude Opus 5.5, Medium |
+| Claude Code | **Not available yet.** It is planned for use with your own Claude plan (Pro or Max) | None | None |
 
-Both engines run through their official command-line tool on your computer. KnowQuarry never installs them or stores their credentials, and it asks before sending anything.
+KnowQuarry runs the official command-line tool on your computer. It never installs it or stores its credentials, and it asks before sending anything.
 
-- **Choosing:** if only one engine is ready, setup preselects it. If both are, you choose. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
+- **Choosing:** setup preselects Codex if it is ready, otherwise Preview mode. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
 - **Models:** pick a listed model, the provider default, or a custom identifier. Use an exact model name for reproducible settings, because provider defaults can change. Whether your account can use a model is only known when an analysis runs.
 - **Reasoning effort:** models with known support start at Medium. You can save another level in Settings or change it for each analysis.
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
-- **Claude Code** uses your API key only. Signing in with a Claude subscription is not supported, even if you use one in Claude Code yourself.
+- **Claude Code** can't be used at the moment. KnowQuarry no longer runs it with an API key, and using a Claude plan waits for written confirmation from Anthropic that this is allowed. If you used it in v0.3.0 or earlier, your notes stay readable. Choose another engine in Settings; nothing is sent until you do.
 
 These details describe the current code, which is ahead of v0.3.0. See what is [unreleased](CHANGELOG.md#unreleased).
 
@@ -69,14 +69,14 @@ In a terminal, `knowquarry` opens a short setup wizard the first time. It checks
 
 - **Configuration** lives in `~/.config/knowquarry/config.toml`, or under `$XDG_CONFIG_HOME`, separately from your workspace. The wizard writes it, so you never need to edit it. It never holds API keys or passwords, and it is never replaced without your confirmation.
 - **Saved settings never authorize sending a transcript or a paid run.** Choosing Codex in the wizard doesn't change `knowquarry analyze`, which still defaults to the offline mock and still needs `--allow-remote`. Subcommands only use the configured workspace, when `--workspace` is omitted.
-- **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials. **Claude Code** reads `ANTHROPIC_API_KEY` from your environment only.
+- **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials.
 - **No UI in scripts.** Without a terminal, or with `CI` or `KNOWQUARRY_NO_UI` set, plain `knowquarry` prints help and exits with status 2. Every subcommand works as before.
 
 On the Dashboard, choose **Open Library → Add transcripts → Import a local file**. Select the imported row to read it, or choose **Run offline preview** (under **More actions** when a remote engine is configured). Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. The preview always uses the extractive mock, even if Settings names a remote engine.
 
 For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
 
-With Codex or Claude Code configured, **Analyze with AI** uses the saved engine, model, reasoning effort, profile, and output language, for one transcript or a batch. If the saved engine isn't ready, KnowQuarry explains why and sends nothing. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Claude Code also needs a USD budget for each transcript. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
+With Codex configured, **Analyze with AI** uses the saved engine, model, reasoning effort, profile, and output language, for one transcript or a batch. If the saved engine isn't ready, KnowQuarry explains why and sends nothing. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
 
 Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
@@ -142,7 +142,7 @@ The last command returns a directory containing learning-notes.md, analysis.json
 - Supply optional `--title`, `--origin`, `--language` and `--caption-type auto|manual|unknown`. Origin is descriptive only. Titles never determine paths. A repeat import with conflicting metadata fails. The ID is local: plus the original SHA-256. Files are read-only by convention, published by directory rename and verified on reuse. Hashes detect accidental changes, with no protection against a malicious local user replacing all files.
 - Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel. The mock reads the request on stdin and returns up to three excerpts. It never uses an external model.
 - To validate an existing structured draft use `knowquarry analyze "$id" --profile general --candidate /path/to/candidate.json` in the same workspace. Change the profile to match the draft. Check items use open_question. An answer must use another kind. The profile records the intended audience. The validator cannot establish which instructions an external author actually followed.
-- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. The default mock runs offline. Remote analysis is opt-in and single-source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget, and `--provider claude-code` needs an Anthropic API key and `--max-budget-usd`. Both need `--allow-remote` and `--model`. Failed model runs are not retried automatically.
+- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. The default mock runs offline. Remote analysis is opt-in and single-source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget. It needs `--allow-remote` and `--model`. Failed model runs are not retried automatically.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Segment coverage is a diagnostic of declared spans, not proof that the ideas were covered or understood, and valid references are not the same as faithful ones. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
 
 ### YouTube subtitles
@@ -199,7 +199,8 @@ The summary reports work done this run, recent candidates still to check, and a 
 - Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
 - Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
-- KnowQuarry doesn't retry failed analyses, and turns off Claude Code's own retries and model changes. Claude Code still repeats a few rejected requests on the same model, such as an unavailable model or a safety refusal. See the [measurements](docs/CLAUDE_CODE_ADAPTER.md#retries-model-changes-and-failures). Codex's own connection retries have not been measured.
+- Claude Code is not available as an engine. A batch that was paused with it can't continue: its finished notes are kept, and you can discard the rest.
+- KnowQuarry doesn't retry failed analyses. Codex's own connection retries have not been measured.
 - Scheduled collection and advanced Library filters, sorting and management are not included.
 
 ## Local weekly workflow
@@ -217,7 +218,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-The V1 [Codex adapter review](docs/CODEX_ADAPTER.md) and [Claude Code adapter review](docs/CLAUDE_CODE_ADAPTER.md) describe the opt-in single-source paths and their offline verification. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
+The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) explains what remains of the earlier API-key mode. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
 
 See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 

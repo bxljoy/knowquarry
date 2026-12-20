@@ -325,9 +325,6 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
             )
             yield Static("Checking the transcripts…", id="review-status", markup=False)
             with VerticalScroll(id="review-scroll"):
-                if new and self.engine.needs_budget:
-                    yield Label("Budget for each transcript (USD)")
-                    yield Input(placeholder="Enter a positive amount", id="review-cost")
                 if new:
                     yield Label("Requested effort", id="review-effort-label")
                     yield Select(
@@ -385,12 +382,9 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         if self.paused is not None:
             return self.paused.settings
         effort = self.query_one("#review-effort", Select).value
-        amount = None
-        if self.engine.needs_budget:
-            amount = engines.budget(self.query_one("#review-cost", Input).value)
-        if effort == engines.CHOOSE or (self.engine.needs_budget and amount is None):
+        if effort == engines.CHOOSE:
             return None
-        return services.analysis_settings(self.config, effort, amount)
+        return services.analysis_settings(self.config, effort)
 
     @on(Select.Changed)
     @on(Input.Changed)
@@ -406,11 +400,7 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         settings = self.settings()
         if settings is None:
             self.workers.cancel_group(self, "review")
-            self.status(
-                self.effort_note
-                if self.query_one("#review-effort", Select).value == engines.CHOOSE
-                else "Enter a positive budget in USD for each transcript."
-            )
+            self.status(self.effort_note)
             return
         retry = bool(self.query("#review-retry")) and (
             self.query_one("#review-retry", Checkbox).value
@@ -460,21 +450,26 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
             self.status("Nothing needs to be sent.")
             button.label = "Send"
         button.disabled = not number and (self.paused is None or not found.items)
-        if number and self.unavailable:
+        if number and (self.engine.unavailable or self.unavailable):
             self.status(
-                f"Nothing can be sent yet. {self.unavailable} Then review the batch again."
+                f"This batch can't continue. {self.engine.unavailable} "
+                "Finished notes are kept. Discard the batch to start another."
+                if self.engine.unavailable
+                else f"Nothing can be sent yet. {self.unavailable} "
+                "Then review the batch again."
             )
             button.disabled = True
         self.query_one("#review-details", Static).update(self.details(found))
 
     def details(self, found):
         chosen = found.settings
-        number = len(found.send)
+        blocked = bool(self.engine.unavailable)
+        number = 0 if blocked else len(found.send)
         parts = []
         if number:  # What is disclosed and billed comes before a long list of titles.
             parts.append(
                 f"The text and caption details of {counted(number)} will be sent, one "
-                f"at a time. {engines.billing(chosen, number)}"
+                f"at a time. {self.engine.terms}"
             )
         parts.append(engines.requested(chosen))
         if self.paused is not None and self.differs(chosen):
@@ -483,7 +478,7 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
                 "the settings above. To use the new ones, discard it and start another."
             )
         for title, items in (
-            ("Will be sent", found.send),
+            ("Can't be sent" if blocked else "Will be sent", found.send),
             ("Already has a matching note, not sent", found.cached),
             ("Cannot be analyzed, not sent", found.excluded),
         ):
@@ -502,7 +497,7 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
                 "The batch stops at the first usage limit or provider problem. "
                 "Nothing is retried automatically."
             )
-        if self.past:
+        if self.past and not blocked:
             usage = f"Earlier runs here took {duration(self.past.seconds)}"
             if self.past.input_tokens is not None:
                 usage += f" and {self.past.input_tokens:,} input tokens"

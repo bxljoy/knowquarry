@@ -181,7 +181,7 @@ def test_review_limits_the_selection_and_checks_settings(bench):
     for change in ({"provider": "mock"}, {"model": "bad model"}, {"timeout": 0}):
         with pytest.raises(Failure):
             batch.review(bench.root, ids[:1], replace(bench.settings, **change))
-    with pytest.raises(Failure, match="budget"):
+    with pytest.raises(Failure, match="no longer runs Claude Code"):
         batch.review(
             bench.root, ids[:1], replace(bench.settings, provider="claude-code")
         )
