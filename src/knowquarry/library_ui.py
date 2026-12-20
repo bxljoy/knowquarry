@@ -25,6 +25,7 @@ from textual.widgets import (
 )
 
 from . import batch, engines, services, youtube
+from .analysis_ui import AnalysisChoice
 from .archive import Failure
 from .batch_ui import PROBLEMS, brief, open_batch
 from .library_manage_ui import (
@@ -266,51 +267,30 @@ class AcquireScreen(ModalScreen[dict | None]):
         self.query_one("#acquire-error", Static).update(message)
 
 
-class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
+class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | Path | None]):
+    """Review one analysis. Returns what to send, or the matching note that exists."""
+
     BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = """
     ConfirmAnalysis { align: center middle; }
     ConfirmAnalysis > Vertical { width: 90%; max-width: 80; height: 90%; border: round $warning; padding: 0 1; background: $surface; }
     ConfirmAnalysis VerticalScroll { height: 1fr; }
-    ConfirmAnalysis #consent-error { color: $error; }
+    ConfirmAnalysis #consent-title { text-style: bold; height: 1; }
     """
 
     def __init__(self, source, config):
         super().__init__()
         self.source = source
         self.config = config
+        self.reviewed = None
 
     def compose(self) -> ComposeResult:
-        settings = services.analysis_settings(self.config, None)
         with Vertical():
-            yield Label("Send this transcript for analysis?", classes="title")
+            yield Label("Send this transcript for analysis?", id="consent-title")
             with VerticalScroll():
+                yield AnalysisChoice(self.config)
                 yield Static("", id="consent-status", markup=False)
-                yield Static(
-                    f"Transcript: {source_label(self.source.title)}\n"
-                    f"Archive ID: {self.source.source_id[6:18]}\n"
-                    f"{engines.requested(settings, effort=False)}\n\n"
-                    + (
-                        ""
-                        if self.engine.unavailable
-                        else "Transcript text and caption metadata will be sent. "
-                    )
-                    + self.engine.terms,
-                    id="consent-details",
-                    markup=False,
-                )
-                yield Static(
-                    "Requested effort: provider default",
-                    id="effort-note",
-                    markup=False,
-                )
-                yield Select(
-                    [("Provider default", "")],
-                    value="",
-                    allow_blank=False,
-                    id="analysis-effort",
-                )
-                yield Static("", id="consent-error", markup=False)
+                yield Static("", id="consent-details", markup=False)
             with Horizontal(classes="buttons"):
                 yield Button("Cancel", id="consent-cancel")
                 yield Button(
@@ -322,42 +302,77 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
 
     def on_mount(self):
         self.query_one("#consent-cancel", Button).focus()
-        self.query_one("#analysis-effort").display = False
-        self.query_one("#consent-status", Static).update(
-            f"Checking {self.engine.name}…"
-        )
-        if self.engine.unavailable:
-            self.query_one("#effort-note").display = False
-            state = engines.blocked(self.config.runtime)
-            self.query_one("#consent-status", Static).update(f"! {state}\n")
-        else:
-            self.check_engine()
 
     @property
-    def engine(self):
-        return engines.ENGINES[self.config.runtime]
+    def choice(self):
+        return self.query_one(AnalysisChoice)
 
-    @work
-    async def check_engine(self):
-        cfg = self.config
-        state, levels = await asyncio.gather(
-            asyncio.to_thread(self.app.probes.readiness, cfg.runtime),
-            asyncio.to_thread(self.app.probes.efforts, cfg.runtime, cfg.model),
+    @on(AnalysisChoice.Changed)
+    def check(self):
+        # What was shown no longer applies, so it can't be confirmed either.
+        self.reviewed = None
+        self.query_one("#consent-send", Button).disabled = True
+        self.query_one("#consent-details", Static).update("")
+        self.workers.cancel_group(self, "review")
+        self.status(self.choice.problem())
+        if (settings := self.choice.settings()) is not None:
+            self.prepare(settings)
+
+    @work(exclusive=True, group="review")
+    async def prepare(self, settings):
+        try:
+            found = await asyncio.to_thread(
+                batch.review,
+                self.config.workspace,
+                (self.source.source_id,),
+                settings,
+                batch.Policy.CURRENT,
+            )
+        except PROBLEMS as exc:
+            self.status(
+                str(exc)
+                if isinstance(exc, Failure)
+                else "Could not read the workspace."
+            )
+            return
+        self.show(found)
+
+    def status(self, text):
+        line = self.query_one("#consent-status", Static)
+        line.update(f"! {text}\n" if text else "")
+
+    def show(self, found):
+        (item,) = found.items
+        self.reviewed = found
+        existing = item.outcome == "cached"
+        button = self.query_one("#consent-send", Button)
+        button.label = "Open existing note" if existing else "Send transcript"
+        button.disabled = not (
+            existing or (item.outcome == "send" and self.choice.ready)
         )
-        options, value, note = engines.effort_choice(cfg.reasoning_effort, levels)
-        picker = self.query_one("#analysis-effort", Select)
-        picker.set_options(options)
-        picker.value = value
-        picker.display = len(options) > 1
-        if picker.display:
-            self.query_one("#effort-note", Static).update(note or "Requested effort")
-        self.query_one("#consent-status", Static).update(
-            ""
-            if state.ready
-            else f"! {state}\nNothing can be sent yet. Fix this, or choose another "
-            "engine in Settings.\n"
+        if existing:
+            self.status("")
+            text = (
+                "A note made with exactly these settings already exists. "
+                "Nothing will be sent."
+            )
+        elif item.outcome == "excluded":
+            self.status(f"This transcript can't be analyzed. {item.reason}")
+            text = "Nothing will be sent."
+        else:
+            terms = engines.ENGINES[found.settings.provider].terms
+            text = f"Transcript text and caption metadata will be sent. {terms}"
+            if item.noted:
+                text += (
+                    "\n\nThis transcript already has a note made with other settings. "
+                    "That note is kept, and a new one is added."
+                )
+        self.query_one("#consent-details", Static).update(
+            f"{text}\n\n"
+            f"Transcript: {source_label(self.source.title)}\n"
+            f"Archive ID: {self.source.source_id[6:18]}\n"
+            f"{engines.requested(found.settings)}"
         )
-        self.query_one("#consent-send", Button).disabled = not state.ready
 
     @on(Button.Pressed, "#consent-cancel")
     def action_cancel(self):
@@ -365,12 +380,19 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
 
     @on(Button.Pressed, "#consent-send")
     def confirm(self):
-        effort = self.query_one("#analysis-effort", Select).value
-        if effort == engines.CHOOSE:
-            self.query_one("#consent-error", Static).update("Choose an effort level.")
+        # Only exactly what is shown, even if the choice has just changed.
+        if (
+            self.reviewed is None
+            or self.query_one("#consent-send", Button).disabled
+            or self.reviewed.settings != self.choice.settings()
+        ):
             return
-        settings = services.analysis_settings(self.config, effort)
-        self.dismiss(settings.request(self.source.source_id))
+        (item,) = self.reviewed.items
+        if item.outcome == "cached":
+            folder = self.config.workspace.resolve() / "analyses" / item.source_id[6:]
+            self.dismiss(folder / item.key / "learning-notes.md")
+        else:
+            self.dismiss(self.reviewed.settings.request(item.source_id))
 
 
 class LibraryMenu(ModalScreen[str | None]):
@@ -867,6 +889,8 @@ class LibraryScreen(Screen):
     def after_consent(self, request):
         if request is None:
             self.status("Analysis canceled. No transcript was sent.")
+        elif isinstance(request, Path):
+            self.app.push_screen(NoteReader(self.config.workspace, request))
         else:
             self.start_analysis(request)
 

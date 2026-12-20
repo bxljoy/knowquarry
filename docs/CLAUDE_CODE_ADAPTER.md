@@ -89,7 +89,8 @@ network access was blocked, and no real sign-in was used.
 ## Limits that remain
 
 - **The measurements used a fake API key,** because a plan sign-in must not be sent to a fake
-  server. The live check above is the first use with a real plan.
+  server. The maintainer's check with a
+  real plan passed on 2026-12-20.
 - **Some rejected requests are repeated on the same model,** and no documented setting
   prevents it: HTTP 400 four times, 404 twice, and a safety refusal twice.
 - **Usage credits** may be used after the plan limit if they are turned on in the Claude account.

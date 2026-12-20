@@ -10,6 +10,9 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
   - If it is your saved engine, nothing is sent until you choose an engine again. Your settings are not changed for you.
   - A batch paused in that mode can't continue. Its finished notes are kept, and you can discard the rest.
   - `knowquarry analyze --provider claude-code` stops with an explanation. Use `--provider claude-plan`.
+- **Choose the engine, model and effort for one analysis or batch on its review screen.** Your saved settings are preselected and never changed by it.
+- **New batches skip every transcript that already has a valid AI note**, whichever engine or settings made it. Choose **Analyze with current settings** to add notes made with other settings on purpose; notes made with exactly the same settings are still reused. Continuing a batch never adds transcripts to what you first confirmed.
+- If a note made with exactly the chosen settings exists, **Analyze with AI** opens it and sends nothing.
 - Save a reasoning effort in Settings. It applies to single analyses and new batches, and you can still change it each time. If the model doesn't support the saved effort, you are asked to choose another. **Downgrade:** version 0.3.0 and older can't read a configuration with a saved effort other than the recommended one. Set it back to the recommended effort first.
 - See whether the chosen engine is ready before you send anything, with the same provider, sign-in, model, effort and billing details for single analyses and batches. `knowquarry doctor` reports the engines under `analysis_engines`. KnowQuarry never switches engines by itself.
 - Remove email addresses and account or organization IDs from the error text kept for failed Codex runs. API keys were already removed.

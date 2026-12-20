@@ -21,7 +21,6 @@ from textual.widgets import (
     DataTable,
     Footer,
     Header,
-    Input,
     Label,
     OptionList,
     Select,
@@ -30,6 +29,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from . import batch, engines, services
+from .analysis_ui import AnalysisChoice
 from .archive import Failure
 from .batch import MAX_ITEMS, BatchState, ItemState
 from .library_manage_ui import CheckList, title_text
@@ -46,6 +46,12 @@ LABELS = {
     ItemState.FAILED: "Failed",
     ItemState.SKIPPED: "Skipped",
     ItemState.CANCELED: "Canceled",
+}
+
+
+POLICIES = {
+    batch.Policy.MISSING: "Analyze transcripts without learning notes",
+    batch.Policy.CURRENT: "Analyze with current settings",
 }
 
 
@@ -293,28 +299,11 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
     ReviewBatch #review-status { height: auto; max-height: 3; }
     """
 
-    def __init__(self, config, ids=(), analyzed=(), paused=None):
+    def __init__(self, config, ids=(), paused=None):
         super().__init__()
         self.config, self.ids, self.paused = config, ids, paused
-        self.analyzed = set(analyzed)
         self.reviewed = None
-        self.past = None
-        self.ready = False
-        self.unavailable = ""  # Why the engine can't run now.
-        self.effort_note = ""
-
-    @property
-    def provider(self):
-        # A paused batch keeps the engine it was reviewed with.
-        return (
-            self.config.runtime
-            if self.paused is None
-            else self.paused.settings.provider
-        )
-
-    @property
-    def engine(self):
-        return engines.ENGINES[self.provider]
+        self.readiness = None  # Of a paused batch's own engine.
 
     def compose(self) -> ComposeResult:
         new = self.paused is None
@@ -326,13 +315,14 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
             yield Static("Checking the transcripts…", id="review-status", markup=False)
             with VerticalScroll(id="review-scroll"):
                 if new:
-                    yield Label("Requested effort", id="review-effort-label")
                     yield Select(
-                        [("Provider default", ANY)],
-                        value=ANY,
+                        [(label, policy) for policy, label in POLICIES.items()],
+                        value=batch.Policy.MISSING,
                         allow_blank=False,
-                        id="review-effort",
+                        compact=True,
+                        id="review-policy",
                     )
+                    yield AnalysisChoice(self.config)
                 elif again := self.paused.count(*batch.UNFINISHED):
                     yield Checkbox(
                         f"Also send {counted(again)} again that failed or stopped",
@@ -345,62 +335,46 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
 
     def on_mount(self):
         self.query_one("#review-cancel").focus()
-        if self.paused is None:
-            self.query_one("#review-effort").display = False
-            self.query_one("#review-effort-label").display = False
-        self.load()
+        if self.paused is not None:
+            self.check_engine()
 
     @work
-    async def load(self):
-        cfg = self.config
-        provider = self.provider
-        state = await asyncio.to_thread(self.app.probes.readiness, provider)
-        self.unavailable = "" if state.ready else str(state)
-        if self.paused is None:
-            levels = await asyncio.to_thread(
-                self.app.probes.efforts, provider, cfg.model
-            )
-            options, value, self.effort_note = engines.effort_choice(
-                cfg.reasoning_effort, levels
-            )
-            picker = self.query_one("#review-effort", Select)
-            with picker.prevent(Select.Changed):
-                picker.set_options(options)
-                picker.value = value
-            picker.display = len(options) > 1
-            self.query_one("#review-effort-label").display = picker.display
-        try:
-            self.past = await asyncio.to_thread(
-                batch.past_usage, cfg.workspace, provider
-            )
-        except PROBLEMS:
-            self.past = None  # Optional information.
-        self.ready = True
+    async def check_engine(self):
+        # A paused batch keeps the engine it was reviewed with.
+        self.readiness = await asyncio.to_thread(
+            self.app.probes.readiness, self.paused.settings.provider
+        )
         self.check()
 
+    @property
+    def choice(self):
+        return self.query_one(AnalysisChoice)
+
     def settings(self):
-        if self.paused is not None:
-            return self.paused.settings
-        effort = self.query_one("#review-effort", Select).value
-        if effort == engines.CHOOSE:
-            return None
-        return services.analysis_settings(self.config, effort)
+        """The settings to review with, or None while they are not settled."""
+        if self.paused is None:
+            return self.choice.settings()
+        return self.paused.settings if self.readiness else None
 
-    @on(Select.Changed)
-    @on(Input.Changed)
+    def engine_problem(self):
+        if self.paused is None:
+            return self.choice.problem()
+        if self.readiness is None:
+            return "Checking the transcripts…"
+        return "" if self.readiness.ready else f"Nothing can be sent. {self.readiness}"
+
+    @on(AnalysisChoice.Changed)
+    @on(Select.Changed, "#review-policy")
     @on(Checkbox.Changed)
-    def changed(self):
-        if self.ready:
-            self.check()
-
     def check(self):
         # What was shown no longer applies, so it can't be confirmed either.
         self.reviewed = None
         self.query_one("#review-send", Button).disabled = True
+        self.query_one("#review-details", Static).update("")
+        self.workers.cancel_group(self, "review")
         settings = self.settings()
         if settings is None:
-            self.workers.cancel_group(self, "review")
-            self.status(self.effort_note)
+            self.status(self.engine_problem())
             return
         retry = bool(self.query("#review-retry")) and (
             self.query_one("#review-retry", Checkbox).value
@@ -413,8 +387,9 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         workspace = self.config.workspace
         try:
             if self.paused is None:
+                policy = self.query_one("#review-policy", Select).value
                 found = await asyncio.to_thread(
-                    batch.review, workspace, self.ids, settings
+                    batch.review, workspace, self.ids, settings, policy
                 )
             else:
                 found = await asyncio.to_thread(
@@ -428,48 +403,60 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
                 else "Could not read the workspace."
             )
             return
-        self.show(found)
+        try:
+            past = await asyncio.to_thread(
+                batch.past_usage, workspace, settings.provider
+            )
+        except PROBLEMS:
+            past = None  # Optional information.
+        self.show(found, past)
 
     def status(self, text):
         self.query_one("#review-status", Static).update(text)
 
-    def show(self, found):
+    def show(self, found, past):
         self.reviewed = found
         number = len(found.send)
         button = self.query_one("#review-send", Button)
-        if number:
+        button.label = f"Send {counted(number)}" if number else "Send"
+        button.disabled = not number
+        unavailable = engines.ENGINES[found.settings.provider].unavailable
+        if number and unavailable:
+            self.status(
+                f"This batch can't continue. {unavailable} "
+                "Finished notes are kept. Discard the batch to start another."
+            )
+            button.disabled = True
+        elif number and (problem := self.engine_problem()):
+            self.status(problem)
+            button.disabled = True
+        elif number:
             self.status(f"Nothing is sent until you choose Send {counted(number)}.")
-            button.label = f"Send {counted(number)}"
         elif self.paused is not None and found.items:
             self.status("Nothing needs to be sent. You can finish this batch.")
             button.label = "Finish batch"
+            button.disabled = False
         elif self.paused is not None:
             self.status("Only failed or stopped transcripts are left.")
-            button.label = "Send"
+        elif found.has_note:
+            self.status(
+                "Nothing needs to be sent. To add notes made with the settings below, "
+                f"choose “{POLICIES[batch.Policy.CURRENT]}”."
+            )
         else:
             self.status("Nothing needs to be sent.")
-            button.label = "Send"
-        button.disabled = not number and (self.paused is None or not found.items)
-        if number and (self.engine.unavailable or self.unavailable):
-            self.status(
-                f"This batch can't continue. {self.engine.unavailable} "
-                "Finished notes are kept. Discard the batch to start another."
-                if self.engine.unavailable
-                else f"Nothing can be sent yet. {self.unavailable} "
-                "Then review the batch again."
-            )
-            button.disabled = True
-        self.query_one("#review-details", Static).update(self.details(found))
+        self.query_one("#review-details", Static).update(
+            self.details(found, past, unavailable)
+        )
 
-    def details(self, found):
+    def details(self, found, past, blocked):
         chosen = found.settings
-        blocked = bool(self.engine.unavailable)
         number = 0 if blocked else len(found.send)
         parts = []
         if number:  # What is disclosed and billed comes before a long list of titles.
             parts.append(
                 f"The text and caption details of {counted(number)} will be sent, one "
-                f"at a time. {self.engine.terms}"
+                f"at a time. {engines.ENGINES[chosen.provider].terms}"
             )
         parts.append(engines.requested(chosen))
         if self.paused is not None and self.differs(chosen):
@@ -480,15 +467,16 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
         for title, items in (
             ("Can't be sent" if blocked else "Will be sent", found.send),
             ("Already has a matching note, not sent", found.cached),
+            ("Has a note made with other settings, not sent", found.has_note),
             ("Cannot be analyzed, not sent", found.excluded),
         ):
             if items:
                 lines = [f"{title} ({len(items)})"]
                 for item in items:
                     line = f"• {title_text(item.title)}"
-                    if item.reason:
+                    if item.outcome == "excluded":
                         line += f" — {item.reason}"
-                    elif item in found.send and item.source_id in self.analyzed:
+                    elif item.outcome == "send" and item.noted:
                         line += " — has a note made with other settings"
                     lines.append(line)
                 parts.append("\n".join(lines))
@@ -497,12 +485,12 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
                 "The batch stops at the first usage limit or provider problem. "
                 "Nothing is retried automatically."
             )
-        if self.past and not blocked:
-            usage = f"Earlier runs here took {duration(self.past.seconds)}"
-            if self.past.input_tokens is not None:
-                usage += f" and {self.past.input_tokens:,} input tokens"
+        if past and not blocked:
+            usage = f"Earlier runs here took {duration(past.seconds)}"
+            if past.input_tokens is not None:
+                usage += f" and {past.input_tokens:,} input tokens"
             parts.append(
-                f"{usage} each (median of {counted(self.past.runs, 'run')}). "
+                f"{usage} each (median of {counted(past.runs, 'run')}). "
                 "This is not a prediction."
             )
         return "\n\n".join(parts)
@@ -527,8 +515,19 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
 
     @on(Button.Pressed, "#review-send")
     def confirm(self):
-        if self.reviewed is not None:
-            self.dismiss(self.reviewed)
+        # Only exactly what is shown, even if a choice has just changed.
+        found = self.reviewed
+        if (
+            found is None
+            or self.query_one("#review-send", Button).disabled
+            or found.settings != self.settings()
+        ):
+            return
+        if self.paused is None and (
+            found.policy != self.query_one("#review-policy", Select).value
+        ):
+            return
+        self.dismiss(found)
 
 
 class BatchScreen(Screen):
@@ -792,11 +791,10 @@ def open_batch(app, config):
         app.push_screen(BatchScreen(config))
         return
     candidates = batch.candidates(config.workspace)
-    analyzed = [c.source.source_id for c in candidates if c.analyzed]
 
     def review(ids):
         if ids:
-            app.push_screen(ReviewBatch(config, ids, analyzed), start)
+            app.push_screen(ReviewBatch(config, ids), start)
 
     def start(reviewed):
         if reviewed is not None:

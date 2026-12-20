@@ -41,3 +41,11 @@ An item returns to pending only when the problem arose before its transcript cou
 - **New stop reasons:** a refused API key, and a command-line tool that is too old. The second is found before anything is sent, so the transcript stays pending.
 - **A malformed Claude Code answer** now fails only its transcript, like other unusable results. Before, it stopped the batch as a process failure.
 - **Batches paused with Claude Code's API-key mode can't continue**, because that mode was removed ([ADR 0005](0005-runtime-authentication.md)). The file is read and shown as it is, never converted. Notes that already exist can still be recorded, and the rest can be discarded.
+
+## Amendment, 2026-12-20: what a batch is for
+
+- **A batch has a policy.** The default, *missing*, analyzes transcripts without any valid note. *Current* keeps the earlier rule: everything without a note made with exactly these settings. The default is a choice of work, not cache reuse. Analysis identities and stored notes are unchanged, and no note is attributed to another engine.
+- **A valid note** belongs to this exact archived transcript, has all its files, and passes the same integrity and evidence checks as a reused one. Offline previews don't count. A note with partial coverage counts, as it does for exact reuse. So does one built from a local candidate file.
+- **Engine, model and effort can be chosen on the review** of a single analysis or a new batch. The choice starts from the saved settings and is never saved. A paused batch shows its own settings and can't change them.
+- **The first confirmation is the limit of a batch.** Transcripts left out of it are not looked at again when the batch continues, even if their note disappears. A note made in the meantime only reduces the work.
+- **The policy is stored with each confirmation,** so version 0.3.0 can still read the file. Batches saved without one continue under *current*.

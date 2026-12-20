@@ -8,12 +8,14 @@ switches from one engine to another.
 from dataclasses import dataclass
 from types import ModuleType
 
-from . import claude_code, claude_plan, codex
+from . import claude_code, claude_plan, codex, config
 
 # A saved effort of None means Medium wherever the model supports it.
 PROVIDER_DEFAULT = "default"  # Saved when the user prefers the provider's own effort.
 RECOMMENDED = "recommended"  # Shown in Settings, saved as None.
 CHOOSE = "?"  # Never saved or sent: the user has to pick an effort first.
+MODEL_DEFAULT = ""
+MODEL_CUSTOM = ":custom"
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,29 @@ def suggest(ready):
     return ready[0] if ready else "mock"
 
 
+def model_options(key, listed, chosen):
+    """Picker options and the preselected value. `listed` is what the CLI reported."""
+    engine = ENGINES[key]
+    models = listed or engine.models
+    options = []
+    if engine.default_model is None:
+        options.append(("Provider default (recommended)", MODEL_DEFAULT))
+    for model in models:
+        recommended = " (recommended)" if model == engine.default_model else ""
+        options.append((f"{model}{recommended}", model))
+    if chosen and chosen not in (*models, MODEL_CUSTOM):
+        options.append((f"{chosen} (saved)", chosen))
+    options.append(("Custom model…", MODEL_CUSTOM))
+    return options, chosen or engine.default_model or MODEL_DEFAULT
+
+
+def model_problem(key, model):
+    """Why this engine can't be asked for a model, or an empty text."""
+    if model is not None and not config.MODEL.fullmatch(model):
+        return "Enter a valid model identifier."
+    return claude_plan.model_problem(model) if key == "claude-plan" else ""
+
+
 def model_efforts(key, model):
     return ENGINES[key].adapter.model_efforts(model) if key in ENGINES else ()
 
@@ -252,17 +277,14 @@ def effort_choice(saved, levels):
     return [("Choose an effort level", CHOOSE), *options], CHOOSE, note
 
 
-def requested(settings, *, effort=True):
+def requested(settings):
     """What will be asked of the provider. It may not confirm what it used."""
     engine = ENGINES[settings.provider]
     lines = [
         f"Provider: {engine.route}",
         f"Sign-in: {engine.sign_in}",
         f"Requested model: {settings.model or 'Provider default'}",
-    ]
-    if effort:
-        lines.append(f"Requested effort: {effort_label(settings.reasoning_effort)}")
-    lines += [
+        f"Requested effort: {effort_label(settings.reasoning_effort)}",
         f"Profile: {settings.profile}",
         f"Output language: {settings.output_language}",
     ]

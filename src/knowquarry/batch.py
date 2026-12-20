@@ -22,7 +22,7 @@ from enum import StrEnum
 from time import monotonic
 
 from . import analysis, services
-from .archive import Failure, bounded, checked_bundle, encode, inside, load
+from .archive import Failure, bounded, checked_bundle, digest, encode, inside, load
 from .runtime import ErrorCode, RuntimeFailure, exclusive_run
 from .transcript_view import publisher
 
@@ -31,6 +31,8 @@ Settings = services.AnalysisSettings  # Part of the authorization.
 MAX_ITEMS = 20
 MAX_REJECTED = 2  # Unusable results in a row before the batch stops.
 VERSION = 1
+# Who can have made a note that counts as one. Offline previews never do.
+NOTE_RUNTIMES = (*analysis.RUNTIMES, "local candidate")
 LOCK = ".batch.lock"
 ACTIVE = "A batch is already running in this workspace."
 BATCH_ID = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-z_]{8}")
@@ -47,6 +49,13 @@ class ItemState(StrEnum):
     FAILED = "failed"
     SKIPPED = "skipped"
     CANCELED = "canceled"
+
+
+class Policy(StrEnum):
+    """Which transcripts of a batch to analyze. Not part of any analysis identity."""
+
+    MISSING = "missing"  # Only those without any valid note, whoever made it.
+    CURRENT = "current"  # Every one without a note made with exactly these settings.
 
 
 class BatchState(StrEnum):
@@ -103,6 +112,7 @@ REASONS = {
     "too_large": "Too large for one analysis.",
     "unavailable": "The transcript is missing or damaged.",
     "note_damaged": "Its saved note is damaged.",
+    "has_note": "It already has a note made with other settings.",
     "unprepared": "KnowQuarry could not prepare the analysis request.",
     "user": "You stopped the batch.",
     "repeated": f"{MAX_REJECTED} results in a row could not be used.",
@@ -149,6 +159,18 @@ class Batch:
         return sum(item.state in states for item in self.items)
 
     @property
+    def policy(self):
+        # Saved with the confirmations, so version 0.3.0 can still read the file. It
+        # wrote none, and its batches always compared the exact settings.
+        rules = [Policy(c["policy"]) for c in self.confirmations if "policy" in c]
+        return rules[0] if rules else Policy.CURRENT
+
+    @property
+    def authorized(self):
+        """Every transcript the user ever agreed to send in this batch."""
+        return {sid for c in self.confirmations for sid in c["sources"]}
+
+    @property
     def current(self):
         return next((i for i in self.items if i.state is ItemState.RUNNING), None)
 
@@ -157,9 +179,10 @@ class Batch:
 class ReviewItem:
     source_id: str
     title: str
-    outcome: str  # send, cached or excluded
+    outcome: str  # send, cached, has_note or excluded
     key: str | None = None
     code: str | None = None
+    noted: bool = False  # Has a valid note, made with these or other settings.
 
     @property
     def reason(self):
@@ -172,6 +195,7 @@ class Review:
 
     settings: Settings
     items: tuple[ReviewItem, ...]
+    policy: Policy = Policy.MISSING
     batch_id: str | None = None
     revision: int = 0
 
@@ -185,6 +209,10 @@ class Review:
     @property
     def cached(self):
         return self._having("cached")
+
+    @property
+    def has_note(self):
+        return self._having("has_note")
 
     @property
     def excluded(self):
@@ -305,9 +333,35 @@ def _title(root, source_id):
         return f"Unavailable transcript ({source_id[6:18]})"
 
 
-def _inspect(root, settings, adapter, options, source_id):
+def _has_note(root, source_id, rows):
+    """Whether any complete, intact note of this exact transcript exists."""
+    folder = inside(root, "analyses", source_id[6:])
+    if not folder.is_dir():
+        return False
+    for target in folder.iterdir():
+        if not KEY.fullmatch(target.name):
+            continue
+        try:
+            files = checked_bundle(inside(folder, target.name), *analysis.BUNDLE)
+            manifest = json.loads(files["manifest.json"])
+            report = analysis.validate(
+                json.loads(files["analysis.json"]), source_id, rows
+            )
+            if (
+                manifest["runtime"] in NOTE_RUNTIMES
+                and manifest["source_id"] == source_id
+                and digest(files["manifest.json"]) == target.name
+                and files["validation.json"] == encode(report)
+            ):
+                return True
+        except UNREADABLE:
+            continue
+    return False
+
+
+def _inspect(root, settings, adapter, options, source_id, policy):
     try:
-        meta, _ = load(root, source_id)
+        meta, rows = load(root, source_id)
         title = meta["title"]
     except UNREADABLE:
         title = _title(root, source_id)
@@ -319,14 +373,19 @@ def _inspect(root, settings, adapter, options, source_id):
     except UNREADABLE:  # The transcript is fine, so every other one would fail too.
         raise Failure("KnowQuarry could not prepare the analysis request.") from None
     key = prepared.target.name
+    outcome, code = "send", None
     try:
-        outcome = "cached" if prepared.cached() else "send"
+        if prepared.cached():
+            return ReviewItem(source_id, title, "cached", key, noted=True)
     except UNREADABLE:
-        return ReviewItem(source_id, title, "excluded", key, "note_damaged")
-    return ReviewItem(source_id, title, outcome, key)
+        outcome, code = "excluded", "note_damaged"
+    noted = _has_note(root, source_id, rows)
+    if noted and policy is Policy.MISSING:
+        outcome = code = "has_note"
+    return ReviewItem(source_id, title, outcome, key, code, noted)
 
 
-def review(workspace, source_ids, settings):
+def review(workspace, source_ids, settings, policy=Policy.MISSING):
     """Work out what a new batch would do. Reads the workspace and sends nothing."""
     ids = tuple(dict.fromkeys(source_ids))
     if not ids:
@@ -340,7 +399,8 @@ def review(workspace, source_ids, settings):
     adapter, options = _adapter(settings)
     return Review(
         settings,
-        tuple(_inspect(root, settings, adapter, options, sid) for sid in ids),
+        tuple(_inspect(root, settings, adapter, options, sid, policy) for sid in ids),
+        policy,
     )
 
 
@@ -352,15 +412,23 @@ def review_again(workspace, batch, *, retry=False):
     root = services.workspace_root(workspace)
     adapter, options = _adapter(batch.settings)
     items = []
+    policy, authorized = batch.policy, batch.authorized
     for item in batch.items:
-        if item.state in DONE:
+        # What was left out of the first review stays out, whatever changed since.
+        if item.state in DONE or (
+            item.state is ItemState.SKIPPED and item.source_id not in authorized
+        ):
             continue
-        found = _inspect(root, batch.settings, adapter, options, item.source_id)
+        found = _inspect(root, batch.settings, adapter, options, item.source_id, policy)
         # A note may have been saved since, for example by a single analysis.
-        if item.state in UNFINISHED and not retry and found.outcome != "cached":
+        if (
+            item.state in UNFINISHED
+            and not retry
+            and found.outcome not in ("cached", "has_note")
+        ):
             continue
         items.append(found)
-    return Review(batch.settings, tuple(items), batch.id, batch.revision)
+    return Review(batch.settings, tuple(items), policy, batch.id, batch.revision)
 
 
 def _now():
@@ -537,12 +605,17 @@ def _begin(root, reviewed):
         item.state = {
             "send": ItemState.PENDING,
             "cached": ItemState.CACHED,
+            "has_note": ItemState.SKIPPED,
             "excluded": ItemState.SKIPPED,
         }[seen.outcome]
     batch.state, batch.code = BatchState.RUNNING, None
     if reviewed.send:  # A continued batch may only need to record existing notes.
         batch.confirmations.append(
-            {"at": _now(), "sources": [item.source_id for item in reviewed.send]}
+            {
+                "at": _now(),
+                "sources": [item.source_id for item in reviewed.send],
+                "policy": reviewed.policy,
+            }
         )
     return batch
 
@@ -571,9 +644,8 @@ def run(workspace, reviewed, *, authorized, control=None, progress=None):
                     progress(copy.deepcopy(batch))
 
             save()
-            send = {item.source_id for item in reviewed.send}
             try:
-                _work(root, batch, send, adapter, options, control, save)
+                _work(root, batch, reviewed, adapter, options, control, save)
             except OSError:
                 # Without a saved step nothing more is sent. Report it even if the
                 # disk is full; `saved` settles the file once it is writable again.
@@ -594,8 +666,9 @@ def run(workspace, reviewed, *, authorized, control=None, progress=None):
         raise Failure(ACTIVE) from None
 
 
-def _work(root, batch, send, adapter, options, control, save):
+def _work(root, batch, reviewed, adapter, options, control, save):
     rejected = 0
+    send = {item.source_id for item in reviewed.send}
     for item in batch.items:
         if item.source_id not in send:
             continue
@@ -603,10 +676,12 @@ def _work(root, batch, send, adapter, options, control, save):
             return _pause(batch, "user")
         # The workspace may have changed since the review, so look again.
         try:
-            found = _inspect(root, batch.settings, adapter, options, item.source_id)
+            found = _inspect(
+                root, batch.settings, adapter, options, item.source_id, reviewed.policy
+            )
         except Failure:
             return _pause(batch, "unprepared")
-        if found.outcome == "excluded":
+        if found.outcome in ("excluded", "has_note"):
             item.state, item.code = ItemState.SKIPPED, found.code
             save()
             continue

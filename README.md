@@ -40,7 +40,7 @@ KnowQuarry runs the official command-line tool on your computer. It never instal
 
 - **Choosing:** setup preselects the engine that is ready and asks if both are. If none is, it selects Preview mode. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
 - **Models:** pick a listed model or a custom identifier. Codex also offers its provider default. Use an exact model name for reproducible settings, because provider defaults can change. Whether your account can use a model is only known when an analysis runs.
-- **Reasoning effort:** models with known support start at Medium. You can save another level in Settings or change it for each analysis.
+- **Reasoning effort:** models with known support start at Medium. You can save another level in Settings.
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
 - **Claude Code** needs a Claude Pro or Max sign-in, checked before every analysis. KnowQuarry doesn't pass your Anthropic API keys or Claude Code settings to it, so it can't fall back to API billing. The API-key mode of v0.3.0 and earlier was removed: its notes stay readable, and you choose an engine again in Settings.
 - **Claude plan terms:** Anthropic has not reviewed or endorsed this use. Its [terms](https://code.claude.com/docs/en/legal-and-compliance) allow you to sign in to the unmodified Claude Code with your own plan, but restrict what other products may do with plan sign-ins. Read them and decide for yourself. See [ADR 0005](docs/adr/0005-runtime-authentication.md).
@@ -77,13 +77,18 @@ On the Dashboard, choose **Open Library → Add transcripts → Import a local f
 
 For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
 
-With Codex configured, **Analyze with AI** uses the saved engine, model, reasoning effort, profile, and output language, for one transcript or a batch. If the saved engine isn't ready, KnowQuarry explains why and sends nothing. The Library asks before sending the transcript and caption metadata, and shows elapsed time while it runs. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
+**Analyze with AI** opens a review with your saved engine, model, reasoning effort, profile and output language. You can choose another engine, model or effort there, for this analysis only; your saved settings don't change. If the chosen engine isn't ready, KnowQuarry explains why and sends nothing. It asks before sending the transcript and caption metadata, and shows elapsed time while it runs. If a note made with exactly these settings exists, it opens that note instead. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
 
 Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
 ## Analyze several transcripts
 
-In the Library, choose **More actions → Analyze several transcripts**. The list starts with transcripts that have no note, and can be filtered by channel. Pick up to 20, then review the batch: what will be sent and to whom, which transcripts already have a matching note, and which cannot be analyzed. Nothing is sent until you confirm, and the confirmation covers only that list.
+In the Library, choose **More actions → Analyze several transcripts**. The list starts with transcripts that have no note, and can be filtered by channel. Pick up to 20, then review the batch: what will be sent and to whom, which transcripts already have a note, and which cannot be analyzed. Nothing is sent until you confirm, and the confirmation covers only that list.
+
+- **Analyze transcripts without learning notes** is the default. It skips every transcript that already has a valid AI note, whichever engine or settings made it.
+- **Analyze with current settings** also sends transcripts whose notes were made with other settings. The earlier notes are kept. Notes made with exactly the same settings are still reused.
+
+You can choose the engine, model and effort for the batch on the same screen. Your saved settings don't change, and a paused batch keeps the settings it started with.
 
 Transcripts are analyzed one at a time. You can leave the batch screen to browse, read and search; each note is available as soon as it is finished. Changing Settings, deleting items and starting another analysis wait until the batch ends.
 
