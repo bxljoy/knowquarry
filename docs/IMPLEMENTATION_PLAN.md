@@ -144,7 +144,7 @@ An operation that includes any channel's first scan uses the larger total and ti
 Planned. The version is not bumped, and the release needs its own approval.
 
 - [x] Global Knowledge Search (PR #39, PR #40), with the maintainer's hands-on check.
-- [ ] Batch AI Analysis: design and acceptance criteria under review. Not implemented.
+- [ ] Batch AI Analysis ([ADR 0008](adr/0008-batch-analysis.md)): design approved on 2026-12-20. Delivered as a tested core, then the terminal screens. Command-line batches, scheduled or parallel analysis and automatic retries are out of scope.
 
 ### Global Knowledge Search
 

@@ -33,6 +33,7 @@ KINDS = (
     "assumption",
     "open_question",
 )
+BUNDLE = ("analysis.json", "manifest.json", "validation.json", "learning-notes.md")
 LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
 SECTIONS = (
     "Overview",
@@ -45,6 +46,16 @@ SECTIONS = (
     "Check",
     "Answer",
 )
+
+
+class InputTooLarge(Failure):
+    """The transcript does not fit in one analysis."""
+
+
+class ResultRejected(Failure):
+    """The model answered, but its result does not satisfy the note contract."""
+
+    code = "rejected"
 
 
 @dataclass(frozen=True)
@@ -104,7 +115,43 @@ def analyze(root, args):
         return _analyze(root, args, adapter, options)
 
 
-def _analyze(root, args, adapter, options):
+@dataclass(frozen=True)
+class Prepared:
+    """One analysis request and the identity under which its result is stored."""
+
+    meta: dict
+    rows: list
+    profile: dict
+    skill: str
+    context: dict
+    request: bytes
+    response: bytes | None
+    manifest: dict
+    target: Path
+
+    def cached(self):
+        """The stored result for exactly this request, verified, or None."""
+        if not self.target.exists():
+            return None
+        # Reuse immutable artifacts, including notes produced by an old renderer.
+        files = checked_bundle(self.target, *BUNDLE)
+        archived = json.loads(files["analysis.json"])
+        report = validate(archived, self.meta["source_id"], self.rows)
+        if (
+            files["manifest.json"] != encode(self.manifest)
+            or files["validation.json"] != encode(report)
+            or (self.response is not None and json.loads(self.response) != archived)
+        ):
+            raise Failure("Archive integrity or metadata mismatch")
+        return {
+            "directory": str(self.target),
+            "coverage": report["coverage"],
+            "runtime": self.manifest["runtime"],
+        }
+
+
+def prepare(root, args, adapter, options):
+    """Read the source and work out the request and its identity. Sends nothing."""
     config = Settings(args.profile, args.timeout)
     meta, rows = load(root, args.source_id)
     skill = "\n".join(
@@ -126,12 +173,11 @@ def _analyze(root, args, adapter, options):
     }
     request = encode({**context, "profile": profile, "skill": skill})
     if len(request) > config.max_bytes:
-        raise Failure("Analysis input too large, no truncation performed")
+        raise InputTooLarge("Analysis input too large, no truncation performed")
     response = bounded(args.candidate, 512_000) if args.candidate else None
-    runtime_name = "local candidate" if response is not None else args.provider
     key = meta["raw_sha256"]
     manifest = {
-        "runtime": runtime_name,
+        "runtime": "local candidate" if response is not None else args.provider,
         "source_id": args.source_id,
         "profile": profile,
         "skill_sha256": digest(skill.encode()),
@@ -159,51 +205,48 @@ def _analyze(root, args, adapter, options):
         if options.reasoning_effort is not None:
             manifest["requested_reasoning_effort"] = options.reasoning_effort
     target = inside(root, "analyses", key, digest(encode(manifest)))
-    if target.exists():
-        # Reuse immutable artifacts, including notes produced by an old renderer.
-        files = checked_bundle(
-            target,
-            "analysis.json",
-            "manifest.json",
-            "validation.json",
-            "learning-notes.md",
-        )
-        archived = json.loads(files["analysis.json"])
-        report = validate(archived, meta["source_id"], rows)
-        if (
-            files["manifest.json"] != encode(manifest)
-            or files["validation.json"] != encode(report)
-            or (response is not None and json.loads(response) != archived)
-        ):
-            raise Failure("Archive integrity or metadata mismatch")
-        return {
-            "directory": str(target),
-            "coverage": report["coverage"],
-            "runtime": runtime_name,
-        }
-    if response is not None:
-        candidate = json.loads(response)
+    return Prepared(
+        meta, rows, profile, skill, context, request, response, manifest, target
+    )
+
+
+def _analyze(root, args, adapter, options):
+    prepared = prepare(root, args, adapter, options)
+    parts = prepared.target, prepared.meta, prepared.rows, prepared.manifest
+    if (stored := prepared.cached()) is not None:
+        return stored
+    if prepared.response is not None:
+        candidate = json.loads(prepared.response)
     elif adapter:
         with runtime.record_run(
             root,
             args.provider,
-            target.name,
+            prepared.target.name,
             args.source_id,
             options.details(),
             options.empty_telemetry(),
+            getattr(args, "cancel", None),
         ) as run:
             candidate = adapter.analyze(
-                options, profile, skill, context, config.timeout, run
+                options,
+                prepared.profile,
+                prepared.skill,
+                prepared.context,
+                args.timeout,
+                run,
             )
-            return _save(target, meta, rows, manifest, candidate)
+            return _save(*parts, candidate)
     else:
-        candidate = mock(request, config.timeout)
-    return _save(target, meta, rows, manifest, candidate)
+        candidate = mock(prepared.request, args.timeout)
+    return _save(*parts, candidate)
 
 
 def _save(target, meta, rows, manifest, candidate):
     runtime_name = manifest["runtime"]
-    report = validate(candidate, meta["source_id"], rows)
+    try:
+        report = validate(candidate, meta["source_id"], rows)
+    except Failure as exc:
+        raise ResultRejected(str(exc)) from None
     note = learning_note(meta, candidate, preview=runtime_name == "mock").encode()
     publish(
         target,

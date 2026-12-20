@@ -73,6 +73,7 @@ class AnalysisRequest:
     allow_remote: bool = False
     use_provider_default: bool = False
     reasoning_effort: str | None = None
+    cancel: object | None = None  # An optional threading.Event that stops the run.
     candidate: None = field(default=None, init=False)
     auth: None = field(default=None, init=False)  # Interactive Codex uses ChatGPT only.
     allow_paid_api: bool = field(default=False, init=False)
