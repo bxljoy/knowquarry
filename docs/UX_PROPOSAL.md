@@ -73,9 +73,9 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 |---|---|---|---|
 | 1 | Environment | Runs the checks: Python, `codex`, `claude`, workspace writability. Shows ✓ or "not found" with a one-line install hint | Detects only. Never installs anything |
 | 2 | Workspace | Default `~/KnowledgeBase/KnowQuarry`. If it already holds sources or notes: "Use existing workspace (42 sources, 17 notes)" | Never moves, clears or overwrites. Refuses symlinks, as today. A non-empty unknown folder needs explicit confirmation |
-| 3 | AI engine | Preselects **Codex, signed in with ChatGPT** when `codex` exists and `codex login status` reports ChatGPT. Other options: "Preview mode (offline, no AI)" and, only if chosen, "Claude Code (API key, paid)" | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
+| 3 | AI engine | Preselects the only ready engine: Codex signed in with ChatGPT, or Claude Code with an API key. Asks if both are ready. If neither is, explains what is missing and selects Preview mode. A saved engine stays selected | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
 | 3a | Codex sign-in | If Codex isn't signed in with ChatGPT: "Sign in now" suspends the UI and runs the official `codex login` in the terminal, then checks again | Uses the official flow only. Never reads, copies or stores credentials |
-| 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list; Claude Code offers [documented aliases](https://code.claude.com/docs/en/model-config#model-aliases). | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
+| 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list; Claude Code offers exact model names and starts with Claude Opus 5.5. Reasoning effort can be saved for models with known support. | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
 | 3c | Claude Code (optional) | Explains that it's billed by API, needs `ANTHROPIC_API_KEY` in the environment and a per-run budget. Checks only whether the variable is set, never its value | No key in config. No keychain |
 | 4 | Learning profile | General (default) or AI engineering, each with one line of description | Bundled profiles only |
 | 5 | Output language | "Same as the source" (default) or a language picked from a short list | Becomes a profile override. It's part of the request, so it gets its own analysis key |
@@ -117,8 +117,8 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 |---|---|---|
 | Workspace | `~/KnowledgeBase/KnowQuarry`, or the existing workspace if found | The current default. Visible in Finder |
 | Config file | `~/.config/knowquarry/config.toml` on macOS and Linux | Kept outside the workspace so the workspace stays pure content. Readable with `tomllib` |
-| Runtime | Codex with ChatGPT if it's present and signed in; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
-| Model | Provider default (or an explicit selection or custom ID) | Provider defaults can change; choose an explicit version to pin it |
+| Runtime | The only ready engine; a choice if both are ready; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
+| Model | Codex: provider default. Claude Code: Claude Opus 5.5 at Medium effort. Both can be changed | Provider defaults can change; choose an explicit version to pin it |
 | Profile | General | Neutral. Profiles can be switched per analysis |
 | Output language | Same as the source | Current profile behaviour |
 | Collection frequency (M5) | Weekly, Monday 08:00 local; **off** until approved | SPEC proposal. The scheduler is opt-in |

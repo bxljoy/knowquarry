@@ -35,6 +35,9 @@ Subscription login avoids per-token API charges for personal analysis, but only 
 - **Claude Code's own retries and model changes are turned off** where it documents a setting, and versions without those settings are refused. This makes "not retried automatically" true inside the CLI too, apart from the exceptions listed in the [adapter review](../CLAUDE_CODE_ADAPTER.md).
 - **Adapters declare their cache identity** instead of using their file's hash. Existing notes still match. A change that could alter results needs a new identity.
 
-Authentication is unchanged: Claude Code uses an explicit API key with a required budget.
+- **Both engines are set up the same way** ([`engines.py`](../../src/knowquarry/engines.py)). Setup suggests the only ready one, or asks. A saved engine is never replaced, and one that isn't ready blocks sending. New Claude Code setups use Claude Opus 5.5 at Medium effort.
+- **Claude subscription sign-in is deferred, no longer ruled out.** This supersedes "out of scope" above. Anthropic's published terms let users sign in to the unmodified Claude Code themselves, but restrict third-party products from offering claude.ai login without prior approval. It needs a written answer from Anthropic and a separate decision by the maintainer. Whether `--bare`, which ignores that sign-in, is acceptable in the API-key mode is part of the same question.
 
-Sources: [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).
+The supported sign-in modes are unchanged: Codex with ChatGPT, Codex with an explicit API key from the command line only, and Claude Code with an explicit API key and a required budget. Third-party OAuth and credential reuse stay out of scope.
+
+Sources: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

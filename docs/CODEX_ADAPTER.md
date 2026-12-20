@@ -13,6 +13,8 @@ The V1 Codex adapter adds an opt-in single-source analysis path through the offi
   - The run uses a throwaway `CODEX_HOME` and `forced_login_method="api"`.
   - Usage is billed at API rates. Codex has no budget flag, so set a spend limit in your OpenAI project.
 
+The app offers ChatGPT mode only. API-key mode is available from the command line.
+
 ChatGPT mode is for runs you start yourself. OpenAI recommends API keys for programmatic and CI/CD workflows, so a future scheduler must not use ChatGPT mode by default.
 
 ## Request boundary

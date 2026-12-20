@@ -34,3 +34,9 @@ An item returns to pending only when the problem arose before its transcript cou
 - A provider problem limited to one transcript also stops the batch. The user can continue with the rest.
 - Usage for a stopped or interrupted call may already have been counted.
 - If KnowQuarry is killed, a provider process that is already running may finish on its own. Its result is not saved.
+
+## Amendment, 2026-12-20
+
+- **Reviews and single analyses share one settings object and the same wording** for provider, sign-in, model, effort and billing. A continued batch keeps the settings it was reviewed with, and checks that its own engine is ready.
+- **New stop reasons:** a refused API key, and a command-line tool that is too old. The second is found before anything is sent, so the transcript stays pending.
+- **A malformed Claude Code answer** now fails only its transcript, like other unusable results. Before, it stopped the batch as a process failure.

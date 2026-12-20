@@ -193,6 +193,16 @@ Limits:
 - There is no language filter.
 - Search needs SQLite with FTS5; without it, the rest of the app still works.
 
+## Unreleased · Codex and Claude Code parity
+
+Claude subscription sign-in and a direct API runtime are not included.
+
+- [x] Safer Claude Code adapter and declared cache identities (PR #47).
+- [x] Shared engine settings, readiness and defaults (PR #48).
+- [x] Documentation, and offline checks of existing settings, notes and batches against v0.3.0.
+- [ ] Maintainer's hands-on check.
+- [ ] One short live analysis with a Claude API key, after separate approval.
+
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
 

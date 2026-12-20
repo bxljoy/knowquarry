@@ -9,6 +9,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 - See whether the chosen engine is ready before you send anything, with the same provider, sign-in, model, effort and billing details for single analyses and batches. `knowquarry doctor` reports both engines under `analysis_engines`.
 - Turn off Claude Code's own retries and model changes, so a failed request stops instead of being repeated or answered by another model. A few rejected requests are still repeated by Claude Code itself; see the [adapter review](docs/CLAUDE_CODE_ADAPTER.md). Claude Code 2.1.285 or later is now required for Claude analysis.
 - Report Claude Code usage limits and refused API keys as such, for single analyses and batches.
+- Continue a batch after one malformed Claude Code answer. Two unusable results in a row still stop it.
 - Reject a Claude result if an exact model was requested and another one was used.
 - Keep reusing existing notes when the code that runs Codex or Claude Code changes without affecting results.
 
