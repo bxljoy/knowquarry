@@ -1,5 +1,7 @@
 # Phase 3 review · Local weekly workflow
 
+> **Retired on 2026-12-20.** These commands were removed; see [ADR 0004](adr/0004-weekly-workflow.md). This page is a record of the earlier work.
+
 The weekly workflow uses the existing local archive and mock runtime. A local JSON catalog supplies publication dates and selects an analysis profile. Publishing a digest writes a file inside the private workspace. SQLite tracks work across CLI invocations.
 
 ## Run a local week

@@ -14,7 +14,7 @@ from datetime import date
 from importlib import metadata
 from pathlib import Path
 
-from . import collection, config, engines, search, weekly, youtube
+from . import collection, config, engines, search, youtube
 from .analysis import DEFAULT_TIMEOUT, analyze
 from .archive import Failure, ingest
 
@@ -25,7 +25,6 @@ def doctor(root, args):
     return {
         "python": platform.python_version(),
         "workspace_writable": True,
-        "default_runtime": "mock",
         "paid_calls": "explicit_opt_in",
         "optional_on_path": {
             cmd: shutil.which(cmd) is not None
@@ -177,9 +176,13 @@ class _PrintVersion(argparse.Action):
 
 
 def provider(value):
+    if value == engines.PREVIEW:
+        raise argparse.ArgumentTypeError(
+            "The offline preview was removed. Nothing was sent. Use codex or claude-plan."
+        )
     if value in engines.ENGINES and (reason := engines.ENGINES[value].unavailable):
         raise argparse.ArgumentTypeError(
-            f"{reason} Nothing was sent. Use claude-plan, codex, or mock for an offline preview."
+            f"{reason} Nothing was sent. Use codex or claude-plan."
         )
     return value
 
@@ -328,8 +331,7 @@ def main():
     runtime.add_argument(
         "--provider",
         type=provider,
-        choices=["mock", "codex", "claude-plan"],
-        default="mock",
+        choices=["codex", "claude-plan"],
         help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan",
     )
     note.add_argument(
@@ -382,32 +384,6 @@ def main():
     )
     finder.add_argument("--json", action="store_true", help="Print structured results")
     finder.set_defaults(run=find)
-    catalog = commands.add_parser(
-        "discover", help="Queue sources from a local JSON catalog"
-    )
-    catalog.add_argument("catalog", type=Path)
-    catalog.set_defaults(run=weekly.discover)
-    commands.add_parser("status", help="Show the local weekly queue").set_defaults(
-        run=weekly.status
-    )
-    retry = commands.add_parser("retry", help="Requeue failed or waiting jobs")
-    retry.add_argument("source_id", nargs="?")
-    retry.set_defaults(run=weekly.retry)
-    run = commands.add_parser(
-        "run", help="Process dated local jobs with the mock runtime"
-    )
-    run.add_argument("--limit", type=int, default=30)
-    run.add_argument(
-        "--timeout", type=float, default=DEFAULT_TIMEOUT, help="Seconds, at most 1800"
-    )
-    run.set_defaults(run=weekly.run)
-    digest = commands.add_parser("digest", help="Render one local publication week")
-    digest.set_defaults(run=weekly.digest_week)
-    for command in (run, digest):
-        command.add_argument("--week", help="Publication week as YYYY-Www")
-        command.add_argument(
-            "--timezone", default="UTC", help="Timezone for the current date"
-        )
     args = parser.parse_args()
     if args.run is None and not interactive():
         parser.print_help(sys.stderr)
@@ -415,8 +391,12 @@ def main():
     if args.run in (None, "setup", "auto"):
         return launch(args.run or "auto", args.workspace)
     if args.run is analyze:
-        remote = args.provider != "mock" and args.candidate is None
-        if not remote and (
+        if args.provider is None and args.candidate is None:
+            parser.error(
+                "Choose who analyzes the transcript with --provider codex or claude-plan, "
+                "or check a local result with --candidate. Nothing was sent."
+            )
+        if args.provider is None and (
             args.allow_remote
             or args.model is not None
             or args.max_budget_usd is not None
@@ -441,7 +421,7 @@ def main():
         print(str(exc), file=sys.stderr)
         return 2
     except sqlite3.Error:
-        print("Weekly database operation failed", file=sys.stderr)
+        print("Workspace database operation failed", file=sys.stderr)
         return 2
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         print("Invalid data or inaccessible workspace", file=sys.stderr)

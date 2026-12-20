@@ -1,6 +1,6 @@
 # Codex adapter review
 
-The V1 Codex adapter adds an opt-in single-source analysis path through the official Codex CLI. The default CLI and weekly queue continue to use the offline mock. A successful result is published through the existing note validation and archive code. See [ADR 0005](adr/0005-runtime-authentication.md) for the authentication decision.
+The V1 Codex adapter adds an opt-in single-source analysis path through the official Codex CLI. It is used only when chosen. A successful result is published through the existing note validation and archive code. See [ADR 0005](adr/0005-runtime-authentication.md) for the authentication decision.
 
 ## Login modes
 

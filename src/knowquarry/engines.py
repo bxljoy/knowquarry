@@ -14,6 +14,8 @@ from . import claude_code, claude_plan, codex, config
 PROVIDER_DEFAULT = "default"  # Saved when the user prefers the provider's own effort.
 RECOMMENDED = "recommended"  # Shown in Settings, saved as None.
 CHOOSE = "?"  # Never saved or sent: the user has to pick an effort first.
+NONE = "none"  # The choice to continue without an engine. Saved as no engine at all.
+PREVIEW = "mock"  # Recorded by the removed offline preview. Never an AI note.
 MODEL_DEFAULT = ""
 MODEL_CUSTOM = ":custom"
 
@@ -222,7 +224,14 @@ def suggest(ready):
     """The engine to preselect when nothing is saved, or None if the user has to choose."""
     if len(ready) > 1:
         return None
-    return ready[0] if ready else "mock"
+    return ready[0] if ready else NONE
+
+
+def maker(runtime):
+    """Who made a stored note, as shown to the user."""
+    if runtime == PREVIEW:
+        return "Old preview (no AI)"
+    return ENGINES[runtime].name if runtime in ENGINES else runtime
 
 
 def model_options(key, listed, chosen):

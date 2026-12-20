@@ -1,6 +1,6 @@
 # KnowQuarry
 
-KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Preview mode is offline; using Codex is optional, and nothing is sent until you confirm the exact transcripts.
+KnowQuarry is a local-first terminal app and CLI for collecting and reading transcripts and turning them into cited learning notes. It preserves original subtitle bytes and uses stable segment IDs to link notes to source evidence. Collecting, reading and searching work without AI. Using Codex or Claude Code is optional, and nothing is sent until you confirm the exact transcripts.
 
 **v0.3.0** adds [search](#search-your-library) across notes and transcripts, and [analysis of several transcripts](#analyze-several-transcripts) after one review. **v0.2.2** fixed `--workspace` for the terminal app and an outdated Library total. **v0.2.1** made **Scan & Collect** bounded and recent-first, without working through a channel's whole backlog. **v0.2.0** added interactive setup, a transcript Library, authorized YouTube subscriptions and **Scan & Collect**, plus a clean learning-note reader with evidence kept separate. The package includes the Deep Learning Skill and the General and AI Engineering learning profiles. See [what changed](CHANGELOG.md) and [known limitations](#known-limitations).
 
@@ -16,7 +16,7 @@ uv tool install knowquarry
 
 To upgrade an installation managed by uv, run `uv tool upgrade knowquarry`. To pin a fresh install to this version, run `uv tool install 'knowquarry==0.3.0'`. In an activated Python virtual environment, use `python -m pip install knowquarry`, `python -m pip install --upgrade knowquarry`, or `python -m pip install 'knowquarry==0.3.0'`. Use the same tool you originally installed with; do not install a second copy into another environment unless you intend to use both.
 
-**Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts, notes and weekly jobs. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
+**Upgrading from 0.1.0:** Back up your workspace before first use. Choose your existing workspace in the setup wizard to keep local transcripts and notes. Using subscription management upgrades the existing SQLite state in place. 0.1.0 cannot open the upgraded state database; keep a pre-upgrade backup if you may need to downgrade. No reimport or new model run is required to read existing notes.
 
 ### 2. Run the setup wizard
 
@@ -32,13 +32,13 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 
 | Engine | You need | Billing | Default model and effort |
 |---|---|---|---|
-| Preview mode | Nothing. Offline extractive previews, no AI | None | None |
+| None for now | Nothing. Import, read, search and collect subtitles without AI | None | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
 | Claude Code | The official [Claude Code](https://code.claude.com/docs/en/overview), signed in with `claude auth login` using a Claude Pro or Max plan | Your Claude plan and its limits; usage credits may apply if you turned them on | Claude Opus 5.5 at Medium |
 
 KnowQuarry runs the official command-line tool on your computer. It never installs it or stores its credentials, and it asks before sending anything.
 
-- **Choosing:** setup preselects the engine that is ready and asks if both are. If none is, it selects Preview mode. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
+- **Choosing:** setup preselects the engine that is ready and asks if both are. If none is, you can continue without one and choose later in Settings. **Analyze with AI** then explains what is missing and sends nothing. Your saved choice is never replaced, and KnowQuarry never switches engine, model or billing by itself.
 - **Models:** pick a listed model or a custom identifier. Codex also offers its provider default. Use an exact model name for reproducible settings, because provider defaults can change. Whether your account can use a model is only known when an analysis runs.
 - **Reasoning effort:** models with known support start at Medium. You can save another level in Settings.
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
@@ -69,17 +69,15 @@ See [YouTube subtitles](#youtube-subtitles) for what is fetched and the permissi
 In a terminal, `knowquarry` opens a short setup wizard the first time. It checks this computer, then asks where to keep your workspace, which AI engine to use, and your learning profile and note language. After that, it opens a dashboard. Run `knowquarry setup` to change settings later. To open a different workspace once, run `knowquarry --workspace PATH`; your saved workspace doesn't change. The wizard arrives after the 0.1.0 preview; 0.1.0 on PyPI offers the subcommands below only.
 
 - **Configuration** lives in `~/.config/knowquarry/config.toml`, or under `$XDG_CONFIG_HOME`, separately from your workspace. The wizard writes it, so you never need to edit it. It never holds API keys or passwords, and it is never replaced without your confirmation.
-- **Saved settings never authorize sending a transcript or a paid run.** Choosing Codex in the wizard doesn't change `knowquarry analyze`, which still defaults to the offline mock and still needs `--allow-remote`. Subcommands only use the configured workspace, when `--workspace` is omitted.
+- **Saved settings never authorize sending a transcript or a paid run.** Choosing Codex in the wizard doesn't change `knowquarry analyze`, which needs its own `--provider` and `--allow-remote`. Subcommands only use the configured workspace, when `--workspace` is omitted.
 - **Codex** sign-in goes through the official `codex login`. KnowQuarry detects whether you're signed in with ChatGPT but never reads or stores credentials.
 - **No UI in scripts.** Without a terminal, or with `CI` or `KNOWQUARRY_NO_UI` set, plain `knowquarry` prints help and exits with status 2. Every subcommand works as before.
 
-On the Dashboard, choose **Open Library → Add transcripts → Import a local file**. Select the imported row to read it, or choose **Run offline preview** (under **More actions** when a remote engine is configured). Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. The preview always uses the extractive mock, even if Settings names a remote engine.
+On the Dashboard, choose **Open Library → Add transcripts → Import a local file**. Select the imported row to read it. Choose **Open note** to read the saved analysis in the built-in Markdown reader. **Original source** opens the recording link when known or shows the original local transcript. **Open externally** offers the archived Markdown file in the system default, Cursor, or VS Code, with options to remember the editor, show the file in its folder, or copy its path. An older archive may still have the citation-heavy Markdown format; opening it in the reader leaves that file unchanged. Notes marked **Old preview** are extracts from a feature that was removed. They were made without AI, stay readable, and never count as a learning note.
 
 For source text, select a Library row and choose **Read transcript**. The default **Reading view** groups caption fragments into paragraphs without changing the words. **Timed segments** shows the archived segment IDs and precise timestamps. Use **Ctrl+F** to find text, **F3** / **Shift+F3** to cycle matches, arrow and page keys to scroll, or **Esc** to return to the same Library selection. Reading and searching do not change the archive or start analysis.
 
 **Analyze with AI** opens a review with your saved engine, model, reasoning effort, profile and output language. You can choose another engine, model or effort there, for this analysis only; your saved settings don't change. If the chosen engine isn't ready, KnowQuarry explains why and sends nothing. It asks before sending the transcript and caption metadata, and shows elapsed time while it runs. If a note made with exactly these settings exists, it opens that note instead. Canceling the prompt sends nothing, and failures are not retried automatically. A provider default or a model with unknown support leaves effort to the provider. The requested settings are recorded; the effort actually used is unknown unless the provider reports it.
-
-Choose **More actions → Open offline Queue** in the Library to view existing offline weekly jobs by transcript title. The view refreshes while `knowquarry run` is active. Select a row to see its attempts, retry timing, or failure reason, and open its note if available. **Requeue source** resets failed or waiting offline jobs for that source across all profiles; it does not start a run. Repeating a failed remote analysis still requires fresh consent in the Library.
 
 ## Analyze several transcripts
 
@@ -121,34 +119,35 @@ Search needs SQLite's FTS5 feature, which standard Python builds include. `knowq
 
 ## Get started from source
 
-On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [synthetic weekly demo](examples/local-week.sh).
+On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [offline demo](examples/local-library.sh).
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-sh examples/local-week.sh
+sh examples/local-library.sh
 ```
 
-The demo uses a temporary workspace and prints its index path. Its first run produces a partial extractive preview. The second run reuses the result and leaves the digest unchanged.
+The demo uses a temporary workspace and no AI. It imports a transcript, checks and stores a hand-written note, and searches both.
 
 To import your own authorized transcript, run the following and use the returned ID. The workspace is the one you configured, or ~/KnowledgeBase/KnowQuarry. Use `--workspace PATH` before a subcommand to choose a different location.
 
 ```sh
 knowquarry doctor
 knowquarry import /path/to/transcript.vtt --title "Talk title"
-knowquarry analyze 'local:YOUR_SOURCE_HASH' --profile general
+knowquarry search "a phrase from the talk" --in transcripts
+knowquarry analyze 'local:YOUR_SOURCE_HASH' --provider codex --model MODEL --allow-remote
 ```
 
-The last command returns a directory containing learning-notes.md, analysis.json, manifest.json, validation.json and checksums.json. New Markdown notes are meant for reading; citation mappings stay in `analysis.json` and resolve to the archived `segments.json` and transcript. In the Library, choose **Evidence details** for those mappings and timestamps, validation, runtime records, and any matching bundled evaluation. For ordinary use, omit `--workspace` throughout to use ~/KnowledgeBase/KnowQuarry. Keep that directory private and outside Git.
+The last command sends that transcript to OpenAI through your ChatGPT login. It returns a directory containing learning-notes.md, analysis.json, manifest.json, validation.json and checksums.json. New Markdown notes are meant for reading; citation mappings stay in `analysis.json` and resolve to the archived `segments.json` and transcript. In the Library, choose **Evidence details** for those mappings and timestamps, validation, runtime records, and any matching bundled evaluation. For ordinary use, omit `--workspace` throughout to use ~/KnowledgeBase/KnowQuarry. Keep that directory private and outside Git.
 
 ### Import and analysis boundaries
 
 - Use local UTF-8 TXT or Markdown paragraphs, simple WebVTT or SRT cues, or JSON with a segments array of startMs, endMs, text and optional unique string id. Times are integer milliseconds. Untimed paragraphs have null bounds. Timed text retains overlaps, repeated words, multiline text and speaker labels. Raw cue references default to one-based positions. The parser supports a conservative subset of caption syntax, without rendering styles, regions or inline timing.
 - Supply optional `--title`, `--origin`, `--language` and `--caption-type auto|manual|unknown`. Origin is descriptive only. Titles never determine paths. A repeat import with conflicting metadata fails. The ID is local: plus the original SHA-256. Files are read-only by convention, published by directory rename and verified on reuse. Hashes detect accidental changes, with no protection against a malicious local user replacing all files.
-- Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel. The mock reads the request on stdin and returns up to three excerpts. It never uses an external model.
+- Analyze with `--profile general` or `--profile ai-engineering`. Profiles are JSON-compatible YAML. The [portable skill](skills/deep-learning/SKILL.md) and [candidate contract](skills/deep-learning/contract.md) ship in the wheel.
 - To validate an existing structured draft use `knowquarry analyze "$id" --profile general --candidate /path/to/candidate.json` in the same workspace. Change the profile to match the draft. Check items use open_question. An answer must use another kind. The profile records the intended audience. The validator cannot establish which instructions an external author actually followed.
-- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before launching the mock. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. The default mock runs offline. Remote analysis is opt-in and single-source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget. It needs `--allow-remote` and `--model`. Failed model runs are not retried automatically.
+- Import limit is 2,000,000 bytes. Serialized request and candidate limits are each 512,000 bytes. Oversized requests fail before anything is sent. Default timeout is 600 seconds, configurable up to 1,800 with `--timeout`. Analysis has no default engine, and each command handles one source: `--provider codex` uses your own ChatGPT login through the official Codex CLI and takes no USD budget. It needs `--allow-remote` and `--model`. Failed model runs are not retried automatically.
 - A successful command can return partial coverage. Read validation.json for missing sections and uncovered IDs. Complete coverage requires all sections and contiguous declared spans, with valid references. Segment coverage is a diagnostic of declared spans, not proof that the ideas were covered or understood, and valid references are not the same as faithful ones. Claims still need semantic review. Errors exit 2. Use a trusted workspace with a single writer.
 
 ### YouTube subtitles
@@ -197,23 +196,17 @@ The first scan defaults to 30 days (`--lookback 7|14|30`), English subtitles (`-
 
 The summary reports work done this run, recent candidates still to check, and a separate historical backlog. It can say “No new subtitles collected in this bounded scan,” not that there are no new uploads. Access restrictions, anti-bot responses, and rate limits stop the entire operation without retry.
 
-**Library → More actions** can reveal an archive folder, reacquire YouTube subtitles in another language, or move a note or selected transcripts and their analyses to the workspace’s `.trash` folder. Reacquiring leaves the old transcript and analyses in place. Removing a learning note keeps its transcript; removing a transcript clears its associated collection and queue references. Shared content used by another video or a local import is not removed by these actions. Removing a subscription keeps its archives.
+**Library → More actions** can reveal an archive folder, reacquire YouTube subtitles in another language, or move a note or selected transcripts and their analyses to the workspace’s `.trash` folder. Reacquiring leaves the old transcript and analyses in place. Removing a learning note keeps its transcript; removing a transcript clears its associated collection references. Shared content used by another video or a local import is not removed by these actions. Removing a subscription keeps its archives.
 
 ## Known limitations
 
 - A bounded scan does not prove that every upload on a channel was found. yt-dlp does not always supply reliable dates or ordering, so videos still need individual publication-date checks, and only a complete catch-up listing (CLI only) advances the coverage checkpoint. Automatic captions may contain transcription errors.
-- Recoverable Library Trash supports manual file restoration, not automatic restoration of prior Queue or acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
+- Recoverable Library Trash supports manual file restoration, not automatic restoration of prior acquisition state. With KnowQuarry closed, use the batch’s `.trash/library-*/removal.json` to restore whole bundles to the recorded relative paths without overwriting existing files.
 - Search matches words and English word stems, not meaning. A quoted phrase split across two paragraphs is not found as a phrase, and punctuation inside a word is ignored, so "C++" also matches "C". See the [measurements and full list](docs/IMPLEMENTATION_PLAN.md#global-knowledge-search).
 - Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
 - Claude Code itself can repeat a request that was refused for safety reasons, and some rejected requests, on the same model. A batch that was paused with the removed API-key mode can't continue: its finished notes are kept, and you can discard the rest.
 - KnowQuarry doesn't retry failed analyses. Codex's own connection retries have not been measured.
 - Scheduled collection and advanced Library filters, sorting and management are not included.
-
-## Local weekly workflow
-
-Import sources, load a publication-date catalog with `discover`, and run the mock
-queue with `run`. Use `status`, `retry`, and `digest` to review the results.
-The [Phase 3 walkthrough](docs/PHASE_3.md) provides a self-contained synthetic example.
 
 ## Development
 

@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 from fake_claude import SIGNED_OUT, FakeClaude
+from legacy import preview
 from test_batch import bench, states  # noqa: F401
 from test_batch_ui import press, until
 from test_engines import opened
@@ -352,9 +353,7 @@ def test_only_valid_notes_of_the_same_transcript_count(both):
     ids = both.add("a", "b", "c", "d", "e")
     for sid in ids[:3]:
         services.analyze_source(both.root, CODEX.request(sid))
-    services.analyze_source(  # An offline preview.
-        both.root, services.AnalysisRequest(ids[3], "general", 20)
-    )
+    preview(both.root, ids[3])
 
     def note(sid):
         (folder,) = (both.root / "analyses" / sid[6:]).iterdir()

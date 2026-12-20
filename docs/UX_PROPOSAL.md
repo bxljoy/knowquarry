@@ -67,13 +67,13 @@ There are also two explicit subcommands: `knowquarry setup` runs the wizard agai
 
 ## Setup wizard
 
-The wizard shows the current step and offers **Back**. Preview mode skips model selection. Preferences are saved at Review; explicitly approved sign-in and installation can take effect sooner.
+The wizard shows the current step and offers **Back**. Continuing without an AI engine skips model selection. Preferences are saved at Review; explicitly approved sign-in and installation can take effect sooner.
 
 | # | Step | Behaviour and default | Safety |
 |---|---|---|---|
 | 1 | Environment | Runs the checks: Python, `codex`, `claude`, workspace writability. Shows ✓ or "not found" with a one-line install hint | Detects only. Never installs anything |
 | 2 | Workspace | Default `~/KnowledgeBase/KnowQuarry`. If it already holds sources or notes: "Use existing workspace (42 sources, 17 notes)" | Never moves, clears or overwrites. Refuses symlinks, as today. A non-empty unknown folder needs explicit confirmation |
-| 3 | AI engine | Preselects the only ready engine: Codex signed in with ChatGPT, or Claude Code with a Pro or Max plan. Asks if more than one is ready. If none is, explains what is missing and selects Preview mode. A saved engine stays selected | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
+| 3 | AI engine | Preselects the only ready engine: Codex signed in with ChatGPT, or Claude Code with a Pro or Max plan. Asks if more than one is ready. If none is, explains what is missing and preselects **No AI engine for now**. A saved engine stays selected | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
 | 3a | Codex sign-in | If Codex isn't signed in with ChatGPT: "Sign in now" suspends the UI and runs the official `codex login` in the terminal, then checks again | Uses the official flow only. Never reads, copies or stores credentials |
 | 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list. Reasoning effort can be saved for models with known support. | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
 | 3c | Claude Code | If it isn't signed in: "Sign in" runs the official `claude auth login` in the terminal, then checks again. New setups start with Claude Opus 5.5 at Medium effort. An exact model is required. A choice saved for the removed API-key mode stays selected, with an explanation, until the user changes it | Never converted to another sign-in or engine. An API key in the environment is mentioned, never used |
@@ -87,7 +87,7 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 
 ```
 ┌ KnowQuarry ─────────────────────────────── Codex · ChatGPT · gpt-6.2-sol ┐
-│ Dashboard │ Library │ Queue │ Notes │ Subscriptions │ Settings          │
+│ Dashboard │ Library │ Notes │ Subscriptions │ Settings                  │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ Ready to analyse    3     Analysed this week   2     Needs attention  1  │
 │                                                                          │
@@ -103,11 +103,11 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 ```
 
 - **Library:** a table of imported sources (title, origin, language, caption type, date, latest note status). Select rows with space or the mouse; source IDs are never typed. **Import** opens a file picker for `.txt/.md/.vtt/.srt/.json` with the same title, language and caption-type fields as `import`.
-- **Analyse** (from Library or Queue): a confirmation dialog states the engine, model, profile, the number of transcripts, and where they're sent. It is confirmed per batch. A background worker then shows the stages per source: checking login, running, validating, published or failed, plus the elapsed time.
-- **Queue:** shows existing offline weekly jobs by transcript title, with recorded status, attempts, retry timing, readable errors, and access to archived notes. Requeue resets eligible profiles for the selected source without running analysis. Model-backed batch processing is M4.
+- **Analyse** (from the Library): a confirmation dialog states the engine, model, profile, the number of transcripts, and where they're sent. It is confirmed per batch. A background worker then shows the stages per source: checking login, running, validating, published or failed, plus the elapsed time.
+- **Queue:** removed ([ADR 0004](adr/0004-weekly-workflow.md)). Batch analysis has its own screen.
 - **Notes:** the analyses list with coverage, runtime, model and date. **Open note** offers the system default or detected Cursor/VS Code, can remember the choice in KnowQuarry, and can reveal the file or copy its path. No editor is built.
 - **Subscriptions (M3):** manage channel preferences and choose **Scan & Collect** for one subscription or all enabled subscriptions. Eligible, authorized subtitles are collected automatically; no per-video selection. Show the channel scope and one authorization before scanning, then elapsed time, aggregate counts, cancellation, and a final summary. Open the Library from that summary to read saved transcripts; analysis remains a separate decision.
-- **Navigation:** Dashboard leads with **Open Library** and **YouTube subscriptions**; settings and dependency setup remain in the footer. The Library groups intake under **Add transcripts**, and evidence, offline preview (when not the primary action), and Queue under **More actions**. The clean note and original transcript have separate readers.
+- **Navigation:** Dashboard leads with **Open Library** and **YouTube subscriptions**; settings and dependency setup remain in the footer. The Library groups intake under **Add transcripts**, and batch analysis and evidence under **More actions**. The clean note and original transcript have separate readers.
 - **Settings:** the wizard's steps as an editable form, plus "Run checks again".
 - **Failures:** one sentence on what happened, one on what to do (for example: "Your ChatGPT plan's Codex limit is used up. Check account usage before trying again."), and the run record's path for details.
 
@@ -117,7 +117,7 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 |---|---|---|
 | Workspace | `~/KnowledgeBase/KnowQuarry`, or the existing workspace if found | The current default. Visible in Finder |
 | Config file | `~/.config/knowquarry/config.toml` on macOS and Linux | Kept outside the workspace so the workspace stays pure content. Readable with `tomllib` |
-| Runtime | The only ready engine; a choice if more than one is; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
+| Runtime | The only ready engine; a choice if more than one is; otherwise none | ADR 0005. No automatic fallback to API-key billing |
 | Model | Codex: provider default. It can be changed | Provider defaults can change; choose an explicit version to pin it |
 | Profile | General | Neutral. Profiles can be switched per analysis |
 | Output language | Same as the source | Current profile behaviour |
@@ -155,7 +155,7 @@ flowchart LR
 | Codex login state | `codex.login_state()` returns `chatgpt`, `api_key`, `signed_out` or `unavailable`. `check_chatgpt_login` becomes a thin wrapper that raises | Detection without duplicating the parsing |
 | Library listing | Read and verify `metadata.json` / `manifest.json` / `validation.json` files | No index or new database. The files remain the source of truth |
 | Queue provider (M4) | `finish_job` takes the runtime from the request instead of hard-coding the mock | Batch analysis is separate from the M2 offline Queue view |
-| CLI defaults | `--workspace` falls back to the config. **Other flags don't**: `analyze` still defaults to mock and still needs `--allow-remote` | Existing scripts can't start sending transcripts because someone ran the wizard |
+| CLI defaults | `--workspace` falls back to the config. **Other flags don't**: `analyze` has no default engine and still needs `--allow-remote` | Existing scripts can't start sending transcripts because someone ran the wizard |
 | Launch rule | `main()` with no arguments applies the TTY check above | Interactive by default, never in pipelines |
 
 Not needed: a UI-framework abstraction, a plugin system, a new database, an API server.

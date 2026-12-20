@@ -27,7 +27,7 @@ from textual.widgets import (
 from . import batch, engines, services, youtube
 from .analysis_ui import AnalysisChoice
 from .archive import Failure
-from .batch_ui import PROBLEMS, brief, open_batch
+from .batch_ui import PROBLEMS, Ask, brief, open_batch
 from .library_manage_ui import (
     ALL,
     ChooseTranscripts,
@@ -39,7 +39,6 @@ from .library_manage_ui import (
     title_text,
 )
 from .notes_ui import EvidenceScreen, NoteReader
-from .queue_ui import QueueScreen
 from .subscriptions_ui import SubscriptionsScreen
 from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen, ready
@@ -469,12 +468,7 @@ class LibraryScreen(Screen):
                 yield Button("More actions", id="library-more")
             with Horizontal(classes="buttons"):
                 yield Button("Open note", id="library-open", variant="primary")
-                if self.config.runtime == "mock":
-                    yield Button("Run offline preview", id="library-preview")
-                else:
-                    yield Button(
-                        "Analyze with AI", id="library-analyze", variant="primary"
-                    )
+                yield Button("Analyze with AI", id="library-analyze", variant="primary")
         yield Footer()
 
     def on_mount(self):
@@ -565,11 +559,12 @@ class LibraryScreen(Screen):
         target = 0
         for index, source in enumerate(self.visible_sources):
             result = self.note_for(source)
-            note = (
-                ("Partial note" if result.coverage == "partial" else "Ready")
-                if result
-                else "—"
-            )
+            if result is None:
+                note = "—"
+            elif result.runtime == engines.PREVIEW:
+                note = "Old preview"
+            else:
+                note = "Partial note" if result.coverage == "partial" else "Ready"
             title = Text(title_text(source.title))
             title.truncate(title_width, overflow="ellipsis")
             lang = Text(language_cell(source.language))
@@ -605,19 +600,16 @@ class LibraryScreen(Screen):
         for action in ("add", "more"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-read", Button).disabled = self.busy or source is None
-        note_ready = source is not None and self.note_for(source) is not None
+        note = self.note_for(source) if source else None
+        note_ready = note is not None
         open_note = self.query_one("#library-open", Button)
         open_note.disabled = self.busy or not note_ready
         open_note.display = note_ready
-        study = self.query_one(
-            "#library-preview" if self.config.runtime == "mock" else "#library-analyze",
-            Button,
-        )
+        study = self.query_one("#library-analyze", Button)
         study.disabled = self.busy or self.app.batch_running or source is None
-        study.display = source is not None and (
-            not note_ready or self.config.runtime != "mock"
-        )
-        study.variant = "default" if note_ready else "primary"
+        study.display = source is not None
+        real = note_ready and note.runtime != engines.PREVIEW
+        study.variant = "default" if real else "primary"
         self.query_one("#library-add", Button).variant = (
             "primary" if source is None else "default"
         )
@@ -641,19 +633,13 @@ class LibraryScreen(Screen):
     def more_actions(self):
         if self.busy:
             return
-        actions = [("queue", "Open offline Queue")]
         active = self.app.batch_running  # Analysis and deletion wait for the batch.
-        if self.config.runtime != "mock" or active:
-            actions.insert(
-                0, ("batch", "View batch" if active else "Analyze several transcripts")
-            )
+        actions = [("batch", "View batch" if active else "Analyze several transcripts")]
         if source := self.selection():
             if self.note_for(source):
                 actions.append(("evidence", "Evidence details"))
                 if not active:
                     actions.append(("delete-note", "Delete learning note"))
-            if not active and (self.config.runtime != "mock" or self.note_for(source)):
-                actions.append(("preview", "Run offline preview"))
             actions.append(("reveal", "Reveal transcript in file browser"))
             if source.video_id:
                 actions.append(("reacquire", "Reacquire subtitles in another language"))
@@ -677,8 +663,6 @@ class LibraryScreen(Screen):
                 "youtube": self.choose_youtube,
                 "subscriptions": self.open_subscriptions,
                 "evidence": self.open_evidence,
-                "preview": self.start_preview,
-                "queue": self.open_queue,
                 "reveal": self.reveal_source,
                 "reacquire": self.reacquire_source,
                 "delete-note": self.ask_delete_note,
@@ -689,7 +673,8 @@ class LibraryScreen(Screen):
 
     def open_batch(self):
         try:
-            open_batch(self.app, self.config)
+            if not open_batch(self.app, self.config):
+                self.offer_setup()
         except PROBLEMS as exc:
             self.status(
                 str(exc)
@@ -721,7 +706,7 @@ class LibraryScreen(Screen):
             return
 
         def review(note):
-            title = f"{source_label(source.title)} · {note.runtime} · {note.modified:%Y-%m-%d %H:%M}"
+            title = f"{source_label(source.title)} · {engines.maker(note.runtime)} · {note.modified:%Y-%m-%d %H:%M}"
             self.app.push_screen(
                 ConfirmRemoval([title], note=True),
                 lambda ok: self.apply_removal(ok, (source.source_id,), note.path),
@@ -737,7 +722,7 @@ class LibraryScreen(Screen):
                         (
                             str(i),
                             Text(
-                                f"{note.modified:%Y-%m-%d %H:%M} · {note.runtime} · {note.path.parent.name[:8]}"
+                                f"{note.modified:%Y-%m-%d %H:%M} · {engines.maker(note.runtime)} · {note.path.parent.name[:8]}"
                             ),
                         )
                         for i, note in enumerate(notes)
@@ -806,10 +791,6 @@ class LibraryScreen(Screen):
         if not self.busy:
             self.app.action_search()
 
-    def open_queue(self):
-        if not self.busy:
-            self.app.push_screen(QueueScreen(self.config.workspace))
-
     def choose_import(self):
         if not self.busy:
             self.app.push_screen(ImportScreen(self.config.workspace), self.after_import)
@@ -866,25 +847,30 @@ class LibraryScreen(Screen):
             self.refresh_sources(source_id)
             self.status("Transcript ready in the Library.")
 
-    @on(Button.Pressed, "#library-preview")
-    def start_preview(self):
-        source = self.selection()
-        if source is not None and not self.busy:
-            self.start_analysis(
-                services.AnalysisRequest(
-                    source_id=source.source_id,
-                    profile=self.config.profile,
-                    timeout=self.config.timeout_seconds,
-                )
-            )
-
     @on(Button.Pressed, "#library-analyze")
     def ask_consent(self):
         source = self.selection()
-        if source is not None and not self.busy:
+        if source is None or self.busy:
+            return
+        if self.config.runtime is None:
+            self.offer_setup()
+        else:
             self.app.push_screen(
                 ConfirmAnalysis(source, self.config), self.after_consent
             )
+
+    def offer_setup(self):
+        """Nothing is chosen or sent for a user who has not set up an engine."""
+        self.app.push_screen(
+            Ask(
+                "AI analysis is not set up",
+                "Choose an AI engine in Settings first. Nothing was sent. Importing, "
+                "reading and searching work without one.",
+                [("settings", "Open Settings")],
+                "Not now",
+            ),
+            lambda choice: self.dismiss(choice) if choice else None,
+        )
 
     def after_consent(self, request):
         if request is None:
@@ -900,11 +886,10 @@ class LibraryScreen(Screen):
         source = next(
             source for source in self.sources if source.source_id == request.source_id
         )
-        engine = engines.ENGINES.get(request.provider)
-        action = f"{engine.name} analysis" if engine else "offline preview"
+        name = engines.ENGINES[request.provider].name
         self.running = (
             monotonic(),
-            f"Running {action} for {source_label(source.title)}",
+            f"Running {name} analysis for {source_label(source.title)}",
         )
         self.update_buttons()
         self.show_progress()
@@ -925,9 +910,8 @@ class LibraryScreen(Screen):
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
             outcome, message = None, "Invalid data or inaccessible workspace."
         else:
-            result = "Offline preview" if request.provider == "mock" else "Study note"
-            message = f"{result} ready. Choose Open note to read it."
-            if request.provider != "mock" and outcome.coverage == "partial":
+            message = "Study note ready. Choose Open note to read it."
+            if outcome.coverage == "partial":
                 message = (
                     "Partial note — some material may be missing. See Evidence details."
                 )

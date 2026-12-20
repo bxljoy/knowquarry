@@ -9,8 +9,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
-from types import SimpleNamespace
 
+import legacy
 import pytest
 from textual.widgets import (
     Button,
@@ -47,7 +47,6 @@ from knowquarry.notes_ui import (
     NoteReader,
     OpenNoteScreen,
 )
-from knowquarry.queue_ui import QueueScreen
 from knowquarry.runtime import ErrorCode
 from knowquarry.services import Check
 from knowquarry.subscriptions_ui import (
@@ -182,7 +181,7 @@ def test_first_run_wizard_writes_config_and_opens_dashboard(tmp_path):
     assert workspace.is_dir() and stat.S_IMODE(workspace.stat().st_mode) == 0o700
 
 
-def test_without_codex_defaults_to_preview_and_skips_model(tmp_path):
+def test_without_codex_continues_without_an_engine(tmp_path):
     location = tmp_path / "config.toml"
     fake, _ = probes(installed=False, login="unavailable")
 
@@ -191,19 +190,19 @@ def test_without_codex_defaults_to_preview_and_skips_model(tmp_path):
         app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
         await next_step(app, pilot)
         assert app.screen.query_one("#engine-codex", RadioButton).disabled
-        assert app.screen.query_one("#engine-mock", RadioButton).value
+        assert app.screen.query_one("#engine-none", RadioButton).value
         await next_step(app, pilot)
         assert app.screen.query_one("#steps").current == "profile"
         await next_step(app, pilot)
         await next_step(app, pilot)
         await next_step(app, pilot)
-        assert "stays on this computer" in text(app, "#disclosure")
+        assert "no transcript can be sent" in text(app, "#disclosure")
         await pilot.click("#save")
         await pilot.pause()
         await app.workers.wait_for_complete()
 
     asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
-    assert config.load(location).runtime == "mock"
+    assert config.load(location).runtime is None
 
 
 def test_signed_out_codex_offers_official_sign_in(tmp_path):
@@ -213,7 +212,7 @@ def test_signed_out_codex_offers_official_sign_in(tmp_path):
         await next_step(app, pilot)
         app.screen.query_one("#workspace-path", Input).value = str(tmp_path / "ws")
         await next_step(app, pilot)
-        assert app.screen.query_one("#engine-mock", RadioButton).value
+        assert app.screen.query_one("#engine-none", RadioButton).value
         assert app.screen.query_one("#sign-in").display
         await pilot.click("#sign-in")
         await pilot.pause()
@@ -274,7 +273,7 @@ def test_existing_config_opens_dashboard_with_notes(tmp_path):
         assert table.row_count == 1 and list(map(str, table.get_row_at(0)[:3])) == [
             "A recorded talk",
             "complete",
-            "codex",
+            "Codex",
         ]
         assert "Codex isn't signed in" in text(app, "#health")
 
@@ -423,18 +422,16 @@ def test_codex_detection_strips_api_keys(tmp_path, monkeypatch):
     assert "sk-should-not-leak" not in out.read_text()
 
 
-def test_doctor_output_is_backward_compatible(tmp_path):
+def test_doctor_output(tmp_path):
     result = subprocess.run(
         ["knowquarry", "--workspace", str(tmp_path / "ws"), "doctor"],
         capture_output=True,
         text=True,
         check=True,
     )
-    # Additive only: every earlier key keeps its meaning.
     assert set(json.loads(result.stdout)) == {
         "python",
         "workspace_writable",
-        "default_runtime",
         "paid_calls",
         "optional_on_path",
         "analysis_engines",
@@ -444,11 +441,10 @@ def test_doctor_output_is_backward_compatible(tmp_path):
     assert Path(tmp_path / "ws").is_dir()
 
 
-def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
+def test_library_imports_a_file_and_opens_its_old_preview(tmp_path, monkeypatch):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     location = tmp_path / "config.toml"
-    # Even saved remote preferences must not turn a preview into a remote call.
     config.save(
         config.Config(workspace=workspace, runtime="codex", model="test-model"),
         location,
@@ -457,15 +453,6 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
     archived.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nOffline exercise.\n")
     fake, _ = probes()
     opened = []
-    started, release = Event(), Event()
-    run_preview = services.analyze_source
-
-    def wait_then_preview(root, request):
-        started.set()
-        assert release.wait(5)
-        return run_preview(root, request)
-
-    monkeypatch.setattr(services, "analyze_source", wait_then_preview)
     monkeypatch.setattr(
         services, "open_note", lambda root, path: opened.append((root, path))
     )
@@ -496,20 +483,10 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
             "manual",
             "—",
         ]
-        await pilot.click("#library-more")
-        await pilot.click("#library-preview")
-        try:
-            assert await asyncio.to_thread(started.wait, 2)
-            assert "Running offline preview" in text(app, "#library-status")
-            assert app.screen.query_one("#library-more", Button).disabled
-            await pilot.press("escape")
-            assert isinstance(app.screen, LibraryScreen)
-        finally:
-            release.set()
-        await app.workers.wait_for_complete()
+        legacy.preview(workspace, app.screen.sources[0].source_id)
+        app.screen.refresh_sources()
         await pilot.pause()
-        assert "Offline preview ready" in text(app, "#library-status")
-        assert str(table.get_row_at(0)[-1]) == "Partial note"
+        assert str(table.get_row_at(0)[-1]) == "Old preview"
         await pilot.click("#library-open")
         assert isinstance(app.screen, NoteReader)
         await pilot.click("#reader-external")
@@ -534,7 +511,7 @@ def test_library_imports_previews_and_opens_one_note(tmp_path, monkeypatch):
     )
 
 
-def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkeypatch):
+def test_library_import_failure_is_visible(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     location = tmp_path / "config.toml"
@@ -544,11 +521,6 @@ def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkey
     services.import_file(workspace, services.ImportRequest(source))
     fake, _ = probes()
 
-    def fail_preview(_root, _request):
-        raise Failure("Runtime timeout")
-
-    monkeypatch.setattr(services, "analyze_source", fail_preview)
-
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
         await pilot.click("#library-add")
@@ -556,12 +528,6 @@ def test_library_import_failure_and_preview_failure_are_visible(tmp_path, monkey
         await pilot.click("#import-confirm")
         assert "absolute path" in text(app, "#import-error")
         await pilot.press("escape")
-        await pilot.click("#library-preview")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert "Runtime timeout" in text(app, "#library-status")
-        assert not app.screen.query_one("#library-preview", Button).disabled
-        assert app.screen.query_one("#library-open", Button).disabled
 
     asyncio.run(drive(KnowQuarryApp(config_path=location, probes=fake), steps))
 
@@ -783,7 +749,7 @@ def test_library_failure_is_shown_and_not_retried(tmp_path, monkeypatch):
     assert not (workspace / "analyses").exists()
 
 
-def queue_app(tmp_path):
+def library_app(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     location = tmp_path / "config.toml"
@@ -793,190 +759,6 @@ def queue_app(tmp_path):
     )
     fake, _ = probes()
     return KnowQuarryApp(config_path=location, probes=fake), workspace
-
-
-def make_queue(tmp_path, workspace, rows):
-    entries = []
-    sources = {}
-    for title, profile, day in rows:
-        if title not in sources:
-            transcript = tmp_path / f"source-{len(sources)}.txt"
-            transcript.write_text(title)
-            sources[title] = services.import_file(
-                workspace, services.ImportRequest(transcript, title=title)
-            )
-        entries.append(
-            {"source_id": sources[title], "profile": profile, "published_on": day}
-        )
-    catalog = tmp_path / "catalog.json"
-    catalog.write_text(json.dumps(entries))
-    weekly.discover(workspace, SimpleNamespace(catalog=catalog))
-    return sources
-
-
-async def visit_queue(app, pilot):
-    await pilot.click("#dashboard-library")
-    await pilot.click("#library-more")
-    app.screen.query_one("#library-queue").scroll_visible(animate=False, immediate=True)
-    await pilot.pause()
-    await pilot.click("#library-queue")
-    await app.workers.wait_for_complete()
-    await pilot.pause()
-    assert isinstance(app.screen, QueueScreen)
-
-
-def test_library_queue_empty_does_not_create_state(tmp_path):
-    app, workspace = queue_app(tmp_path)
-
-    async def steps(app, pilot):
-        await visit_queue(app, pilot)
-        assert "No queued jobs" in text(app, "#queue-summary")
-        assert app.screen.query_one("#queue-retry", Button).disabled
-        await pilot.press("escape")
-        assert isinstance(app.screen, LibraryScreen)
-
-    asyncio.run(drive(app, steps, size=(80, 24)))
-    assert not (workspace / "weekly.sqlite3").exists()
-    assert not (workspace / ".weekly.lock").exists()
-
-
-def test_library_queue_shows_failures_opens_notes_and_requeues_offline(
-    tmp_path, monkeypatch
-):
-    app, workspace = queue_app(tmp_path)
-    sources = make_queue(
-        tmp_path,
-        workspace,
-        [
-            ("Notes [/] example", "general", "2024-01-03"),
-            ("Timed out", "general", "2024-01-03"),
-            ("Timed out", "ai-engineering", "2024-01-03"),
-            ("Unreadable source", "general", "2024-01-03"),
-            ("Undated talk", "general", None),
-        ],
-    )
-    real_analyze = weekly.analyze
-    opened = []
-
-    def run_offline(root, args):
-        assert args.provider == "mock"
-        if args.source_id == sources["Timed out"]:
-            raise Failure("Runtime timeout")
-        if args.source_id == sources["Unreadable source"]:
-            raise Failure("Invalid input")
-        return real_analyze(root, args)
-
-    def forbid_analysis(*_args):
-        raise AssertionError("Requeue must not run analysis")
-
-    monkeypatch.setattr(weekly, "analyze", run_offline)
-    weekly.run(
-        workspace,
-        SimpleNamespace(timezone="UTC", week="2024-W01", timeout=60, limit=30),
-    )
-    monkeypatch.setattr(weekly, "analyze", forbid_analysis)
-    monkeypatch.setattr(codex, "analyze", forbid_analysis)
-    monkeypatch.setattr(services, "open_note", lambda _root, path: opened.append(path))
-
-    async def steps(app, pilot):
-        await visit_queue(app, pilot)
-        table = app.screen.query_one("#queue-jobs", DataTable)
-        rows = [list(map(str, table.get_row_at(i))) for i in range(table.row_count)]
-        assert table.row_count == 5 and not any("local:" in str(row) for row in rows)
-        assert ["Undated talk", "general", "Waiting for date"] in rows
-        table.move_cursor(
-            row=rows.index(["Notes [/] example", "general", "Partial note"])
-        )
-        await pilot.pause()
-        await pilot.click("#queue-open")
-        assert isinstance(app.screen, NoteReader)
-        await pilot.click("#reader-external")
-        await pilot.click("#note-confirm")
-        assert len(opened) == 1 and "Extracts only" in opened[0].read_text()
-        await pilot.press("escape")
-        assert app.screen.query_one("#queue-retry", Button).disabled
-        failed = rows.index(["Unreadable source", "general", "Failed"])
-        table.move_cursor(row=failed)
-        await pilot.pause()
-        assert "invalid or could not be read" in text(app, "#queue-details")
-        pending = rows.index(["Timed out", "general", "Waiting to retry"])
-        table.move_cursor(row=pending)
-        await pilot.pause()
-        assert all(
-            fragment in text(app, "#queue-details")
-            for fragment in (
-                "time limit",
-                "Attempts: 1",
-                "Eligible for the next weekly run",
-                "UTC",
-            )
-        )
-        await pilot.click("#queue-retry")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert "Requeued 2 offline jobs" in text(app, "#queue-message")
-        assert table.cursor_row == pending
-        assert list(map(str, table.get_row_at(pending))) == [
-            "Timed out",
-            "general",
-            "Queued",
-        ]
-        assert "Attempts: 0" in text(app, "#queue-details")
-        assert str(table.get_row_at(failed)[-1]) == "Failed"
-
-    asyncio.run(drive(app, steps, size=(80, 24)))
-    assert not (workspace / ".knowquarry").exists()
-
-
-def test_library_queue_reads_committed_states_while_weekly_lock_is_held(tmp_path):
-    app, workspace = queue_app(tmp_path)
-    make_queue(tmp_path, workspace, [("Active talk", "general", "2024-01-03")])
-
-    async def steps(app, pilot):
-        await visit_queue(app, pilot)
-        table = app.screen.query_one("#queue-jobs", DataTable)
-        assert str(table.get_row_at(0)[-1]) == "Running (recorded)"
-        assert "after an interruption" in text(app, "#queue-details")
-        with db:
-            db.execute("UPDATE jobs SET state = 'failed', error = 'timeout'")
-        # The view picks up committed changes without waiting for the writer lock.
-        for _ in range(10):
-            await pilot.pause(0.5)
-            if str(table.get_row_at(0)[-1]) == "Failed":
-                break
-        assert str(table.get_row_at(0)[-1]) == "Failed"
-        await pilot.click("#queue-retry")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert "Another weekly command is active" in text(app, "#queue-message")
-        assert str(table.get_row_at(0)[-1]) == "Failed"
-        await pilot.press("escape")
-        assert isinstance(app.screen, LibraryScreen)
-
-    with weekly.workspace_state(workspace) as db:
-        with db:
-            db.execute("UPDATE jobs SET state = 'running', attempts = 1")
-        asyncio.run(drive(app, steps))
-
-
-def test_queue_will_not_open_a_note_associated_with_another_source(tmp_path):
-    _, workspace = queue_app(tmp_path)
-    rows = [(title, "general", "2024-01-03") for title in ("First", "Second")]
-    sources = make_queue(tmp_path, workspace, rows)
-    weekly.run(
-        workspace,
-        SimpleNamespace(timezone="UTC", week="2024-W01", timeout=60, limit=30),
-    )
-    first, second = sorted(services.queue_jobs(workspace), key=lambda job: job.title)
-    assert first.note and second.note
-    with weekly.workspace_state(workspace) as db, db:
-        db.execute(
-            "UPDATE jobs SET note = ? WHERE source_id = ?",
-            (str(second.note.relative_to(workspace)), sources["First"]),
-        )
-    first, second = sorted(services.queue_jobs(workspace), key=lambda job: job.title)
-    assert first.note is None and first.note_missing
-    assert second.note is not None
 
 
 def test_library_fetches_youtube_subtitles_without_analysis(tmp_path, monkeypatch):
@@ -1263,7 +1045,7 @@ def test_youtube_rows_stay_quiet_on_the_dashboard_until_enabled(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     location = tmp_path / "config.toml"
-    config.save(config.Config(workspace=workspace), location)
+    config.save(config.Config(workspace=workspace, runtime="codex"), location)
     base, _ = probes()
     stale = [Check("yt-dlp", "warning", "2026.01.01, 350 days old", "Update it.")]
     fake = replace(base, checks=lambda: (base.checks()[0] + stale, base.checks()[1]))
@@ -1374,9 +1156,7 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
     transcript = tmp_path / "sample.txt"
     transcript.write_text("Synthetic transcript.")
     sid = services.import_file(workspace, services.ImportRequest(transcript))
-    note = services.analyze_source(
-        workspace, services.AnalysisRequest(sid, "general", 10)
-    )
+    note = legacy.preview(workspace, sid)
     location = tmp_path / "config.toml"
     config.save(config.Config(workspace=workspace), location)
     fake, _ = probes()
@@ -1399,26 +1179,22 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
         await pilot.click("#reader-external")
         assert isinstance(app.screen, OpenNoteScreen) and not calls
         await pilot.click("#note-copy")
-        assert app.clipboard == str(note.path) and not calls
+        assert app.clipboard == str(note) and not calls
         app.screen.query_one("#note-editor", Select).value = "cursor"
         app.screen.query_one("#note-remember", Checkbox).value = True
         await pilot.click("#note-confirm")
         await pilot.pause(0.25)
         assert isinstance(app.screen, NoteReader)
         await pilot.press("escape")
-        assert str(note.path) not in text(app, "#library-status")
+        assert str(note) not in text(app, "#library-status")
         assert config.load(location).note_editor == "cursor"
-        assert calls == [["/Applications/Cursor editor", str(note.path)]]
+        assert calls == [["/Applications/Cursor editor", str(note)]]
         await pilot.click("#library-open")
         assert isinstance(app.screen, NoteReader)
         await pilot.click("#reader-external")
         assert app.screen.query_one("#note-editor", Select).value == "cursor"
         await pilot.click("#note-reveal")
-        expected = (
-            ["-R", str(note.path)]
-            if sys.platform == "darwin"
-            else [str(note.path.parent)]
-        )
+        expected = ["-R", str(note)] if sys.platform == "darwin" else [str(note.parent)]
         assert calls[-1] == ["/fake/open", *expected]
 
     asyncio.run(
@@ -1428,7 +1204,12 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
 
 def test_provider_default_options_do_not_change_cli_auth():
     request = services.AnalysisRequest(
-        "local:example", "general", 60, allow_remote=True, use_provider_default=True
+        "local:example",
+        "general",
+        60,
+        "codex",
+        allow_remote=True,
+        use_provider_default=True,
     )
     options = codex.Options.from_args(request)
     assert options.details()["requested_model"] is None
@@ -1471,7 +1252,7 @@ def test_install_does_not_report_ready_when_ejs_is_missing(tmp_path):
 
 
 def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     monkeypatch.setattr(youtube, "require_tooling", never)
 
     async def steps(app, pilot):
@@ -1534,7 +1315,7 @@ def test_subscription_management_from_dashboard(tmp_path, monkeypatch):
 def test_subscription_collection_cancel_keeps_transcript_readable(
     tmp_path, monkeypatch
 ):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     collection.subscribe(workspace, "@first", collection.Preferences())
     collection.subscribe(workspace, "@paused", collection.Preferences(), enabled=False)
     [first, _] = collection.subscriptions(workspace)
@@ -1631,7 +1412,7 @@ def test_subscription_collection_cancel_keeps_transcript_readable(
 def test_subscription_collection_selected_channel_reports_rate_limit(
     tmp_path, monkeypatch
 ):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     collection.subscribe(workspace, "@other", collection.Preferences())
     selected = collection.subscribe(workspace, "@selected", collection.Preferences())
     requested = []
@@ -1672,7 +1453,7 @@ def test_subscription_collection_selected_channel_reports_rate_limit(
 
 
 def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeypatch):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     row = collection.subscribe(workspace, "@example", collection.Preferences())
     calls = []
     owner = "UC" + "Z" * 22
@@ -1738,7 +1519,7 @@ def test_continue_recent_and_history_each_require_confirmation(tmp_path, monkeyp
 def test_collection_refuses_channels_added_after_permission_preview(
     tmp_path, monkeypatch
 ):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     collection.subscribe(workspace, "@original", collection.Preferences())
     monkeypatch.setattr(youtube, "require_tooling", never)
 
@@ -1760,7 +1541,7 @@ def test_collection_refuses_channels_added_after_permission_preview(
 def test_subscription_missing_tool_offers_setup_without_installing(
     tmp_path, monkeypatch
 ):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     collection.subscribe(workspace, "@example", collection.Preferences())
     monkeypatch.setattr(youtube, "detect", lambda: youtube.Tooling())
     monkeypatch.setattr(youtube, "list_uploads", never)
@@ -1781,24 +1562,19 @@ def test_subscription_missing_tool_offers_setup_without_installing(
 
 
 def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path):
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     first, second, kept = ["A transcript", "B transcript", "C transcript"]
-    ids = make_queue(
-        tmp_path,
-        workspace,
-        [(title, "general", "2026-12-17") for title in (first, second, kept)],
-    )
-    note = services.analyze_source(
-        workspace, services.AnalysisRequest(ids[first], "general", 10)
-    )
-    kept_note = services.analyze_source(
-        workspace, services.AnalysisRequest(ids[kept], "general", 10)
-    )
-    with weekly.workspace_state(workspace) as db, db:
-        db.execute(
-            "UPDATE jobs SET state='completed', note=? WHERE source_id=?",
-            (str(note.path.relative_to(workspace)), ids[first]),
+    ids = {}
+    for title in (first, second, kept):
+        source = tmp_path / f"{title}.txt"
+        source.write_text(title)
+        ids[title] = services.import_file(
+            workspace, services.ImportRequest(source, title=title)
         )
+    note = legacy.preview(workspace, ids[first])
+    kept_note = legacy.preview(workspace, ids[kept])
+    legacy.queue(workspace, [ids[first]], state="completed", note=note)
+    legacy.queue(workspace, [ids[second], ids[kept]])
 
     async def menu(app, pilot, action):
         await pilot.click("#library-more")
@@ -1810,16 +1586,14 @@ def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path)
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
         await menu(app, pilot, "delete-note")
-        assert note.path.exists()
+        assert note.exists()
         await pilot.click("#library-keep")
-        assert note.path.exists()
+        assert note.exists()
         await menu(app, pilot, "delete-note")
         await pilot.click("#library-confirm-removal")
-        assert not note.path.exists()
+        assert not note.exists()
         assert app.screen.query_one(DataTable).row_count == 3
-        assert not any(
-            job["source_id"] == ids[first] for job in weekly.snapshot(workspace)
-        )
+        assert not any(job["source_id"] == ids[first] for job in legacy.jobs(workspace))
         await menu(app, pilot, "delete-many")
         await pilot.press("space", "down", "space")
         assert app.screen.selected == {ids[first], ids[second]}
@@ -1830,8 +1604,8 @@ def test_library_note_and_batch_deletion_are_confirmed_and_recoverable(tmp_path)
         assert "Moved to Library Trash" in text(app, "#library-status")
 
     asyncio.run(drive(app, steps, size=(80, 24)))
-    assert kept_note.path.exists()
-    assert [job["source_id"] for job in weekly.snapshot(workspace)] == [ids[kept]]
+    assert kept_note.exists()
+    assert [job["source_id"] for job in legacy.jobs(workspace)] == [ids[kept]]
     assert len(list((workspace / ".trash").glob("*/sources/local/*/original.txt"))) == 2
     assert (
         len(list((workspace / ".trash").glob("*/analyses/*/*/learning-notes.md"))) == 1
@@ -1849,7 +1623,7 @@ def test_transcript_reader_full_height_local_navigation_modes_and_restart_of_sel
     from knowquarry import transcript_view
     from knowquarry.transcript_ui import OpenTranscriptScreen
 
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     archive.store(
         workspace.resolve(),
         b"An unrelated archived source.",
@@ -2019,7 +1793,7 @@ def test_library_language_and_safe_batch_selection_in_a_narrow_terminal(
         ConfirmRemoval,
     )
 
-    app, workspace = queue_app(tmp_path)
+    app, workspace = library_app(tmp_path)
     title = "Same long recording title for both language variants — longer than the whole terminal"
 
     def source(i, language, title=title):
@@ -2221,7 +1995,7 @@ def test_removal_rejects_an_analysis_added_after_review(tmp_path):
 
 
 def test_library_language_total_follows_the_sources(tmp_path):
-    app, workspace = study_library(tmp_path, "mock")
+    app, workspace = study_library(tmp_path, None)
 
     def label(screen):
         return str(
@@ -2254,7 +2028,7 @@ def test_library_language_total_follows_the_sources(tmp_path):
 
 
 def test_session_workspace_is_used_and_never_saved(tmp_path):
-    _, saved_workspace = study_library(tmp_path, "mock")
+    _, saved_workspace = study_library(tmp_path, None)
     location = tmp_path / "config.toml"
     before = location.read_bytes()
     session = tmp_path / "session"

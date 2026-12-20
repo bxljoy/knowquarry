@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from time import monotonic
 
-from . import analysis, services
+from . import analysis, engines, services
 from .archive import Failure, bounded, checked_bundle, digest, encode, inside, load
 from .runtime import ErrorCode, RuntimeFailure, exclusive_run
 from .transcript_view import publisher
@@ -31,7 +31,7 @@ Settings = services.AnalysisSettings  # Part of the authorization.
 MAX_ITEMS = 20
 MAX_REJECTED = 2  # Unusable results in a row before the batch stops.
 VERSION = 1
-# Who can have made a note that counts as one. Offline previews never do.
+# Who can have made a note that counts as one. Old offline previews never do.
 NOTE_RUNTIMES = (*analysis.RUNTIMES, "local candidate")
 LOCK = ".batch.lock"
 ACTIVE = "A batch is already running in this workspace."
@@ -261,7 +261,7 @@ def candidates(workspace):
     analyzed = {
         note.path.parent.parent.name
         for note in services.recent_notes(root, limit=None)
-        if note.runtime != "mock"
+        if note.runtime != engines.PREVIEW
     }
     found = []
     for source in services.list_sources(workspace):

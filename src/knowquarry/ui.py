@@ -67,9 +67,9 @@ LANGUAGES = [
     ("Spanish", "es"),
     ("Swedish", "sv"),
 ]
-PREVIEW = "Preview mode (offline, no AI)"
+NO_ENGINE = "No AI engine for now"
 CHOICES = {key: engine.choice for key, engine in engines.ENGINES.items()} | {
-    "mock": PREVIEW
+    engines.NONE: NO_ENGINE
 }
 # The Dashboard reports the configured engine itself instead of these rows.
 ENGINE_ROWS = {"Codex CLI", "Codex sign-in", "Claude Code"}
@@ -133,7 +133,7 @@ def describe(cfg):
             f"Billing          {engine.billing}",
         ]
         if engine
-        else [f"AI engine        {PREVIEW}"]
+        else ["AI engine        Not set up"]
     )
     language = {v: k for k, v in LANGUAGES}.get(
         cfg.output_language, cfg.output_language
@@ -158,7 +158,10 @@ def disclosure(cfg, state=None):
         text = engine.disclosure
         rest = " They never fall back to an API key."
     else:
-        return "Preview mode stays on this computer. No transcript leaves it."
+        return (
+            "AI analysis is not set up, so no transcript can be sent. Importing, reading, "
+            "searching and YouTube subtitles work without it."
+        )
     if state is not None and not state.ready:
         text += f"\n\n! {state} Analyses won't run until then.{rest}"
     return text
@@ -424,7 +427,7 @@ class SetupScreen(Screen):
     # Engine
 
     def update_engine(self, initial=False):
-        saved = self.existing.runtime if self.existing else None
+        saved = self.existing and (self.existing.runtime or engines.NONE)
         # From the facts the environment check already collected.
         states = engines.states(self.found)
         ready = [key for key, state in states.items() if state.ready]
@@ -644,7 +647,7 @@ class SetupScreen(Screen):
             ):
                 return "Confirm that this folder may be used, or choose another one."
         if name == "engine" and self.engine() is None:
-            return "Choose an AI engine, or Preview mode."
+            return "Choose an AI engine, or continue without one."
         if (
             name == "model"
             and self.query_one("#model-choice", Select).value == MODEL_CUSTOM
@@ -673,8 +676,8 @@ class SetupScreen(Screen):
         self.show(self.step - 1)
 
     def collect(self):
-        engine = self.engine() or "mock"
-        model = None if engine == "mock" else self.model()
+        engine = None if self.engine() in (None, engines.NONE) else self.engine()
+        model = self.model() if engine else None
         language = self.query_one("#language-choice", Select).value
         profile = self.query_one("#profile-choice", RadioSet).pressed_button
         return config.Config(
@@ -792,7 +795,7 @@ class DashboardScreen(Screen):
             table.add_row(
                 Text(note.title),
                 Text(note.coverage),
-                Text(note.runtime),
+                Text(engines.maker(note.runtime)),
                 note.modified.strftime("%Y-%m-%d"),
             )
 
@@ -846,8 +849,10 @@ class DashboardScreen(Screen):
         if open_library:
             self.action_library()
 
-    def library_closed(self, _result):
+    def library_closed(self, result):
         self.refresh_summary()
+        if result == "settings":
+            self.action_setup()
 
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
@@ -869,6 +874,15 @@ class DashboardScreen(Screen):
                         name, "warning", state.detail.rstrip("."), state.hint
                     )
                 )
+        elif engine is None:
+            attention.append(
+                services.Check(
+                    "AI analysis",
+                    "info",
+                    "Not set up",
+                    "Press s to choose an engine. Everything else works without one.",
+                )
+            )
         # YouTube rows matter only once YouTube support is enabled.
         tools = [c for c in checks if c.name in YOUTUBE_ROWS and c.status != "ok"]
         if youtube_on:

@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
+import legacy
 import pytest
 from test_youtube import CHANNEL, MANUAL, OWNER, OWNER_URL, TODAY, flat, full, workspace
 
@@ -221,7 +222,7 @@ def test_legacy_backlog_does_not_block_fresh_discovery(tmp_path, provider):
     assert second["already_acquired"] == 64 and second["historical_pending"] == len(
         pending
     )
-    assert not (root / "analyses").exists() and weekly.snapshot(root) == []
+    assert not (root / "analyses").exists() and legacy.jobs(root) == []
 
 
 @pytest.mark.parametrize("count", [60, 100])

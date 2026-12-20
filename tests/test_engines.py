@@ -53,7 +53,7 @@ def test_only_a_single_ready_engine_is_suggested():
     assert engines.suggest(["codex"]) == "codex"
     assert engines.suggest(["claude-plan"]) == "claude-plan"
     assert engines.suggest(["codex", "claude-plan"]) is None
-    assert engines.suggest([]) == "mock"
+    assert engines.suggest([]) == engines.NONE
 
 
 def test_new_setup_defaults():
@@ -63,7 +63,7 @@ def test_new_setup_defaults():
     assert codex.default_model is None  # Unchanged.
     # Every model offered for Claude has known effort levels.
     assert all(engines.model_efforts("claude-plan", m) for m in claude.models)
-    assert engines.model_efforts("mock", None) == ()
+    assert engines.model_efforts(None, None) == ()
 
 
 @pytest.mark.parametrize(
@@ -173,7 +173,7 @@ def test_the_removed_mode_is_not_offered(tmp_path):
         assert not app.screen.query("#engine-claude-code")  # Only if it was saved.
         # Offered, but not preselected before Claude Code reports a plan.
         assert not app.screen.query_one("#engine-claude-plan", RadioButton).disabled
-        assert pressed(app) == "mock"
+        assert pressed(app) == engines.NONE
 
     asyncio.run(drive(app, steps))
 
@@ -221,13 +221,13 @@ def test_claude_needs_an_exact_model(tmp_path, monkeypatch):
     asyncio.run(drive(app, steps))
 
 
-def test_neither_ready_offers_help_and_preview(tmp_path):
+def test_neither_ready_offers_help_and_no_engine(tmp_path):
     fake, _ = probes(login="signed_out")
     app, _ = setup_app(tmp_path, fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        assert pressed(app) == "mock"
+        assert pressed(app) == engines.NONE
         status = text(app, "#engine-status")
         assert "codex login" in status and "API key" not in status
         assert app.screen.query_one("#sign-in").display
@@ -246,7 +246,7 @@ def test_neither_ready_offers_help_and_preview(tmp_path):
         ({"runtime": "claude-code"}, {"login": "signed_out"}),
         ({"runtime": "claude-code", "model": OPUS, "reasoning_effort": "high"}, {}),
         ({"runtime": "claude-code", "model": OPUS, "reasoning_effort": "default"}, {}),
-        ({"runtime": "mock"}, {}),
+        ({"runtime": None}, {}),  # No engine stays no engine, although Codex is ready.
     ],
 )
 def test_saved_settings_survive_settings_unchanged(tmp_path, saved, found):
@@ -256,7 +256,7 @@ def test_saved_settings_survive_settings_unchanged(tmp_path, saved, found):
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        assert pressed(app) == saved["runtime"]
+        assert pressed(app) == (saved["runtime"] or engines.NONE)
         await finish(app, pilot)
 
     asyncio.run(drive(app, steps))

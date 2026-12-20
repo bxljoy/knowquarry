@@ -34,7 +34,7 @@ test "$status" -eq 2
 grep -q "setup wizard" "$out/stderr"
 test ! -s "$out/stdout"
 test ! -e "$XDG_CONFIG_HOME"
-PATH="$bin:$PATH" sh "$repo/examples/local-week.sh" >/dev/null
+PATH="$bin:$PATH" sh "$repo/examples/local-library.sh" >/dev/null
 
 uv pip uninstall -q --python "$bin/python" knowquarry
 test ! -e "$bin/knowquarry"
