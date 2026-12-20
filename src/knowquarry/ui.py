@@ -151,12 +151,10 @@ def describe(cfg):
     )
 
 
-def engine_state(key, found):
-    """Readiness from the facts the environment check already collected."""
-    return engines.readiness(key, found if key == "codex" else found.get("claude", {}))
-
-
 def disclosure(cfg, state=None):
+    engine = engines.ENGINES.get(cfg.runtime)
+    if engine is not None and engine.unavailable:
+        return f"! {engine.terms} {engine.unavailable} Existing notes are kept."
     if cfg.runtime == "codex":
         text = (
             "Analyses you start will send that transcript to OpenAI through your ChatGPT "
@@ -164,12 +162,6 @@ def disclosure(cfg, state=None):
             "and eligible accounts may use additional ChatGPT credits."
         )
         rest = " They never fall back to an API key."
-    elif cfg.runtime == "claude-code":
-        text = (
-            "Analyses you start will send that transcript to Anthropic, billed to your "
-            "API key. You'll be asked before each one, with a budget."
-        )
-        rest = ""
     else:
         return "Preview mode stays on this computer. No transcript leaves it."
     if state is not None and not state.ready:
@@ -262,7 +254,17 @@ class SetupScreen(Screen):
                 )
                 with RadioSet(id="engine-choice"):
                     for key, label in CHOICES.items():
-                        yield RadioButton(label, id=f"engine-{key}")
+                        engine = engines.ENGINES.get(key)
+                        closed = engine is not None and bool(engine.unavailable)
+                        saved = e is not None and e.runtime == key
+                        if closed and saved:  # Saved for the mode that was removed.
+                            label = (
+                                f"{engine.name} with an API key (no longer supported)"
+                            )
+                        # It can't be chosen, but a saved choice is never replaced.
+                        yield RadioButton(
+                            label, id=f"engine-{key}", disabled=closed and not saved
+                        )
                 yield Plain("", id="engine-status")
                 yield Button("Sign in with ChatGPT (codex login)", id="sign-in")
             with VerticalScroll(id="model"):
@@ -430,7 +432,8 @@ class SetupScreen(Screen):
 
     def update_engine(self, initial=False):
         saved = self.existing.runtime if self.existing else None
-        states = {key: engine_state(key, self.found) for key in engines.ENGINES}
+        # From the facts the environment check already collected.
+        states = {key: engines.readiness(key, self.found) for key in engines.ENGINES}
         ready = [key for key, state in states.items() if state.ready]
         codex_button = self.query_one("#engine-codex", RadioButton)
         # A saved engine stays selected even if it can't run, and is never replaced.
@@ -447,13 +450,17 @@ class SetupScreen(Screen):
         if chosen in states:
             status = str(states[chosen])
         elif chosen is None and ready:
-            status = "Codex and Claude Code are both ready. Choose the one to use."
+            status = "More than one engine is ready. Choose the one to use."
         elif ready:
             status = "No AI is used. " + " ".join(states[k].detail for k in ready)
         else:
             status = (
                 "No AI engine is ready yet, so nothing can be analyzed with AI.\n"
-                + ("\n".join(f"· {state}" for state in states.values()))
+                + "\n".join(
+                    f"· {state}"
+                    for key, state in states.items()
+                    if not engines.ENGINES[key].unavailable
+                )
             )
         self.query_one("#engine-status", Static).update(status)
         self.query_one("#sign-in").display = (
@@ -594,9 +601,9 @@ class SetupScreen(Screen):
     # Navigation
 
     def steps(self):
-        return [
-            s for s in self.STEPS if s != "model" or self.engine() in engines.ENGINES
-        ]
+        engine = engines.ENGINES.get(self.engine())
+        models = engine is not None and not engine.unavailable
+        return [s for s in self.STEPS if s != "model" or models]
 
     def show(self, index):
         steps = self.steps()
@@ -623,7 +630,7 @@ class SetupScreen(Screen):
             self.query_one("#disclosure", Static).update(
                 disclosure(
                     cfg,
-                    engine_state(cfg.runtime, self.found)
+                    engines.readiness(cfg.runtime, self.found)
                     if cfg.runtime in engines.ENGINES
                     else None,
                 )
@@ -856,7 +863,7 @@ class DashboardScreen(Screen):
             and c.status in ("warning", "missing")
         ]
         if engine in engines.ENGINES:
-            state = engine_state(engine, found)
+            state = engines.readiness(engine, found)
             if not state.ready:
                 name = engines.ENGINES[engine].name
                 attention.append(

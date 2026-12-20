@@ -51,7 +51,7 @@ def test_legacy_note_reads_without_inference_or_writes(tmp_path, monkeypatch):
     monkeypatch.setattr(archive, "publish", forbidden)
     monkeypatch.setattr(services.subprocess, "Popen", forbidden)
     for module in RUNTIMES.values():
-        monkeypatch.setattr(module, "analyze", forbidden)
+        monkeypatch.setattr(module, "analyze", forbidden, raising=False)
     read = note_access.reading(root, note)
     assert read == note_access.reading(root, note)
     assert "Evaluation checks whether the artifact meets the goal." in read.markdown

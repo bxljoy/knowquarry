@@ -20,7 +20,7 @@ Open for later work: permitted direct YouTube acquisition. Local import met the 
 - [x] Provide a portable learning skill, structured note contract and general and AI profiles.
 - [x] Exercise mock and locally authored notes with deterministic rendering, citation validation, timeouts, partial coverage and regression fixtures. [Phase 1 evidence](PHASE_1.md)
 - [x] Implement the V1 Claude Code adapter and test its subprocess and validation boundaries with a fake executable. [Adapter review](CLAUDE_CODE_ADAPTER.md)
-- [x] Decide runtime authentication: Codex with ChatGPT login preferred, Claude Code API-key only. [ADR 0005](adr/0005-runtime-authentication.md)
+- [x] Decide runtime authentication: Codex with ChatGPT login preferred, Claude Code API-key only (removed after v0.3.0). [ADR 0005](adr/0005-runtime-authentication.md)
 - [x] Implement the V1 Codex adapter with ChatGPT and explicit API-key modes, tested offline with a fake executable. [Adapter review](CODEX_ADAPTER.md)
 - [ ] **V1 gate:** validate one real source end to end with a Codex ChatGPT-login run, after explicit approval, and compare it with the Phase 2 study guide.
 - [ ] **Deferred:** add online `ingest` only if a permitted acquisition path becomes available.
@@ -163,7 +163,7 @@ Limits:
 
 - A batch holds up to 20 transcripts and runs one at a time, only from the terminal app and only while it is open.
 - Any provider failure or timeout stops the batch, even if it affects one transcript, because a stalled provider looks the same as a slow transcript.
-- In v0.3.0, Claude Code usage limits appear as a general provider failure. Later versions report them separately.
+- In v0.3.0, Claude Code usage limits appear as a general provider failure.
 - Usage for a call that was stopped or interrupted may already have been counted.
 - If KnowQuarry is killed, a provider call that has already started may finish on its own. Its result is not saved.
 - A continued batch keeps the settings it started with. Failed or stopped transcripts are sent again as a group, and only if chosen in the review.
@@ -195,13 +195,14 @@ Limits:
 
 ## Unreleased · Codex and Claude Code parity
 
-Claude subscription sign-in and a direct API runtime are not included.
+Claude plan sign-in and a direct API runtime are not included.
 
 - [x] Safer Claude Code adapter and declared cache identities (PR #47).
 - [x] Shared engine settings, readiness and defaults (PR #48).
 - [x] Documentation, and offline checks of existing settings, notes and batches against v0.3.0.
+- [x] Account details removed from kept error text (PR #50).
+- [x] Claude Code API-key mode removed, with existing notes, caches and batch files unchanged. Its live check is dropped.
 - [ ] Maintainer's hands-on check.
-- [ ] One short live analysis with a Claude API key, after separate approval.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.

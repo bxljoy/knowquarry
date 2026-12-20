@@ -136,19 +136,10 @@ def test_doctor_and_runtime_policy(cli, tmp_path):
     result = cli("doctor")
     assert result["workspace_writable"] and result["default_runtime"] == "mock"
     assert result["paid_calls"] == "explicit_opt_in"
-    cli("analyze", "local:" + "0" * 64, "--provider", "claude-code", error="disabled")
+    cli("analyze", "local:" + "0" * 64, "--provider", "claude-code", error="no longer")
     cli("analyze", "local:" + "0" * 64, "--provider", "codex", error="disabled")
     for flags in (["--auth", "chatgpt"], ["--allow-paid-api"], ["--allow-remote"]):
         cli("analyze", "local:" + "0" * 64, *flags, error="require --provider")
-    cli(
-        "analyze",
-        "local:" + "0" * 64,
-        "--provider",
-        "claude-code",
-        "--auth",
-        "api-key",
-        error="apply only to --provider codex",
-    )
 
 
 def test_failure_boundaries(cli, tmp_path):

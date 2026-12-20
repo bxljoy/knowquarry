@@ -174,6 +174,14 @@ class _PrintVersion(argparse.Action):
         parser.exit()
 
 
+def provider(value):
+    if value in engines.ENGINES and (reason := engines.ENGINES[value].unavailable):
+        raise argparse.ArgumentTypeError(
+            f"{reason} Nothing was sent. Use codex, or mock for an offline preview."
+        )
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="knowquarry",
@@ -316,7 +324,7 @@ def main():
     runtime = note.add_mutually_exclusive_group()
     runtime.add_argument("--candidate", type=Path)
     runtime.add_argument(
-        "--provider", choices=["mock", "codex", "claude-code"], default="mock"
+        "--provider", type=provider, choices=["mock", "codex"], default="mock"
     )
     note.add_argument(
         "--allow-remote",
@@ -337,7 +345,7 @@ def main():
     note.add_argument(
         "--max-budget-usd",
         type=float,
-        help="Claude Code only: positive API budget passed to the CLI",
+        help=argparse.SUPPRESS,  # Still parsed, so that old commands get an explanation.
     )
     note.set_defaults(run=analyze)
     finder = commands.add_parser(
@@ -401,7 +409,7 @@ def main():
     if args.run in (None, "setup", "auto"):
         return launch(args.run or "auto", args.workspace)
     if args.run is analyze:
-        remote = args.provider in ("codex", "claude-code") and args.candidate is None
+        remote = args.provider == "codex" and args.candidate is None
         if not remote and (
             args.allow_remote
             or args.model is not None
@@ -409,9 +417,7 @@ def main():
             or args.auth is not None
             or args.allow_paid_api
         ):
-            parser.error("Remote options require --provider codex or claude-code")
-        if args.provider != "codex" and (args.auth is not None or args.allow_paid_api):
-            parser.error("--auth and --allow-paid-api apply only to --provider codex")
+            parser.error("Remote options require --provider codex")
     os.umask(0o077)
     try:
         if args.workspace is None:

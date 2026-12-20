@@ -26,7 +26,6 @@ from textual.widgets import (
 
 from knowquarry import (
     archive,
-    claude_code,
     codex,
     collection,
     config,
@@ -86,13 +85,11 @@ def probes(
     installed=True,
     models=("gpt-6.2-sol", "other-model"),
     tools=READY,
-    claude=None,
 ):
     calls = []
 
     def checks():
         found = {"installed": installed, "version": "codex-cli 0.0.0", "login": login}
-        found["claude"] = claude or {}
         signed_in = login == "chatgpt"
         return [
             Check("Python", "ok", "3.12"),
@@ -750,68 +747,39 @@ def test_library_codex_consent_runs_selected_source_once_and_opens_note(
     assert manifest["runtime"] == "codex"
 
 
-def test_library_claude_requires_budget_and_shows_failure_without_retry(
-    tmp_path, monkeypatch
-):
-    app, workspace = study_library(tmp_path, "claude-code")
+def test_library_failure_is_shown_and_not_retried(tmp_path, monkeypatch):
+    app, workspace = study_library(tmp_path, "codex")
     calls = []
 
     def fake_run(options, _profile, _skill, _context, _timeout, _record):
         calls.append(options)
-        raise claude_code.failure(ErrorCode.TIMEOUT, "Runtime timeout.")
+        raise codex.failure(ErrorCode.TIMEOUT, "Runtime timeout.")
 
-    monkeypatch.setattr(claude_code, "analyze", fake_run)
+    monkeypatch.setattr(codex, "analyze", fake_run)
 
     async def steps(app, pilot):
         await pilot.click("#dashboard-library")
-        await pilot.click("#library-analyze")
-        details = text(app, "#consent-details")
-        assert "Anthropic via Claude Code" in details and "billed" in details
-        budget = app.screen.query_one("#analysis-budget", Input)
-        for value in ("", "nan", "inf", "-1"):
-            budget.value = value
+        for attempt in (1, 2):  # Each attempt asks for consent again.
+            await pilot.click("#library-analyze")
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmAnalysis)
             await pilot.click("#consent-send")
-            assert "positive, finite" in text(app, "#consent-error")
-            assert not calls and not (workspace / ".knowquarry").exists()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            status = text(app, "#library-status")
+            assert "Runtime timeout" in status and "Private diagnostics" in status
+            assert app.screen.query_one("#library-open", Button).disabled
+            assert len(calls) == attempt
             await pilot.pause(0.25)
-        await pilot.click("#consent-cancel")
-        assert not calls
-        await pilot.pause(0.25)
         await pilot.click("#library-analyze")
-        budget = app.screen.query_one("#analysis-budget", Input)
-        assert budget.value == ""
-        budget.value = "0.25"
-        await pilot.click("#consent-send")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        status = text(app, "#library-status")
-        assert "Runtime timeout" in status and "Private diagnostics" in status
-        assert not app.screen.query_one("#library-analyze", Button).disabled
-        assert app.screen.query_one("#library-open", Button).disabled
-        assert len(calls) == 1
-
-        # Clicking Analyze again after a failure asks for fresh consent and budget.
-        await pilot.click("#library-analyze")
-        assert isinstance(app.screen, ConfirmAnalysis)
-        assert app.screen.query_one("#analysis-budget", Input).value == ""
         await pilot.press("escape")
-        assert len(calls) == 1 and "No transcript was sent" in text(
-            app, "#library-status"
-        )
-        await pilot.pause(0.25)
-        await pilot.click("#library-analyze")
-        app.screen.query_one("#analysis-budget", Input).value = "0.50"
-        await pilot.click("#consent-send")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert "Runtime timeout" in text(app, "#library-status")
+        assert "No transcript was sent" in text(app, "#library-status")
 
     asyncio.run(drive(app, steps))
-    assert [(options.budget_usd, options.model) for options in calls] == [
-        (0.25, "test-model"),
-        (0.50, "test-model"),
-    ]
-    assert len(list(workspace.glob(".knowquarry/claude-code/*/run.json"))) == 2
+    assert len(calls) == 2
+    assert len(list(workspace.glob(".knowquarry/codex/*/run.json"))) == 2
     assert not (workspace / "analyses").exists()
 
 
@@ -1458,27 +1426,14 @@ def test_note_chooser_remembers_editor_and_can_copy_or_reveal(tmp_path, monkeypa
     )
 
 
-def test_provider_default_options_do_not_change_cli_auth_or_budget():
-    for module, budget in ((codex, None), (claude_code, 1.0)):
-        req = services.AnalysisRequest(
-            "local:example",
-            "general",
-            60,
-            allow_remote=True,
-            use_provider_default=True,
-            max_budget_usd=budget,
-        )
-        options = module.Options.from_args(req)
-        assert options.details()["requested_model"] is None
-        if module is codex:
-            argv = options.argv(
-                "codex", Path("/work"), Path("/schema"), Path("/result"), "prompt"
-            )
-            assert "--model" not in argv and 'forced_login_method="chatgpt"' in argv
-        else:
-            argv = options.argv("claude", "prompt")
-            assert argv[argv.index("--model") + 1] == "default"
-            assert "--max-budget-usd" in argv
+def test_provider_default_options_do_not_change_cli_auth():
+    request = services.AnalysisRequest(
+        "local:example", "general", 60, allow_remote=True, use_provider_default=True
+    )
+    options = codex.Options.from_args(request)
+    assert options.details()["requested_model"] is None
+    argv = options.argv("codex", Path("/work"), Path("/schema"), Path("/result"), "x")
+    assert "--model" not in argv and 'forced_login_method="chatgpt"' in argv
 
 
 def test_install_does_not_report_ready_when_ejs_is_missing(tmp_path):

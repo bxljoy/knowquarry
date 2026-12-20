@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import claude_code, codex, collection, engines, library_data, weekly, youtube
+from . import codex, collection, engines, library_data, weekly, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 from .languages import language_key
@@ -88,7 +88,7 @@ class AnalysisSettings:
     profile: str
     output_language: str
     timeout: float
-    max_budget_usd: float | None = None
+    max_budget_usd: float | None = None  # Only in batches saved up to v0.3.0.
 
     def request(self, source_id, cancel=None):
         return AnalysisRequest(
@@ -107,7 +107,7 @@ class AnalysisSettings:
         )
 
 
-def analysis_settings(cfg, effort, max_budget_usd=None):
+def analysis_settings(cfg, effort):
     """Settings for one analysis or a new batch, from the saved ones and the chosen effort."""
     return AnalysisSettings(
         provider=cfg.runtime,
@@ -116,7 +116,6 @@ def analysis_settings(cfg, effort, max_budget_usd=None):
         profile=cfg.profile,
         output_language=cfg.output_language,
         timeout=cfg.timeout_seconds,
-        max_budget_usd=max_budget_usd,
     )
 
 
@@ -191,21 +190,11 @@ def environment_checks():
             Check("Codex sign-in", "warning", "Could not check the sign-in"),
         )
         checks.append(login)
-    claude = claude_code.detect()
-    state = engines.readiness("claude-code", claude)
-    checks.append(
-        Check(
-            "Claude Code",
-            "ok" if state.ready else "warning" if claude["installed"] else "info",
-            (claude["version"] or "installed") + ", ANTHROPIC_API_KEY set"
-            if state.ready
-            else state.detail,
-            state.hint,
-        )
-    )
+    claude = engines.detect("claude-code")
+    checks.append(Check("Claude Code", "info", claude.detail.rstrip(".")))
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
-    return checks, found | {"claude": claude, "youtube_tooling": tooling}
+    return checks, found | {"youtube_tooling": tooling}
 
 
 def _json(path, limit=512_000):

@@ -43,7 +43,7 @@ Each uncached attempt writes `.knowquarry/codex/run-*/run.json` in the workspace
 - ChatGPT mode: login check before exec, removal of `OPENAI_API_KEY` and `CODEX_API_KEY`, the exact command line, stdin delivery and temporary-directory cleanup;
 - refusing to run when the login is an API key or missing;
 - API-key mode: an explicit opt-in and a throwaway home;
-- budget and consent rules for both providers, the workspace lock and a missing executable;
+- budget and consent rules, the workspace lock and a missing executable;
 - quota exhaustion without retry, tool-use rejection, timeout with process-group cleanup, process failure, missing output and key redaction.
 
 Run the suite from the installed package with `python -m pytest -q tests/test_codex.py`. No live model call was made.

@@ -9,7 +9,7 @@ from argparse import Namespace
 
 import pytest
 
-from knowquarry import analysis, archive, claude_code, codex, services
+from knowquarry import analysis, archive, codex, services
 
 # The SHA-256 of each adapter file, the same in v0.2.0, v0.2.1, v0.2.2 and v0.3.0.
 RELEASED = {
@@ -17,17 +17,13 @@ RELEASED = {
     "codex": "beb85c3cbbf8885f9119a07c1bc4e16907d6e88adfb1ef7ddcf21b56ffa594b2",
 }
 
-# What each identity stands for. If `contract` changes, choose one:
+# Claude Code's value stands for the removed API-key mode and must stay as it is.
+#
+# What each other identity stands for. If `contract` changes, choose one:
 # - Results could differ: set a new IDENTITY in the adapter, and add it here.
 # - Results can't differ: keep IDENTITY and update its fingerprint, saying why.
 #
-# Claude Code revision 1 includes --max-turns and the retry and fallback controls added
-# after v0.3.0. They only make a run fail that would have been repeated. The prompt,
-# response schema, tools and isolation are those of v0.3.0.
 CONTRACTS = {
-    RELEASED[
-        "claude-code"
-    ]: "296b231fa91c97b97cc904e16d03b74be8af75597b4b9133fc990b123aa9b443",
     RELEASED[
         "codex"
     ]: "eb0e8fd9e63118b0297808971e553aa94d9aa8d07006c8dad10a22ff00a4f864",
@@ -36,23 +32,16 @@ CONTRACTS = {
 
 def contract(adapter):
     """Everything an adapter decides about a request that can change its answer."""
-    if adapter is claude_code:
-        runs = [
-            claude_code.Options(None, 1.0).argv("claude", "PROMPT"),
-            claude_code.Options("claude-test", 1.0, "medium").argv("claude", "PROMPT"),
-        ]
-        extra = [claude_code.CONTROLS]
-    else:
-        runs = [
-            codex.Options(model, auth, effort).argv(
-                "codex", "WORK", "SCHEMA", "RESULT", "PROMPT"
-            )
-            for model, auth, effort in (
-                (None, "chatgpt", None),
-                ("codex-test", "api-key", "medium"),
-            )
-        ]
-        extra = [sorted(codex.TOOL_ITEMS)]
+    runs = [
+        codex.Options(model, auth, effort).argv(
+            "codex", "WORK", "SCHEMA", "RESULT", "PROMPT"
+        )
+        for model, auth, effort in (
+            (None, "chatgpt", None),
+            ("codex-test", "api-key", "medium"),
+        )
+    ]
+    extra = [sorted(codex.TOOL_ITEMS)]
     # The body of analyze builds the prompt, the payload and the environment.
     return [
         adapter.RULES,
@@ -63,7 +52,7 @@ def contract(adapter):
     ]
 
 
-@pytest.mark.parametrize("adapter", [claude_code, codex])
+@pytest.mark.parametrize("adapter", [codex])
 def test_a_changed_contract_needs_an_identity_decision(adapter):
     found = archive.digest(archive.encode(contract(adapter)))
     assert adapter.IDENTITY in CONTRACTS, "Record the new identity in CONTRACTS."

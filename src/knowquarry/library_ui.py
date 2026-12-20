@@ -290,16 +290,15 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
                     f"Transcript: {source_label(self.source.title)}\n"
                     f"Archive ID: {self.source.source_id[6:18]}\n"
                     f"{engines.requested(settings, effort=False)}\n\n"
-                    "Transcript text and caption metadata will be sent. "
-                    f"{engines.billing(settings)}",
+                    + (
+                        ""
+                        if self.engine.unavailable
+                        else "Transcript text and caption metadata will be sent. "
+                    )
+                    + self.engine.terms,
                     id="consent-details",
                     markup=False,
                 )
-                if self.engine.needs_budget:
-                    yield Label("Budget for this run (USD)")
-                    yield Input(
-                        placeholder="Enter a positive amount", id="analysis-budget"
-                    )
                 yield Static(
                     "Requested effort: provider default",
                     id="effort-note",
@@ -327,7 +326,12 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
         self.query_one("#consent-status", Static).update(
             f"Checking {self.engine.name}…"
         )
-        self.check_engine()
+        if self.engine.unavailable:
+            self.query_one("#effort-note").display = False
+            state = engines.detect(self.config.runtime)
+            self.query_one("#consent-status", Static).update(f"! {state}\n")
+        else:
+            self.check_engine()
 
     @property
     def engine(self):
@@ -362,18 +366,10 @@ class ConfirmAnalysis(ModalScreen[services.AnalysisRequest | None]):
     @on(Button.Pressed, "#consent-send")
     def confirm(self):
         effort = self.query_one("#analysis-effort", Select).value
-        amount = None
         if effort == engines.CHOOSE:
             self.query_one("#consent-error", Static).update("Choose an effort level.")
             return
-        if self.engine.needs_budget:
-            amount = engines.budget(self.query_one("#analysis-budget", Input).value)
-            if amount is None:
-                self.query_one("#consent-error", Static).update(
-                    "Enter a positive, finite budget in USD."
-                )
-                return
-        settings = services.analysis_settings(self.config, effort, amount)
+        settings = services.analysis_settings(self.config, effort)
         self.dismiss(settings.request(self.source.source_id))
 
 

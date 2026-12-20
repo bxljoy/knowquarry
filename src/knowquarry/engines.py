@@ -5,7 +5,6 @@ billing, defaults and readiness here. Nothing in this module runs a model, signs
 switches from one engine to another.
 """
 
-import math
 from dataclasses import dataclass
 from types import ModuleType
 
@@ -25,9 +24,14 @@ class Engine:
     route: str  # Who receives a transcript, and through what.
     sign_in: str
     billing: str  # One line for the settings summary.
+    terms: str  # What sending a transcript uses, shown before consent.
     models: tuple  # Offered when the CLI can't list its own.
     default_model: str | None  # For new setups. None is the provider's default.
-    needs_budget: bool
+
+    @property
+    def unavailable(self):
+        """Why KnowQuarry can't run this engine at all, or None."""
+        return self.adapter.UNAVAILABLE
 
 
 ENGINES = {
@@ -38,20 +42,24 @@ ENGINES = {
         route="OpenAI via Codex",
         sign_in="ChatGPT login",
         billing="Your ChatGPT plan and its limits",
+        terms=(
+            "This uses your ChatGPT login and plan limits, not API-key billing. "
+            "If eligible, your account may use ChatGPT credits."
+        ),
         models=("gpt-6.2-sol", "gpt-6-luna"),
         default_model=None,
-        needs_budget=False,
     ),
     "claude-code": Engine(
         adapter=claude_code,
         name="Claude Code",
-        choice="Claude Code with your API key, billed per call",
+        choice="Claude Code with your Claude plan (not available yet)",
         route="Anthropic via Claude Code",
-        sign_in="ANTHROPIC_API_KEY",
-        billing="Your Anthropic API key, with a budget per analysis",
+        # Settings and batches that name this engine were all saved for the API-key mode.
+        sign_in="API key, no longer supported",
+        billing="None. Nothing can be sent",
+        terms="Nothing can be sent with this engine.",
         models=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
         default_model="claude-opus-5-5",
-        needs_budget=True,
     ),
 }
 
@@ -70,6 +78,8 @@ class Readiness:
 
 def readiness(key, facts):
     """Judge what an adapter's `detect()` reported."""
+    if reason := ENGINES[key].unavailable:
+        return Readiness(False, reason, "Choose another engine in Settings.")
     if key == "codex":
         if not facts.get("installed"):
             return Readiness(
@@ -99,37 +109,12 @@ def readiness(key, facts):
                 "Run `codex login status` to see why.",
             ),
         )
-    if not facts.get("installed"):
-        return Readiness(
-            False,
-            "Claude Code isn't installed.",
-            "Install the official Claude Code CLI and set ANTHROPIC_API_KEY.",
-        )
-    if not facts.get("supported"):
-        version = facts.get("version")
-        needed = ".".join(map(str, claude_code.MINIMUM_VERSION))
-        return Readiness(
-            False,
-            f"Claude Code {version.split()[0]} is too old."
-            if version
-            else "Couldn't read the Claude Code version.",
-            f"Update it to {needed} or later.",
-        )
-    if not facts.get("key"):
-        return Readiness(
-            False,
-            "ANTHROPIC_API_KEY isn't set.",
-            "Set it in the environment that starts KnowQuarry, which never stores it.",
-        )
-    return Readiness(
-        True,
-        "Claude Code is installed and ANTHROPIC_API_KEY is set.",
-        "Whether the key works is only known when an analysis runs.",
-    )
+    raise ValueError(f"No readiness rule for {key}")
 
 
 def detect(key):
-    return readiness(key, ENGINES[key].adapter.detect())
+    engine = ENGINES[key]
+    return readiness(key, {} if engine.unavailable else engine.adapter.detect())
 
 
 def suggest(ready):
@@ -168,15 +153,6 @@ def effort_choice(saved, levels):
     return [("Choose an effort level", CHOOSE), *options], CHOOSE, note
 
 
-def budget(text):
-    """A positive, finite amount in USD, or None."""
-    try:
-        amount = float(text)
-    except ValueError:
-        return None
-    return amount if math.isfinite(amount) and amount > 0 else None
-
-
 def requested(settings, *, effort=True):
     """What will be asked of the provider. It may not confirm what it used."""
     engine = ENGINES[settings.provider]
@@ -192,22 +168,3 @@ def requested(settings, *, effort=True):
         f"Output language: {settings.output_language}",
     ]
     return "\n".join(lines)
-
-
-def billing(settings, count=1):
-    """What sending `count` transcripts costs, and who applies any limit."""
-    if not ENGINES[settings.provider].needs_budget:
-        return (
-            "This uses your ChatGPT login and plan limits, not API-key billing. "
-            "If eligible, your account may use ChatGPT credits."
-        )
-    amount = settings.max_budget_usd
-    limit = (
-        ""
-        if amount is None
-        else f": up to ${amount:,.2f} each, ${amount * count:,.2f} in total"
-    )
-    return (
-        f"This is billed to your Anthropic API key{limit}. "
-        "Claude Code applies the budget; KnowQuarry has no separate cap."
-    )

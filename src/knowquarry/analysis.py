@@ -110,6 +110,11 @@ def analyze(root, args):
     if adapter is None:
         with runtime.exclusive_run(root, "Analysis"):
             return _analyze(root, args, None, None)
+    if adapter.UNAVAILABLE:
+        raise adapter.failure(
+            runtime.ErrorCode.ENGINE_UNAVAILABLE,
+            f"{adapter.UNAVAILABLE} Nothing was sent.",
+        )
     options = adapter.Options.from_args(args)
     with runtime.exclusive_run(root, adapter.LABEL):
         return _analyze(root, args, adapter, options)

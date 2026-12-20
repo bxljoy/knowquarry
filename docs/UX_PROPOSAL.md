@@ -9,7 +9,7 @@ Status: **approved 2026-12-16** with the decisions below. Written against `main`
 | Install and launch | `uv tool install knowquarry`, then `knowquarry`: setup wizard on first launch, dashboard after that, in interactive terminals only. Every existing subcommand stays backward compatible |
 | UI framework | Textual, as a **required** dependency. The argparse CLI stays; no Typer migration |
 | Configuration | `~/.config/knowquarry/config.toml`, separate from the workspace, managed by the UI. Never overwritten without confirmation. **Saved preferences never authorize sending data or paid execution** |
-| Authentication | Codex through its official `codex login`, detected, never managed. Claude Code by `ANTHROPIC_API_KEY` in the environment only; no keychain yet. No Claude subscription integration |
+| Authentication | Codex through its official `codex login`, detected, never managed. Claude Code is not available until its use with a Claude plan is cleared (ADR 0005); no API-key mode |
 | Sources | Discovery and acquisition are separate ([ADR 0006](adr/0006-source-access.md)). Subscriptions and incremental discovery are core. A video without a transcript is *awaiting acquisition*. Open acquisition questions never block onboarding or local learning |
 | Scheduling | Collection only. Scheduled model execution stays out of scope |
 
@@ -73,10 +73,10 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 |---|---|---|---|
 | 1 | Environment | Runs the checks: Python, `codex`, `claude`, workspace writability. Shows ✓ or "not found" with a one-line install hint | Detects only. Never installs anything |
 | 2 | Workspace | Default `~/KnowledgeBase/KnowQuarry`. If it already holds sources or notes: "Use existing workspace (42 sources, 17 notes)" | Never moves, clears or overwrites. Refuses symlinks, as today. A non-empty unknown folder needs explicit confirmation |
-| 3 | AI engine | Preselects the only ready engine: Codex signed in with ChatGPT, or Claude Code with an API key. Asks if both are ready. If neither is, explains what is missing and selects Preview mode. A saved engine stays selected | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
+| 3 | AI engine | Preselects the only ready engine, currently Codex signed in with ChatGPT. Asks if more than one is ready. If none is, explains what is missing and selects Preview mode. Claude Code is shown as not available yet. A saved engine stays selected | No silent fallback to paid API usage. Codex API-key mode is not offered in the wizard; it remains a CLI flag for advanced users |
 | 3a | Codex sign-in | If Codex isn't signed in with ChatGPT: "Sign in now" suspends the UI and runs the official `codex login` in the terminal, then checks again | Uses the official flow only. Never reads, copies or stores credentials |
-| 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list; Claude Code offers exact model names and starts with Claude Opus 5.5. Reasoning effort can be saved for models with known support. | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
-| 3c | Claude Code (optional) | Explains that it's billed by API, needs `ANTHROPIC_API_KEY` in the environment and a per-run budget. Checks only whether the variable is set, never its value | No key in config. No keychain |
+| 3b | Model | Provider default, a selectable list, or a custom identifier. Codex uses the documented [app-server `model/list`](https://developers.openai.com/codex/app-server/#list-models-modellist) with a short fallback list. Reasoning effort can be saved for models with known support. | No inference during setup. An omitted model is recorded as provider default, not as a known model ID |
+| 3c | Claude Code | Can't be chosen. A choice saved for the removed API-key mode stays selected, with an explanation, until the user changes it | Never converted to another sign-in or engine |
 | 4 | Learning profile | General (default) or AI engineering, each with one line of description | Bundled profiles only |
 | 5 | Output language | "Same as the source" (default) or a language picked from a short list | Becomes a profile override. It's part of the request, so it gets its own analysis key |
 | 6 | Subscriptions | **M3.** Add channels by URL. Discovery and subtitle acquisition use the user's own yt-dlp; the step reports yt-dlp, EJS and a JavaScript runtime, with install hints | No Google setup or key. Subtitles only, no cookies or login ([ADR 0006](adr/0006-source-access.md)) |
@@ -117,8 +117,8 @@ The wizard shows the current step and offers **Back**. Preview mode skips model 
 |---|---|---|
 | Workspace | `~/KnowledgeBase/KnowQuarry`, or the existing workspace if found | The current default. Visible in Finder |
 | Config file | `~/.config/knowquarry/config.toml` on macOS and Linux | Kept outside the workspace so the workspace stays pure content. Readable with `tomllib` |
-| Runtime | The only ready engine; a choice if both are ready; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
-| Model | Codex: provider default. Claude Code: Claude Opus 5.5 at Medium effort. Both can be changed | Provider defaults can change; choose an explicit version to pin it |
+| Runtime | The only ready engine; a choice if more than one is; otherwise preview mode | ADR 0005. No automatic fallback to API-key billing |
+| Model | Codex: provider default. It can be changed | Provider defaults can change; choose an explicit version to pin it |
 | Profile | General | Neutral. Profiles can be switched per analysis |
 | Output language | Same as the source | Current profile behaviour |
 | Collection frequency (M5) | Weekly, Monday 08:00 local; **off** until approved | SPEC proposal. The scheduler is opt-in |

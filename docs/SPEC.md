@@ -21,7 +21,7 @@ An open-source local-first agent-powered knowledge pipeline for continuous learn
 | FR-04 | Record caption type and language for every transcript. Missing transcripts and acquisition restrictions are explicit statuses. |
 | FR-05 | Preserve original bytes, metadata, hash and normalized segments/Markdown. Deduplicate rolling captions conservatively without changing semantic content. |
 | FR-06 | Generate full-source notes using profile and portable skill; no silent truncation. Label partial coverage and missing visuals. |
-| FR-07 | Support Codex and Claude Code through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code uses an explicit API key only. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
+| FR-07 | Support Codex, and Claude Code once cleared, through noninteractive adapters using only their official CLIs; one isolated task per source. Codex uses the user's own ChatGPT login by default, or an explicit API key; Claude Code is unavailable until its use with the user's own Claude plan is cleared; it is not run with an API key. Never read or manage OAuth credentials, never fall back silently to paid API usage. Missing runtime, login or authorization produces an actionable error. See ADR 0005. |
 | FR-08 | Persist state, retry transient errors, resume interruptions, prevent overlapping runs, publish files atomically. |
 | FR-09 | Generate weekly digest with counts, topic synthesis, reading priorities, links and failures; no unsupported trend claims. |
 | FR-10 | Reanalyze cached source with selected profile/runtime and preserve version provenance. |
@@ -39,7 +39,7 @@ knowquarry subscriptions list
 knowquarry unsubscribe ID
 knowquarry import PATH --title TITLE
 knowquarry ingest URL
-knowquarry analyze SOURCE_ID --profile ai-engineering --provider claude-code
+knowquarry analyze SOURCE_ID --profile ai-engineering --provider codex
 knowquarry run --days 7
 knowquarry status
 knowquarry retry [SOURCE_ID]
@@ -73,12 +73,11 @@ schedule:
   timezone: Europe/Stockholm
 runtime:
   provider: codex
-  auth: chatgpt               # codex: chatgpt (default) or api-key; claude-code: api-key only
+  auth: chatgpt               # codex: chatgpt (default) or api-key; claude-code: not available
   max_parallel: 1
   timeout_seconds: 600        # at most 1800
   max_tasks_per_run: 30
   automatic_retries: 0        # model runs are not retried unless configured
-  max_budget_usd: null        # required for Claude Code API runs only
 output:
   directory: ~/KnowledgeBase/KnowQuarry
   language: zh-CN
@@ -115,4 +114,4 @@ Local calendar week (ISO week, configured timezone) with published-date membersh
 - No account/billing, hosted service, web UI, vector DB, RAG, graph, MCP, podcast/RSS/PDF, audio transcription or slide capture in V1.
 
 ## Release acceptance
-A clean macOS install processes a permitted sample and local fixture, produces grounded notes in two domains, supports Codex with ChatGPT login and Claude Code with an API key after explicit configuration, repeats a weekly run without duplicate work, recovers from interrupted analysis, and produces a digest with truthful coverage. Offline CI covers deterministic paths and mock runtime; actual provider runs documented separately. Meet evaluation release gates in EVAL_STRATEGY. No unlicensed source corpus in public repo.
+A clean macOS install processes a permitted sample and local fixture, produces grounded notes in two domains, supports Codex with ChatGPT login after explicit configuration, repeats a weekly run without duplicate work, recovers from interrupted analysis, and produces a digest with truthful coverage. Offline CI covers deterministic paths and mock runtime; actual provider runs documented separately. Meet evaluation release gates in EVAL_STRATEGY. No unlicensed source corpus in public repo.
