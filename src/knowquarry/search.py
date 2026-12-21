@@ -97,8 +97,44 @@ class _Entry:
     channel: str = LOCAL
     published_on: date | None = None
     note: Path | None = None
+    video_id: str | None = None
     places: list = field(default_factory=list)
     starts: array | None = None  # Segment start times, -1 when untimed.
+
+
+@dataclass(frozen=True)
+class Source:
+    """What evidence needs to know about one indexed source."""
+
+    key: str
+    title: str
+    channel: str
+    published_on: date | None
+    video_id: str | None
+    note: Path | None  # The newest valid note, in the notes scope.
+    passages: int
+    damaged: bool
+
+
+@dataclass(frozen=True)
+class Pool:
+    """Every passage of one scope that contains any of the terms, in its body.
+
+    `scores` holds each passage's raw score for each term it contains, by term index:
+    a BM25 value for words (lower is better) and an occurrence count for unspaced text.
+    """
+
+    terms: tuple
+    passages: int  # In the whole scope, for weighting rare terms.
+    frequency: tuple  # Passages containing each term.
+    scores: dict  # (key, position) -> {term index: raw score}
+    sources: dict  # key -> Source
+
+
+@dataclass(frozen=True)
+class Passage:
+    text: str
+    place: tuple  # (section, kind, refs) for a note item; (first, last segment, start ms) for a paragraph.
 
 
 class _Table:
@@ -185,6 +221,65 @@ class Index:
         """Bring one scope up to date, reading only sources whose files changed."""
         with self._lock:
             self._refresh(Scope(scope), progress, cancel)
+
+    def pool(self, scope, terms, *, progress=None, cancel=None):
+        """Passages matching any term, for ranking elsewhere. Titles are not searched."""
+        scope = Scope(scope)
+        with self._lock:
+            self._refresh(scope, progress, cancel)
+            table = self._tables[scope]
+            found = [self._body_scores(scope, term) for term in terms]
+            scores = {}
+            for index, rows in enumerate(found):
+                for row, score in rows.items():
+                    key = table.owner(row)
+                    position = row - table.entries[key].first
+                    scores.setdefault((key, position), {})[index] = score
+            return Pool(
+                tuple(terms),
+                sum(entry.count for entry in table.entries.values()),
+                tuple(len(rows) for rows in found),
+                scores,
+                {
+                    key: Source(
+                        key,
+                        entry.title,
+                        entry.channel,
+                        entry.published_on,
+                        entry.video_id,
+                        entry.note,
+                        entry.count,
+                        entry.damaged,
+                    )
+                    for key, entry in table.entries.items()
+                },
+            )
+
+    def passages(self, scope, wanted):
+        """The text and place of chosen passages. One that changed since is left out."""
+        scope = Scope(scope)
+        chosen = {}
+        with self._lock:
+            table = self._tables[scope]
+            for key, position in wanted:
+                entry = table.entries.get(key)
+                if entry is None or not 0 <= position < entry.count:
+                    continue
+                (body,) = self._db.execute(
+                    f"SELECT body FROM {scope} WHERE rowid = ?",
+                    (entry.first + position,),
+                ).fetchone()
+                place = entry.places[position]
+                if entry.starts is not None:
+                    start, offsets = place
+                    time = entry.starts[start]
+                    place = (
+                        start,
+                        start + len(offsets) - 1,
+                        None if time < 0 else time,
+                    )
+                chosen[key, position] = Passage(body, place)
+        return chosen
 
     def channels(self, scope):
         with self._lock:
@@ -345,6 +440,9 @@ class Index:
         entry.title = _clean(transcript_view.title(metadata))
         entry.channel = _clean(transcript_view.publisher(metadata)) or LOCAL
         entry.published_on = _published(metadata)
+        video = metadata.get("video")
+        vid = video.get("id") if isinstance(video, dict) else None
+        entry.video_id = vid if isinstance(vid, str) and vid else None
 
     def _add(self, scope, key, entry, passages):
         table = self._tables[scope]
@@ -395,6 +493,24 @@ class Index:
                 f"SELECT rowid, {score} AS score FROM {scope} WHERE score > 0", (term,)
             )
         }
+
+    def _body_scores(self, scope, term):
+        """As `_scores`, for the passage text alone."""
+        if not UNSPACED.search(term):
+            return dict(
+                self._db.execute(
+                    f"SELECT rowid, bm25({scope}, 0.0, 1.0) FROM {scope} WHERE {scope} MATCH ?",
+                    ("body : " + _quoted(term),),
+                )
+            )
+        count = (
+            "(length(body) - length(replace(lower(body), lower(?1), ''))) / length(?1)"
+        )
+        return dict(
+            self._db.execute(
+                f"SELECT rowid, {count} AS score FROM {scope} WHERE score > 0", (term,)
+            )
+        )
 
     def _rank(self, scope, terms):
         """Sources with every term in one passage, then those with them apart.

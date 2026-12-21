@@ -51,6 +51,7 @@ from . import (
 from .archive import Failure
 from .batch_ui import PROBLEMS, Ask, BatchChanged, BatchScreen, Session, brief
 from .engines import MODEL_CUSTOM, MODEL_DEFAULT
+from .evidence_ui import FindEvidenceScreen
 from .library_ui import LibraryScreen
 from .search_ui import SearchScreen
 from .subscriptions_ui import CollectionScreen, SubscriptionsScreen
@@ -740,6 +741,7 @@ class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
         Binding("slash", "app.search", "Search", key_display="/"),
+        Binding("e", "app.evidence", "Find evidence"),
         Binding("b", "batch", "Batch", show=False),
         Binding("c", "subscriptions", "Subscriptions"),
         Binding("s", "setup", "Settings"),
@@ -965,6 +967,9 @@ class KnowQuarryApp(App):
 
     def action_search(self):
         self.push_screen(SearchScreen(self.config.workspace))
+
+    def action_evidence(self):
+        self.push_screen(FindEvidenceScreen(self.config.workspace))
 
     def batch_for(self, workspace):
         session = self.batch_session
