@@ -167,8 +167,11 @@ class Options:
         return EMPTY_TELEMETRY
 
 
-def request_argv(executable, prompt, model, effort):
-    """The request limits only. A sign-in check and settings isolation must be added."""
+def request_argv(executable, prompt, model, effort, schema=None):
+    """The request limits only. A sign-in check and settings isolation must be added.
+
+    `schema` is the answer's JSON schema; a learning note's by default.
+    """
     return [
         executable,
         "--print",
@@ -176,7 +179,9 @@ def request_argv(executable, prompt, model, effort):
         "--output-format",
         "json",
         "--json-schema",
-        json.dumps(RESPONSE_SCHEMA, separators=(",", ":")),
+        json.dumps(
+            RESPONSE_SCHEMA if schema is None else schema, separators=(",", ":")
+        ),
         "--tools",
         "",
         "--disable-slash-commands",
