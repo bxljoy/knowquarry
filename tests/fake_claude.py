@@ -44,6 +44,13 @@ elif "--print" in args:
         print(json.dumps(result | {{"is_error": True}} | problem))
         sys.stderr.write("failed for person@example.com\\n")
         sys.exit(1)
+    if state["answer"] is not None:  # Planned output for any task.
+        print(json.dumps(result | {{"structured_output": state["answer"]}}))
+        sys.exit()
+    if "segments" not in context:  # Another task than a note.
+        print(json.dumps(result | {{"structured_output": {{"answer": "A fake answer.",
+            "keys": sorted(context)}}}}))
+        sys.exit()
     rows = [row["id"] for row in context["segments"]]
     item = {{"section": "Walkthrough", "kind": "source_claim", "refs": rows[:1],
         "text": "A demo note made by the fake Claude Code.", "span": [rows[0], rows[-1]]}}
@@ -82,6 +89,7 @@ class FakeClaude:
             "raw_status": "",
             "problems": [],
             "seconds": 0,
+            "answer": None,
         }
         self.set()
 

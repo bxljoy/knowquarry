@@ -1,6 +1,7 @@
 """Shared boundary for remote model runtimes: process, lock and private run records."""
 
 import fcntl
+import json
 import math
 import os
 import re
@@ -56,12 +57,73 @@ class ErrorCode(StrEnum):
     PROVIDER_ERROR = "provider_error"
     QUOTA_EXHAUSTED = "quota_exhausted"
     TOOL_USE_DETECTED = "tool_use_detected"
+    INPUT_TOO_LARGE = "input_too_large"
 
 
 class RuntimeFailure(Failure):
     def __init__(self, label: str, code: ErrorCode, message: str):
         self.code = code
         super().__init__(f"{label} [{code}] {message}")
+
+
+REQUEST_LIMIT = 512_000  # A whole serialized request, as for a note.
+# Instructions, and for Claude Code the schema, travel as one command-line argument.
+# Linux accepts at most 131,072 bytes in one; this leaves room.
+ARGUMENT_LIMIT = 120_000
+
+
+@dataclass(frozen=True)
+class Task:
+    """One structured request to an engine, for any purpose.
+
+    `instructions` say what to do and follow the adapter's own safety rules. `schema`
+    describes the JSON object to return. `payload` is the untrusted input, sent on stdin.
+    The caller validates the result against its own contract.
+
+    `limit` bounds the whole serialized request: prompt, schema and stdin, in bytes.
+    None leaves it to a caller that has already bounded its request in its own terms,
+    as note analysis does (`analysis.Settings.max_bytes`). The argument limit always applies.
+    """
+
+    instructions: str
+    schema: dict
+    payload: dict
+    limit: int | None = REQUEST_LIMIT
+
+    def prepared(self, label, rules):
+        """The prompt and stdin bytes, or a refusal before anything starts."""
+        if not isinstance(self.instructions, str) or not self.instructions.strip():
+            raise RuntimeFailure(
+                label, ErrorCode.INVALID_OPTIONS, "A task needs instructions."
+            )
+        if not isinstance(self.schema, dict) or self.schema.get("type") != "object":
+            raise RuntimeFailure(
+                label, ErrorCode.INVALID_OPTIONS, "A task must ask for a JSON object."
+            )
+        if not isinstance(self.payload, dict):
+            raise RuntimeFailure(
+                label,
+                ErrorCode.INVALID_OPTIONS,
+                "A task's input must be a JSON object.",
+            )
+        try:
+            prompt = (rules + self.instructions).encode()
+            schema = json.dumps(self.schema, separators=(",", ":")).encode()
+            payload = encode(self.payload)
+        except (TypeError, ValueError, UnicodeError):
+            raise RuntimeFailure(
+                label, ErrorCode.INVALID_OPTIONS, "A task must be plain JSON and text."
+            ) from None
+        if max(len(prompt), len(schema)) > ARGUMENT_LIMIT or (
+            self.limit is not None
+            and len(prompt) + len(schema) + len(payload) > self.limit
+        ):
+            raise RuntimeFailure(
+                label,
+                ErrorCode.INPUT_TOO_LARGE,
+                "The request is too large. Nothing was sent, and nothing was shortened.",
+            )
+        return prompt.decode(), payload
 
 
 def number(value):
