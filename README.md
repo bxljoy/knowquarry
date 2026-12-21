@@ -127,6 +127,16 @@ Search needs every word to appear. To see what your library says about a questio
 - Press **Enter** to open a passage: a note at its section, or a transcript at its first segment. **Esc** returns to the same passage. **Space** leaves a passage out or puts it back.
 - No AI engine is needed. Nothing is sent anywhere, and no file changes.
 
+### Ask your library
+
+Press **a** on the Dashboard or in the Library, choose **Ask**, or find **Ask your library** in the command palette. Type a question and press **Enter**: the evidence is found as above, on your computer. Then press **g** or choose **Answer with AI…**.
+
+- **One review, one send.** The review shows the question, which passages are sent and from how many sources, the request size, and the engine, model, effort, sign-in and billing, with **Exactly what is sent** one step away. You can change the engine, model or effort there for this question only. Nothing leaves your computer until you choose **Send question**, and then exactly what you reviewed is sent, once. If the question or the chosen passages change, it must be reviewed again. Nothing is retried, and no other engine is tried.
+- **Answers keep to the evidence.** Each statement cites the passages it relies on, as **[E1]**, **[E2]**. Statements are marked as stated in the passages, inference, or a disagreement, and gaps are listed. A statement that cites a passage that was not sent, or none, is listed apart under **Unverified**. A valid citation only means the passage was sent: it is not checked for meaning, so open it to confirm.
+- **Follow a citation.** Arrows or **Tab** move between citations; **Enter** opens the note at the cited statement, or the transcript at the cited paragraph. **Esc** returns to the same citation.
+- **Saved answers.** Every answer is saved privately in `.knowquarry/answers/` in your workspace. Press **v** on the Ask screen to reopen or delete one. Reopening sends nothing; passages that changed or are gone since are marked, never replaced. Saved answers are not notes: search, the Library and batches ignore them.
+- Without an AI engine, finding evidence still works, and **Answer with AI…** points you to Settings. **Esc** while an answer is being prepared stops it.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [offline demo](examples/local-library.sh).

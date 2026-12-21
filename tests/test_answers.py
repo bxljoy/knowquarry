@@ -708,3 +708,76 @@ def test_an_answer_too_large_to_save_is_refused_and_nothing_written(library, pac
         saved_id(root, huge)
     folder = root / ".knowquarry" / "answers"
     assert not folder.exists() or not list(folder.iterdir())
+
+
+# Review and send (used by the Ask screen).
+
+
+def settings(provider="codex", model="codex-test", effort=None, timeout=10):
+    return services.AnalysisSettings(
+        provider, model, effort, "general", "source", timeout
+    )
+
+
+def test_review_shows_exactly_what_send_dispatches(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    reviewed = answers.review(packet, settings())
+    assert reviewed.prompt == codex.TASK_RULES + answers.INSTRUCTIONS
+    assert reviewed.payload == encode(packet.payload())
+    assert reviewed.size == len(reviewed.prompt.encode()) + len(
+        json.dumps(answers.SCHEMA, separators=(",", ":")).encode()
+    ) + len(reviewed.payload)
+    outcome = answers.send(root, reviewed, RunDiagnostics())
+    (sent,) = fake.sent
+    assert (
+        sent["stdin"].encode() == reviewed.payload
+        and sent["argv"][-1] == reviewed.prompt
+    )
+    assert outcome.saved.id is not None and outcome.problem == ""
+    assert answers.read(root, outcome.saved.id).packet == packet
+
+
+def test_a_tampered_review_is_refused_before_anything_is_sent(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    reviewed = answers.review(packet, settings())
+    for changed in (
+        answers.Reviewed(
+            packet, reviewed.settings, reviewed.prompt + " ", reviewed.payload
+        ),
+        answers.Reviewed(
+            packet, reviewed.settings, reviewed.prompt, reviewed.payload + b" "
+        ),
+    ):
+        with pytest.raises(Failure, match="Nothing was sent"):
+            answers.send(root, changed, RunDiagnostics())
+    assert fake.calls == []
+
+
+def test_retired_engines_and_paid_modes_are_refused(library, packet):
+    with pytest.raises(Failure, match="Nothing was sent"):
+        answers.review(packet, settings("claude-code", OPUS))
+    adapter = answers.adapter_for(settings())
+    assert answers.options_for(adapter, settings()).auth_mode == "chatgpt"
+
+
+def test_an_answer_that_cannot_be_saved_is_still_returned(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    (root / ".knowquarry").mkdir(exist_ok=True)
+    (root / ".knowquarry" / "answers").write_text("not a folder")
+    outcome = answers.send(root, answers.review(packet, settings()), RunDiagnostics())
+    assert outcome.saved.id is None and "could not be saved" in outcome.problem
+    assert outcome.saved.answer.status is Status.ANSWERED and len(fake.sent) == 1
+
+
+def test_a_cited_note_statement_is_found_within_its_section(library, packet):
+    root, _, _ = library
+    for item in packet.items:
+        if isinstance(item.ref, NoteRef):
+            ordinal = answers.note_ordinal(root, item.ref)
+            assert ordinal == item.ref.item  # All statements here are Concepts.
+            assert answers.note_file(root, item.ref).is_file()

@@ -435,6 +435,7 @@ class LibraryScreen(Screen):
         Binding("slash", "search", "Search", key_display="/"),
         Binding("f", "filter", "Filter"),
         Binding("e", "evidence", "Find evidence"),
+        Binding("a", "ask", "Ask"),
     ]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
@@ -880,6 +881,10 @@ class LibraryScreen(Screen):
     def action_evidence(self):
         if not self.busy:
             self.app.action_evidence()
+
+    def action_ask(self):
+        if not self.busy:
+            self.app.action_ask()
 
     def choose_import(self):
         if not self.busy:

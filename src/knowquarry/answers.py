@@ -476,7 +476,7 @@ def ask(adapter, options, packet, timeout, record):
 
 @dataclass(frozen=True)
 class Saved:
-    id: str
+    id: str | None  # None for an answer that could not be kept.
     created: str
     engine: str
     model: str | None
@@ -702,3 +702,130 @@ def freshness(root, packet):
                 continue
         found[item.id] = Freshness.CURRENT
     return found
+
+
+# Review and send: exactly what was reviewed is what is sent, once.
+
+
+@dataclass(frozen=True)
+class Reviewed:
+    """One question as it will be sent. Confirmed by the user before anything starts."""
+
+    packet: Packet
+    settings: object  # services.AnalysisSettings: engine, model, effort, timeout.
+    prompt: str  # Exactly as sent: the adapter's rules, then the instructions.
+    payload: bytes  # Exactly as sent on stdin.
+
+    @property
+    def size(self):
+        """The whole request in bytes: prompt, answer schema and evidence."""
+        schema = json.dumps(SCHEMA, separators=(",", ":")).encode()
+        return len(self.prompt.encode()) + len(schema) + len(self.payload)
+
+    @property
+    def sources(self):
+        return len({item.source_id for item in self.packet.items})
+
+    @property
+    def from_transcripts(self):
+        return sum(not item.from_note for item in self.packet.items)
+
+
+def adapter_for(settings):
+    adapter = engines.ENGINES[settings.provider].adapter
+    if adapter.UNAVAILABLE:
+        raise Failure(f"{adapter.UNAVAILABLE} Nothing was sent.")
+    return adapter
+
+
+def review(packet, settings):
+    """What would be sent for this packet with these settings, checked against the
+    runtime's limits. Refused, never shortened, if it doesn't fit."""
+    adapter = adapter_for(settings)
+    prompt, payload = packet.task().prepared(adapter.LABEL, adapter.TASK_RULES)
+    return Reviewed(packet, settings, prompt, payload)
+
+
+def options_for(adapter, settings):
+    from argparse import Namespace
+
+    return adapter.Options.from_args(
+        Namespace(
+            allow_remote=True,  # The user has just confirmed this request.
+            model=settings.model,
+            use_provider_default=settings.model is None,
+            auth=None,  # Codex: ChatGPT sign-in only. Claude Code: the plan only.
+            allow_paid_api=False,
+            max_budget_usd=None,
+            reasoning_effort=settings.reasoning_effort,
+        )
+    )
+
+
+@dataclass(frozen=True)
+class Outcome:
+    saved: Saved  # Its id is None if it could not be kept.
+    problem: str = ""  # Why it could not be kept.
+
+
+def send(root, reviewed, record, *, now=None):
+    """Send the reviewed request once, validate the answer and save it.
+
+    The bytes sent are the reviewed ones; if the packet would now produce different
+    bytes, nothing is sent. Runtime failures, cancellation and invalid answers raise,
+    and nothing is retried or saved. An answer that can't be saved is still returned.
+    """
+    adapter = adapter_for(reviewed.settings)
+    prompt, payload = reviewed.packet.task().prepared(adapter.LABEL, adapter.TASK_RULES)
+    if (prompt, payload) != (reviewed.prompt, reviewed.payload):
+        raise Failure(
+            "The reviewed question changed. Nothing was sent; review it again."
+        )
+    options = options_for(adapter, reviewed.settings)
+    settings = reviewed.settings
+    raw = adapter.run_task(
+        options, reviewed.prompt, SCHEMA, reviewed.payload, settings.timeout, record
+    )
+    answer = validate(raw, reviewed.packet)
+    now = now or datetime.now(UTC)
+    try:
+        answer_id = save(
+            root,
+            reviewed.packet,
+            raw,
+            engine=settings.provider,
+            model=settings.model,
+            effort=settings.reasoning_effort,
+            now=now,
+        )
+        return Outcome(read(root, answer_id))
+    except (Failure, OSError) as exc:
+        unsaved = Saved(
+            None,
+            now.isoformat(timespec="seconds"),
+            settings.provider,
+            settings.model,
+            settings.reasoning_effort,
+            reviewed.packet,
+            raw,
+            answer,
+        )
+        return Outcome(unsaved, f"This answer could not be saved: {exc}")
+
+
+def note_ordinal(root, ref):
+    """Where a cited note statement is within its section: 0 for the first, or None."""
+    key = ref.source_id.removeprefix("local:")
+    try:
+        path = inside(root, "analyses", key, ref.analysis, "learning-notes.md")
+        items = note_access.note_assets(root, path)[5]["items"]
+        if items[ref.item]["section"] != ref.section:
+            return None
+        return sum(item["section"] == ref.section for item in items[: ref.item])
+    except (Failure, OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def note_file(root, ref):
+    key = ref.source_id.removeprefix("local:")
+    return inside(root, "analyses", key, ref.analysis, "learning-notes.md")
