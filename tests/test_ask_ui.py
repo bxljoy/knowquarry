@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import shutil
+import threading
 
 import pytest
 from fake_claude import FakeClaude
@@ -21,6 +22,7 @@ from textual.widgets import Button, Collapsible, Input, OptionList, Select, Stat
 from knowquarry import (
     analysis,
     answers,
+    batch,
     claude_plan,
     codex,
     config,
@@ -141,6 +143,7 @@ def make_app(
     model=MODEL,
     timeout_seconds=10,
     custom_probes=None,
+    allow_analyze=False,
 ):
     location = tmp_path / "config.toml"
     config.save(
@@ -152,9 +155,10 @@ def make_app(
         ),
         location,
     )
-    monkeypatch.setattr(services, "analyze_source", never)
-    monkeypatch.setattr(codex, "analyze", never)
-    monkeypatch.setattr(claude_plan, "analyze", never)
+    if not allow_analyze:
+        monkeypatch.setattr(services, "analyze_source", never)
+        monkeypatch.setattr(codex, "analyze", never)
+        monkeypatch.setattr(claude_plan, "analyze", never)
     return KnowQuarryApp(config_path=location, probes=custom_probes or probes()[0])
 
 
@@ -514,11 +518,199 @@ def test_busy_workspace_blocks_ask_with_zero_calls(app):
         with runtime.exclusive_run(root, "Batch"):
             await send(app, pilot)
         assert isinstance(app.screen, AskScreen)
-        assert "busy" in status(app) and "No answer was kept" in status(app)
+        text = status(app)
+        assert "already running" in text and "No answer was kept" in text
+        # Plain-language busy message, no raw provider [busy] error code (N1).
+        assert "[busy]" not in text and "Codex [" not in text
 
     asyncio.run(drive(app, steps))
     assert fake.calls == [] and answers_saved(root) == []
     assert not list((root / ".knowquarry").glob("codex/run-*/run.json"))
+
+
+def test_real_batch_blocks_ask_during_and_between_items_then_allows_ask(
+    library, fake, tmp_path, monkeypatch
+):
+    """B1: genuine batch in app; Find evidence works, Ask refuses before review during
+    item 1 and in the exact inter-item gap, never pauses the batch, then succeeds after."""
+    root, _ = library
+    t1 = store(root, "Batch Talk One", ["Batch content one."], video="bui1")
+    t2 = store(root, "Batch Talk Two", ["Batch content two."], video="bui2")
+    # Remove answer.json while batch runs so FakeCodex returns valid notes for batch items.
+    (fake.folder / "answer.json").unlink()
+    batch_settings = services.AnalysisSettings(
+        "codex", MODEL, None, "general", "source", 10
+    )
+    batch_reviewed = batch.review(root, [t1, t2], batch_settings)
+    assert len(batch_reviewed.send) == 2
+
+    item1_running = threading.Event()
+    release_item1 = threading.Event()
+    between_items = threading.Event()
+    release_between = threading.Event()
+    real_run = batch.run
+
+    def synced_run(workspace, reviewed, *, progress=None, **kwargs):
+        def wrapped_progress(snapshot):
+            if progress is not None:
+                progress(snapshot)
+            states = [item.state for item in snapshot.items]
+            if (
+                states == [batch.ItemState.RUNNING, batch.ItemState.PENDING]
+                and not item1_running.is_set()
+            ):
+                item1_running.set()
+                release_item1.wait(timeout=15)
+            elif (
+                states == [batch.ItemState.COMPLETED, batch.ItemState.PENDING]
+                and not between_items.is_set()
+            ):
+                between_items.set()
+                release_between.wait(timeout=15)
+
+        return real_run(workspace, reviewed, progress=wrapped_progress, **kwargs)
+
+    monkeypatch.setattr(batch, "run", synced_run)
+    app = make_app(root, tmp_path, monkeypatch, allow_analyze=True)
+
+    async def steps(app, pilot):
+        try:
+            app.start_batch(root, batch_reviewed)
+            for _ in range(100):
+                if item1_running.is_set():
+                    break
+                await pilot.pause(0.05)
+            assert item1_running.is_set() and app.batch_running
+
+            # Local Find Evidence still works during an active batch.
+            await pilot.press("a")
+            await pilot.pause()
+            assert isinstance(app.screen, AskScreen)
+            control = app.screen.query_one("#evidence-question", Input)
+            control.focus()
+            control.value = QUESTION
+            await pilot.press("enter")
+            for _ in range(100):
+                if app.screen.found is not None:
+                    break
+                await pilot.pause(0.05)
+            assert app.screen.found and app.screen.found.passages
+            app.screen.query_one("#evidence-passages").focus()
+
+            # 1. During item 1: Answer with AI refuses before opening ConfirmAsk.
+            await pilot.press("g")
+            await pilot.pause()
+            assert isinstance(app.screen, AskScreen)
+            assert "batch analysis is running" in status(app).lower()
+            assert "Nothing was sent." in status(app)
+
+            # 2. Release item 1 and hold deterministically in the exact inter-item gap.
+            release_item1.set()
+            for _ in range(100):
+                if between_items.is_set():
+                    break
+                await pilot.pause(0.05)
+            assert between_items.is_set() and app.batch_running
+            await pilot.press("g")
+            await pilot.pause()
+            assert isinstance(app.screen, AskScreen)
+            assert "Nothing was sent." in status(app)
+
+            # Release gap and let the batch complete without pausing or reconfirming.
+            release_between.set()
+            for _ in range(100):
+                if not app.batch_running:
+                    break
+                await pilot.pause(0.05)
+            assert not app.batch_running
+            assert app.batch_session.batch.state is batch.BatchState.COMPLETED
+            assert [i.state for i in app.batch_session.batch.items] == [
+                batch.ItemState.COMPLETED,
+                batch.ItemState.COMPLETED,
+            ]
+            # Zero Ask calls were made during the batch.
+            assert [c for c in fake.sent if "question" in json.loads(c["stdin"])] == []
+
+            # 3. After batch completes, normal Ask can be reviewed and sent once.
+            (fake.folder / "answer.json").write_text(json.dumps(answer()))
+            await send(app, pilot)
+            assert isinstance(app.screen, AnswerReader)
+            assert app.screen.saved.id is not None
+        finally:
+            release_item1.set()
+            release_between.set()
+
+    asyncio.run(drive(app, steps))
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert len(ask_calls) == 1 and len(answers_saved(root)) == 1
+
+
+def test_batch_started_after_ask_review_blocks_dispatch_without_pausing_batch(
+    library, fake, tmp_path, monkeypatch
+):
+    """B1 race: batch starts after Ask ConfirmAsk opened, before user confirms."""
+    root, _ = library
+    t1 = store(root, "Race Talk One", ["Race content one."], video="race1")
+    t2 = store(root, "Race Talk Two", ["Race content two."], video="race2")
+    (fake.folder / "answer.json").unlink()
+    batch_settings = services.AnalysisSettings(
+        "codex", MODEL, None, "general", "source", 10
+    )
+    batch_reviewed = batch.review(root, [t1, t2], batch_settings)
+
+    item1_running = threading.Event()
+    release_item1 = threading.Event()
+    real_run = batch.run
+
+    def synced_run(workspace, reviewed, *, progress=None, **kwargs):
+        def wrapped_progress(snapshot):
+            if progress is not None:
+                progress(snapshot)
+            if (
+                snapshot.items[0].state is batch.ItemState.RUNNING
+                and not item1_running.is_set()
+            ):
+                item1_running.set()
+                release_item1.wait(timeout=15)
+
+        return real_run(workspace, reviewed, progress=wrapped_progress, **kwargs)
+
+    monkeypatch.setattr(batch, "run", synced_run)
+    app = make_app(root, tmp_path, monkeypatch, allow_analyze=True)
+
+    async def steps(app, pilot):
+        try:
+            await ask(app, pilot)
+            dialog = await review(app, pilot)
+            assert not dialog.query_one("#ask-send", Button).disabled
+            # Batch starts after ConfirmAsk was opened.
+            app.start_batch(root, batch_reviewed)
+            for _ in range(100):
+                if item1_running.is_set():
+                    break
+                await pilot.pause(0.05)
+            assert app.batch_running
+            dialog.query_one("#ask-send", Button).press()
+            await pilot.pause()
+            assert isinstance(app.screen, AskScreen)
+            assert app.screen.sending is None
+            assert "Nothing was sent." in status(app)
+            release_item1.set()
+            for _ in range(100):
+                if not app.batch_running:
+                    break
+                await pilot.pause(0.05)
+            assert app.batch_session.batch.state is batch.BatchState.COMPLETED
+            assert [i.state for i in app.batch_session.batch.items] == [
+                batch.ItemState.COMPLETED,
+                batch.ItemState.COMPLETED,
+            ]
+        finally:
+            release_item1.set()
+
+    asyncio.run(drive(app, steps))
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert ask_calls == [] and answers_saved(root) == []
 
 
 def test_cancel_and_inflight_actions_are_guarded_and_restore_state(app):
@@ -561,6 +753,13 @@ def test_cancel_and_inflight_actions_are_guarded_and_restore_state(app):
         assert screen.query_one("#evidence-open", Button).disabled
         assert screen.query_one("#evidence-toggle", Button).disabled
         assert screen.query_one("#ask-saved", Button).disabled
+        # N3: command palette omits Ask and direct action_ask refuses a second AskScreen.
+        assert "Ask your library" not in [
+            c.title for c in app.get_system_commands(app.screen)
+        ]
+        app.action_ask()
+        await pilot.pause()
+        assert sum(isinstance(s, AskScreen) for s in app.screen_stack) == 1
         # Esc cancels in-flight request without leaving the screen.
         await pilot.press("escape")
         for _ in range(100):
@@ -570,6 +769,9 @@ def test_cancel_and_inflight_actions_are_guarded_and_restore_state(app):
         await settle(app, pilot)
         assert isinstance(app.screen, AskScreen)
         assert "Canceled. No answer was kept." in status(app)
+        assert "Ask your library" in [
+            c.title for c in app.get_system_commands(app.screen)
+        ]
         assert not screen.query_one("#evidence-back", Button).disabled
         assert not screen.query_one("#evidence-open", Button).disabled
         assert not screen.query_one("#evidence-toggle", Button).disabled
@@ -612,7 +814,17 @@ def test_no_engine_open_settings_keeps_clean_screen_stack(
     root, _ = library
     app = make_app(root, tmp_path, monkeypatch, runtime_name=None)
 
+    refreshed = []
+
     async def steps(app, pilot):
+        dashboard = app.screen
+        orig_refresh = dashboard.refresh_summary
+
+        def track_refresh():
+            refreshed.append(True)
+            return orig_refresh()
+
+        monkeypatch.setattr(dashboard, "refresh_summary", track_refresh)
         if via_library:
             await pilot.press("l")
             await settle(app, pilot)
@@ -635,6 +847,9 @@ def test_no_engine_open_settings_keeps_clean_screen_stack(
         app.screen.query_one("#ask-settings", Button).press()
         await settle(app, pilot)
         assert isinstance(app.screen, SetupScreen)
+        # N2: unwinding Library refreshed the Dashboard summary before opening Settings.
+        if via_library:
+            assert refreshed
         # SetupScreen must sit directly above the single DashboardScreen, never LibraryScreen.
         assert isinstance(app.screen_stack[-2], DashboardScreen)
         assert not any(isinstance(s, LibraryScreen) for s in app.screen_stack)
@@ -659,9 +874,21 @@ def test_symlinked_workspace_is_rejected_across_ask_screens(
     save_one(root)
     link = tmp_path / "ws-link"
     link.symlink_to(root)
-    app = make_app(link, tmp_path, monkeypatch)
+    app = make_app(root, tmp_path, monkeypatch)
 
     async def steps(app, pilot):
+        # L1: AskScreen.pack rejects a symlinked workspace before ConfirmAsk opens.
+        await ask(app, pilot)
+        screen = app.screen
+        assert isinstance(screen, AskScreen) and screen.included
+        screen.workspace = link
+        await pilot.press("g")
+        await settle(app, pilot)
+        assert app.screen is screen and not isinstance(app.screen, ConfirmAsk)
+        assert "Unsafe workspace path" in status(app)
+        await pilot.press("escape")
+        await pilot.pause()
+
         # SavedAnswers rejects symlinked workspace.
         app.push_screen(SavedAnswers(link))
         await settle(app, pilot)

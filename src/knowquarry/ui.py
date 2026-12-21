@@ -978,7 +978,17 @@ class KnowQuarryApp(App):
     def action_evidence(self):
         self.push_screen(FindEvidenceScreen(self.config.workspace))
 
+    @property
+    def ask_sending(self):
+        return any(
+            isinstance(screen, AskScreen) and screen.sending is not None
+            for screen in self.screen_stack
+        )
+
     def action_ask(self, *, from_filtered=False):
+        if self.ask_sending:
+            self.notify("Wait for the current question to finish, or cancel it first.")
+            return
         self.push_screen(
             AskScreen(self.config.workspace, self.config, from_filtered=from_filtered),
             self.after_ask,
@@ -991,16 +1001,21 @@ class KnowQuarryApp(App):
             self.notify("Stop the batch before changing Settings.")
             return
         # Return to Dashboard so SetupScreen always sits directly above it.
+        popped_library = False
         while len(self.screen_stack) > 1 and not isinstance(
             self.screen, DashboardScreen
         ):
+            if isinstance(self.screen, LibraryScreen):
+                popped_library = True
             self.pop_screen()
         if isinstance(self.screen, DashboardScreen):
+            if popped_library:
+                self.screen.refresh_summary()
             self.screen.action_setup()
 
     def get_system_commands(self, screen):
         yield from super().get_system_commands(screen)
-        if self.config is not None:
+        if self.config is not None and not self.ask_sending:
             yield SystemCommand(
                 "Ask your library",
                 "Find evidence for a question and answer it with your AI engine",

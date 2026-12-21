@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from . import archive, engines, note_access, runtime, services, transcript_view
+from . import archive, batch, engines, note_access, runtime, services, transcript_view
 from .archive import Failure, digest, encode, inside
 from .evidence import DEFAULT, Budget, NoteRef, TranscriptRef
 from .runtime import Task
@@ -812,7 +812,10 @@ def send(root, reviewed, record=None, *, now=None):
         encode({"prompt": reviewed.prompt, "payload": digest(reviewed.payload)})
     )
     details = {**options.details(), "task": "ask"}
-    with runtime.exclusive_run(root, adapter.LABEL):
+    with (
+        runtime.exclusive_run(root, adapter.LABEL, batch.LOCK, batch.ACTIVE),
+        runtime.exclusive_run(root, adapter.LABEL),
+    ):
         try:
             with runtime.record_run(
                 root,

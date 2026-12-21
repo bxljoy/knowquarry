@@ -945,3 +945,92 @@ def test_selected_sources_preserves_order_kinds_and_counts(packet):
     assert by_title["Ranking talk"][0] is True
     assert by_title["Raw interview"] == (False, 1)
     assert sum(count for _, _, count in summary) == len(packet.items)
+
+
+def test_send_respects_active_batch_during_item_and_between_items(
+    engines, library, packet
+):
+    """Genuine batch.run synchronization: during item 1 and in the inter-item gap."""
+    root, _, _ = library
+    fake, _ = engines
+    # Two fresh unanalyzed sources for a real 2-item batch.
+    t1 = store(root, "Batch Talk 1", ["First batch talk."], video="batch1")
+    t2 = store(root, "Batch Talk 2", ["Second batch talk."], video="batch2")
+    batch_settings = settings()
+    batch_reviewed = batch.review(root, [t1, t2], batch_settings)
+    assert len(batch_reviewed.send) == 2
+    ask_reviewed = answers.review(packet, batch_settings)
+
+    item1_running = threading.Event()
+    release_item1 = threading.Event()
+    between_items = threading.Event()
+    release_between = threading.Event()
+    finished = []
+
+    def on_progress(snapshot):
+        states = [item.state for item in snapshot.items]
+        if (
+            states == [batch.ItemState.RUNNING, batch.ItemState.PENDING]
+            and not item1_running.is_set()
+        ):
+            item1_running.set()
+            release_item1.wait(timeout=10)
+        elif (
+            states == [batch.ItemState.COMPLETED, batch.ItemState.PENDING]
+            and not between_items.is_set()
+        ):
+            between_items.set()
+            release_between.wait(timeout=10)
+
+    def run_batch():
+        finished.append(
+            batch.run(root, batch_reviewed, authorized=True, progress=on_progress)
+        )
+
+    worker = threading.Thread(target=run_batch)
+    worker.start()
+    try:
+        # 1. While item 1 is active: Ask is refused with BUSY and zero Ask calls.
+        assert item1_running.wait(timeout=10)
+        with pytest.raises(Failure) as exc:
+            answers.send(root, ask_reviewed, RunDiagnostics())
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+        release_item1.set()
+
+        # 2. In the exact gap between item 1 and item 2: .batch.lock is held,
+        #    .runtime.lock is free. Ask must still refuse without taking .runtime.lock
+        #    or pausing the batch.
+        assert between_items.wait(timeout=10)
+        with runtime.exclusive_run(root, "Probe"):
+            pass  # Confirms .runtime.lock is indeed free in the inter-item gap.
+        with pytest.raises(Failure) as exc:
+            answers.send(root, ask_reviewed, RunDiagnostics())
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+        release_between.set()
+    finally:
+        release_item1.set()
+        release_between.set()
+        worker.join(timeout=15)
+
+    # Batch completed both items without pausing or reconfirming.
+    assert len(finished) == 1
+    assert finished[0].state is batch.BatchState.COMPLETED
+    assert [item.state for item in finished[0].items] == [
+        batch.ItemState.COMPLETED,
+        batch.ItemState.COMPLETED,
+    ]
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert ask_calls == []
+    ask_runs = [
+        p
+        for p in (root / ".knowquarry" / "codex").glob("run-*/run.json")
+        if json.loads(p.read_text()).get("task") == "ask"
+    ]
+    assert ask_runs == []
+
+    # 3. After the batch completes, normal Ask succeeds once.
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    outcome = answers.send(root, ask_reviewed, RunDiagnostics())
+    assert outcome.saved.id is not None
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert len(ask_calls) == 1

@@ -193,6 +193,12 @@ class AskScreen(FindEvidenceScreen):
     def action_answer(self):
         if self.sending is not None or not self.included:
             return
+        if self.app.batch_running:
+            self.status(
+                "A batch analysis is running. Wait for it to finish before "
+                "generating an answer. Nothing was sent."
+            )
+            return
         question = answers.plain(self.query_one("#evidence-question", Input).value)
         if question != self.asked:
             self.status(
@@ -224,6 +230,12 @@ class AskScreen(FindEvidenceScreen):
         except PROBLEMS:
             self.status("Could not read this workspace. Nothing was sent.")
             return
+        if self.app.batch_running:
+            self.status(
+                "A batch analysis is running. Wait for it to finish before "
+                "generating an answer. Nothing was sent."
+            )
+            return
         self.app.push_screen(
             ConfirmAsk(packet, self.config),
             lambda reviewed: self.after_review(reviewed, question, passages),
@@ -232,6 +244,12 @@ class AskScreen(FindEvidenceScreen):
     def after_review(self, reviewed, question, passages):
         if reviewed is None:
             self.status("Not sent. Nothing left this computer.")
+            return
+        if self.app.batch_running:
+            self.status(
+                "A batch analysis started while you were reviewing. Wait for it "
+                "to finish before generating an answer. Nothing was sent."
+            )
             return
         # Only what was reviewed: a changed question or selection needs a new review.
         current = answers.plain(self.query_one("#evidence-question", Input).value)
@@ -300,11 +318,16 @@ class AskScreen(FindEvidenceScreen):
                 "It was not kept."
             )
         except Failure as exc:
-            message = (
-                "Canceled. No answer was kept."
-                if getattr(exc, "code", None) == ErrorCode.CANCELLED
-                else f"{exc} No answer was kept."
-            )
+            code = getattr(exc, "code", None)
+            if code == ErrorCode.CANCELLED:
+                message = "Canceled. No answer was kept."
+            elif code == ErrorCode.BUSY:
+                message = (
+                    "Another analysis or batch is already running in this workspace. "
+                    "Wait for it to finish. No answer was kept."
+                )
+            else:
+                message = f"{exc} No answer was kept."
         except PROBLEMS:
             message = "Could not complete the request. No answer was kept."
         self.app.call_from_thread(self.sent, outcome, message)
