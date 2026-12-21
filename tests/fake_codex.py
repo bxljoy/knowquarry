@@ -1,7 +1,8 @@
 """A stand-in for the `codex` command: no network, no account, no model.
 
 It records each call in `calls.jsonl` and behaves as `mode` says: ok, signed-out, tool,
-quota, no-output, list or slow. A note request gets a small note; any other task an echo.
+quota, no-output, list or slow. A note request gets a small note; any other task an echo,
+or the planned answer in `answer.json`.
 """
 
 import json
@@ -53,6 +54,8 @@ if "source_id" in data:
           "refs": ["s0001"], "span": None}}]}}
 else:
     answer = {{"answer": "A fake answer.", "keys": sorted(data)}}
+if (here / "answer.json").exists():  # A planned answer for any task.
+    answer = json.loads((here / "answer.json").read_text())
 if mode == "list":
     answer = [answer]
 if mode != "no-output":

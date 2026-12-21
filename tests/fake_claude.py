@@ -31,7 +31,9 @@ elif args[:2] == ["auth", "status"]:
     print(state["raw_status"] or json.dumps(auth))
     sys.exit(0 if auth.get("loggedIn") else 1)
 elif "--print" in args:
-    context = json.loads(sys.stdin.read())
+    received = sys.stdin.read()
+    (here / "stdin.txt").write_text(received)  # The last request, as sent.
+    context = json.loads(received)
     problem = state["problems"].pop(0) if state["problems"] else None
     (here / "state.json").write_text(json.dumps(state))
     time.sleep(state["seconds"])
