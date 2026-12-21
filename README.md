@@ -117,6 +117,16 @@ knowquarry search caching --in transcripts --channel 'CHANNEL NAME' --from 2026-
 
 Search needs SQLite's FTS5 feature, which standard Python builds include. `knowquarry doctor` shows whether it is available. See [ADR 0007](docs/adr/0007-search.md) for the design.
 
+### Find evidence for a question
+
+Search needs every word to appear. To see what your library says about a question instead, press **e** on the Dashboard or in the Library and ask in your own words, in English, Chinese or both. KnowQuarry picks the key words, shows them for you to edit, and lists the passages that contain any of them. Passages containing more of the rarer key words come first.
+
+- **Learning notes first.** Statements come from each source's newest learning note. A source without one contributes paragraphs of its transcript, labeled **Transcript, no note**. Old previews are never used.
+- **Many sources, not one.** At most 3 passages per source, 12 sources, 24 passages and 40,000 characters. Language versions of the same video count once, and the one with a note is preferred.
+- **Honest about gaps.** Key words found nowhere are named. Few or weak matches are marked **Limited evidence**, and a question with no matches says so.
+- Press **Enter** to open a passage: a note at its section, or a transcript at its first segment. **Esc** returns to the same passage. **Space** leaves a passage out or puts it back.
+- No AI engine is needed. Nothing is sent anywhere, and no file changes.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [offline demo](examples/local-library.sh).

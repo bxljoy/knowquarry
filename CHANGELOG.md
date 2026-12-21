@@ -5,6 +5,7 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 ## Unreleased
 
 - **Filter and sort the Library.** Press **f** or choose **Filter & sort** to filter by channel, learning note status and publication date, together with the language selector, and to sort by title, newest or oldest. Transcripts without a channel or date have their own **Unknown** choice. The Library shows how many transcripts match, such as "12 of 340 transcripts", and how many archives could not be read. Filters stay while you read and until you quit. Nothing in your workspace changes.
+- **Find evidence for a question.** Press **e** on the Dashboard or in the Library and ask in your own words. KnowQuarry picks the key words, which you can edit, and lists passages that contain any of them: statements from learning notes first, then labeled transcript paragraphs for sources without a note. Results come from many sources, at most 3 passages each, within a fixed size. Words found nowhere are named, and weak results are marked. No AI, nothing sent, no files changed.
 
 ## [0.4.0]
 
