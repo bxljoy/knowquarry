@@ -6,12 +6,12 @@ happens once, before or instead of anything being sent.
 """
 
 import json
-import sys
 import threading
 from pathlib import Path
 
 import pytest
 from fake_claude import SIGNED_OUT, FakeClaude, on_path
+from fake_codex import FakeCodex
 
 from knowquarry import claude_code, claude_plan, codex
 from knowquarry.archive import Failure, encode
@@ -40,85 +40,6 @@ TASK = Task(
     {"question": "What is BM25?", "passages": [{"id": "p1", "text": "BM25 ranks."}]},
 )
 OPUS = "claude-opus-5-5"
-
-CODEX = """#!{python} -I
-import json, os, sys, time
-from pathlib import Path
-here = Path({folder!r})
-args = sys.argv[1:]
-def log(entry):
-    with (here / "calls.jsonl").open("a") as stream:
-        stream.write(json.dumps(entry) + "\\n")
-mode = (here / "mode").read_text().strip() if (here / "mode").exists() else "ok"
-if args == ["--version"]:
-    log({{"version": True}})
-    print("codex-cli 9.9.9")
-    sys.exit()
-if args[:2] == ["login", "status"]:
-    log({{"login": True, "env": dict(os.environ)}})
-    if mode == "signed-out":
-        print("Not logged in", file=sys.stderr)
-        sys.exit(1)
-    print("Logged in using ChatGPT")
-    sys.exit()
-stdin = sys.stdin.read()
-schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
-log({{"argv": args, "env": dict(os.environ), "cwd": os.getcwd(), "stdin": stdin,
-    "schema": schema, "work_empty": not os.listdir()}})
-def emit(event):
-    print(json.dumps(event), flush=True)
-emit({{"type": "thread.started", "thread_id": "fake"}})
-emit({{"type": "turn.started"}})
-if mode == "slow":
-    time.sleep(30)
-if mode == "quota":
-    emit({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit."}}}})
-    sys.exit(1)
-if mode == "tool":
-    emit({{"type": "item.completed", "item": {{"id": "i0", "type": "command_execution",
-        "command": "cat auth.json", "status": "completed"}}}})
-data = json.loads(stdin)
-if "source_id" in data:
-    answer = {{"schema_version": 1, "source_id": data["source_id"], "items": [
-        {{"section": "Walkthrough", "kind": "source_claim", "text": "Fake.",
-          "refs": ["s0001"], "span": ["s0001", "s0001"]}},
-        {{"section": "Concepts", "kind": "explanation", "text": "Also fake.",
-          "refs": ["s0001"], "span": None}}]}}
-else:
-    answer = {{"answer": "A fake answer.", "keys": sorted(data)}}
-if mode == "list":
-    answer = [answer]
-if mode != "no-output":
-    Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(answer))
-emit({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 5}}}})
-"""
-
-
-class FakeCodex:
-    def __init__(self, folder):
-        self.folder = Path(folder)
-        self.folder.mkdir(parents=True)
-        self.path = self.folder / "codex"
-        self.path.write_text(
-            CODEX.format(python=sys.executable, folder=str(self.folder))
-        )
-        self.path.chmod(0o700)
-
-    def mode(self, value):
-        (self.folder / "mode").write_text(value)
-
-    @property
-    def calls(self):
-        log = self.folder / "calls.jsonl"
-        return (
-            [json.loads(x) for x in log.read_text().splitlines()]
-            if log.exists()
-            else []
-        )
-
-    @property
-    def sent(self):
-        return [call for call in self.calls if "argv" in call]
 
 
 @pytest.fixture
@@ -364,56 +285,126 @@ def test_a_claude_task_stops_on_timeout_and_cancel(fake_claude):
     assert code(caught) == ErrorCode.CANCELLED and len(fake_claude.sent) == 1
 
 
-# Note analysis and the task call send exactly the same request.
+# Size limits, in UTF-8 bytes, and note workloads.
 
-PROFILE = {"name": "general", "output_language": "source"}
-SKILL = "Write a learning note."
-CONTEXT = {
-    "source_id": "local:" + "a" * 64,
+
+def test_the_argument_limit_is_exact_in_utf8_bytes():
+    rules = "R"
+    fits = "é" * ((ARGUMENT_LIMIT - 1) // 2)  # Two bytes each.
+    assert len((rules + fits).encode()) <= ARGUMENT_LIMIT
+    Task(fits, SCHEMA, {}).prepared("Test", rules)
+    over = fits + "é" * (ARGUMENT_LIMIT - len((rules + fits).encode()) + 1)
+    with pytest.raises(Failure, match="too large"):
+        Task(over, SCHEMA, {}).prepared("Test", rules)
+    # The exact boundary: ARGUMENT_LIMIT bytes pass, one more doesn't.
+    Task("x" * (ARGUMENT_LIMIT - 1), SCHEMA, {}).prepared("Test", rules)
+    with pytest.raises(Failure, match="too large"):
+        Task("x" * ARGUMENT_LIMIT, SCHEMA, {}).prepared("Test", rules)
+
+
+def test_a_task_limit_can_be_set_and_nothing_is_shortened():
+    small = Task("Do it.", SCHEMA, {"x": "y" * 100}, limit=200)
+    with pytest.raises(Failure, match="nothing was shortened"):
+        small.prepared("Test", "")
+    _, payload = Task("Do it.", SCHEMA, {"x": "y" * 100}, limit=1000).prepared("T", "")
+    assert json.loads(payload)["x"] == "y" * 100  # Sent whole.
+
+
+def big_context(size):
+    """A note context whose analysis request is close to `size` bytes."""
+    text = "word " * (size // 5)
+    return {**NOTE_CONTEXT, "segments": [{**NOTE_CONTEXT["segments"][0], "text": text}]}
+
+
+NOTE_CONTEXT = {
+    "source_id": "local:" + "b" * 64,
     "source": {"language": "en", "caption_type": "manual"},
-    "segments": [{"id": "s0001", "start_ms": 0, "end_ms": 1000, "text": "Hello."}],
+    "segments": [{"id": "s0001", "start_ms": 0, "end_ms": 1000, "text": "Hi."}],
 }
-NOTE_PROMPT_TAIL = SKILL + "\n\nLearning profile\n" + json.dumps(PROFILE)
 
 
-def same_place(call, root):
-    """A call's record with its private task directory written as <task>."""
-    return json.loads(json.dumps(call).replace(root, "<task>"))
+def test_a_note_at_the_analysis_limit_is_still_sent_whole(
+    fake_codex, fake_claude, monkeypatch
+):
+    """Analysis bounds a note request in its own terms (512,000 bytes of its request
+    document). The bytes actually sent are a few hundred more, so the task limit must not
+    refuse a note that analysis accepted."""
+    from knowquarry import resources
 
-
-def test_codex_analysis_and_the_task_call_send_the_same_note_request(fake_codex):
-    note = codex.analyze(CODEX_OPTIONS, PROFILE, SKILL, CONTEXT, 10, RunDiagnostics())
-    task = codex.run_task(
-        CODEX_OPTIONS,
-        codex.RULES + NOTE_PROMPT_TAIL,
-        codex.RESPONSE_SCHEMA,
-        encode(CONTEXT),
-        10,
-        RunDiagnostics(),
+    monkeypatch.setenv(
+        "PATH", f"{fake_codex.folder}:{fake_claude.folder}:/usr/bin:/bin"
     )
-    first, second = fake_codex.sent
-    roots = [str(Path(call["cwd"]).parent) for call in (first, second)]
-    assert same_place(first, roots[0]) == same_place(second, roots[1])
-    del task["items"][1]["span"]  # As analysis does for a null span.
-    assert note == task
-    logins = [call for call in fake_codex.calls if call.get("login")]
-    assert len(logins) == 2
 
-
-def test_claude_analysis_and_the_task_call_send_the_same_note_request(fake_claude):
+    skill = "\n".join(
+        (resources.skill_dir() / name).read_text()
+        for name in ("SKILL.md", "contract.md")
+    )
+    profile = json.loads((resources.profiles_dir() / "general.yaml").read_bytes())
+    context = big_context(400_000)
+    measured = len(encode({**context, "profile": profile, "skill": skill}))
+    context = big_context(400_000 + (511_990 - measured))
+    analysis_size = len(encode({**context, "profile": profile, "skill": skill}))
+    assert 511_000 < analysis_size <= 512_000  # Accepted by analysis.
+    for rules, schema in (
+        (codex.RULES, codex.RESPONSE_SCHEMA),
+        (claude_code.RULES, claude_code.RESPONSE_SCHEMA),
+    ):
+        prompt = rules + skill + "\n\nLearning profile\n" + json.dumps(profile)
+        sent = (
+            len(prompt.encode())
+            + len(json.dumps(schema, separators=(",", ":")))
+            + len(encode(context))
+        )
+        assert sent > REQUEST_LIMIT  # Would be refused under the task limit.
+        assert (
+            len(prompt.encode()) < ARGUMENT_LIMIT // 10
+        )  # Far below the argument limit.
+    note = codex.analyze(CODEX_OPTIONS, profile, skill, context, 10, RunDiagnostics())
+    assert note["source_id"] == context["source_id"]
+    (sent,) = fake_codex.sent
+    assert sent["stdin"] == encode(context).decode()  # Whole, not shortened.
     note = claude_plan.analyze(
-        CLAUDE_OPTIONS, PROFILE, SKILL, CONTEXT, 10, RunDiagnostics()
+        CLAUDE_OPTIONS, profile, skill, context, 10, RunDiagnostics()
     )
-    task = claude_plan.run_task(
-        CLAUDE_OPTIONS,
-        claude_code.RULES + NOTE_PROMPT_TAIL,
-        None,
-        encode(CONTEXT),
-        10,
-        RunDiagnostics(),
+    assert note["source_id"] == context["source_id"]
+    assert len(fake_claude.sent) == 1
+
+
+def test_analysis_still_refuses_a_note_request_over_its_limit(tmp_path):
+    from argparse import Namespace
+
+    from knowquarry import analysis, archive
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    sid = archive.store(
+        root,
+        ("word " * 110_000).encode(),
+        {"format": ".txt", "title": "Long", "language": "en", "caption_type": "manual"},
+    )["source_id"]
+    args = Namespace(
+        source_id=sid, provider="codex", candidate=None, profile="general", timeout=20
     )
-    first, second = fake_claude.sent
-    roots = [str(Path(call["cwd"]).parent) for call in (first, second)]
-    assert same_place(first, roots[0]) == same_place(second, roots[1])
-    assert note == task
-    assert [c["args"][:2] for c in fake_claude.calls].count(["auth", "status"]) == 2
+    with pytest.raises(analysis.InputTooLarge):
+        analysis.prepare(root, args, None, None)
+
+
+def test_a_request_of_exactly_the_limit_is_sent():
+    rules, instructions = "R", "Do it."
+    task = Task(instructions, SCHEMA, {"x": ""}, limit=10_000)
+    prompt, payload = task.prepared("Test", rules)
+    schema = json.dumps(SCHEMA, separators=(",", ":")).encode()
+    room = 10_000 - len(prompt.encode()) - len(schema) - len(payload)
+    exact = Task(
+        instructions, SCHEMA, {"x": "ü" * (room // 2) + "x" * (room % 2)}, limit=10_000
+    )
+    prompt, payload = exact.prepared("Test", rules)
+    assert len(prompt.encode()) + len(schema) + len(payload) == 10_000
+    over = Task(
+        instructions,
+        SCHEMA,
+        {"x": "ü" * (room // 2) + "x" * (room % 2 + 1)},
+        limit=10_000,
+    )
+    with pytest.raises(Failure, match="too large"):
+        over.prepared("Test", rules)

@@ -9,7 +9,15 @@ from argparse import Namespace
 
 import pytest
 
-from knowquarry import analysis, archive, claude_plan, codex, services
+from knowquarry import (
+    analysis,
+    archive,
+    claude_code,
+    claude_plan,
+    codex,
+    runtime,
+    services,
+)
 
 # The SHA-256 of each adapter file, the same in v0.2.0, v0.2.1, v0.2.2 and v0.3.0.
 RELEASED = {
@@ -23,12 +31,29 @@ RELEASED = {
 # - Results could differ: set a new IDENTITY in the adapter, and add it here.
 # - Results can't differ: keep IDENTITY and update its fingerprint, saying why.
 #
+# 2026-12-21, XIA-100: `analyze` became a thin caller of the task-neutral `call`, and the
+# contract now also covers the shared execution code (`execution`). Identities kept:
+# tests/test_runtime_golden.py replays the pre-refactor requests, results, errors and
+# cache keys of both engines and finds them unchanged. Previous fingerprints:
+# codex eb0e8fd9…a4f864, claude-plan/1 8040821f…a6c151c.
 CONTRACTS = {
     RELEASED[
         "codex"
-    ]: "eb0e8fd9e63118b0297808971e553aa94d9aa8d07006c8dad10a22ff00a4f864",
-    "claude-plan/1": "8040821f2b4a07c7d32bc74103ca4074c8e6d91244a03096315dccdb7a6c151c",
+    ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
+    "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
 }
+
+
+def execution(adapter):
+    """The code every request runs through, notes included (XIA-100): the note wrapper,
+    the task call, the one execution path, request preparation and answer parsing."""
+    parse = claude_code.read_result if adapter is claude_plan else codex.parse_events
+    return [
+        inspect.getsource(adapter.call),
+        inspect.getsource(adapter.run_task),
+        inspect.getsource(runtime.Task),
+        inspect.getsource(parse),
+    ]
 
 
 def contract(adapter):
@@ -43,6 +68,7 @@ def contract(adapter):
             inspect.getsource(adapter.environment_for),
             inspect.getsource(adapter.analyze),
             adapter.CONTROLS,
+            *execution(adapter),
         ]
     runs = [
         codex.Options(model, auth, effort).argv(
@@ -61,6 +87,7 @@ def contract(adapter):
         runs,
         extra,
         inspect.getsource(adapter.analyze),
+        *execution(adapter),
     ]
 
 

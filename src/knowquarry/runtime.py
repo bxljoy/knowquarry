@@ -79,11 +79,16 @@ class Task:
     `instructions` say what to do and follow the adapter's own safety rules. `schema`
     describes the JSON object to return. `payload` is the untrusted input, sent on stdin.
     The caller validates the result against its own contract.
+
+    `limit` bounds the whole serialized request: prompt, schema and stdin, in bytes.
+    None leaves it to a caller that has already bounded its request in its own terms,
+    as note analysis does (`analysis.Settings.max_bytes`). The argument limit always applies.
     """
 
     instructions: str
     schema: dict
     payload: dict
+    limit: int | None = REQUEST_LIMIT
 
     def prepared(self, label, rules):
         """The prompt and stdin bytes, or a refusal before anything starts."""
@@ -110,7 +115,8 @@ class Task:
                 label, ErrorCode.INVALID_OPTIONS, "A task must be plain JSON and text."
             ) from None
         if max(len(prompt), len(schema)) > ARGUMENT_LIMIT or (
-            len(prompt) + len(schema) + len(payload) > REQUEST_LIMIT
+            self.limit is not None
+            and len(prompt) + len(schema) + len(payload) > self.limit
         ):
             raise RuntimeFailure(
                 label,
