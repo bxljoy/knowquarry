@@ -484,6 +484,7 @@ class LibraryScreen(Screen):
             with Horizontal(classes="buttons"):
                 yield Button("Open note", id="library-open", variant="primary")
                 yield Button("Analyze with AI", id="library-analyze", variant="primary")
+                yield Button("Ask", id="library-ask")
         yield Footer()
 
     def on_mount(self):
@@ -684,7 +685,7 @@ class LibraryScreen(Screen):
         source = self.selection()
         for control in ("#library-language", "#library-filter"):
             self.query_one(control).disabled = self.busy or not self.sources
-        for action in ("add", "more"):
+        for action in ("add", "more", "ask"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-read", Button).disabled = self.busy or source is None
         note = self.note_for(source) if source else None
@@ -882,9 +883,10 @@ class LibraryScreen(Screen):
         if not self.busy:
             self.app.action_evidence()
 
+    @on(Button.Pressed, "#library-ask")
     def action_ask(self):
         if not self.busy:
-            self.app.action_ask()
+            self.app.action_ask(from_filtered=self.filter.active)
 
     def choose_import(self):
         if not self.busy:

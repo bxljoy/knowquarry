@@ -978,16 +978,25 @@ class KnowQuarryApp(App):
     def action_evidence(self):
         self.push_screen(FindEvidenceScreen(self.config.workspace))
 
-    def action_ask(self):
-        self.push_screen(AskScreen(self.config.workspace, self.config), self.after_ask)
+    def action_ask(self, *, from_filtered=False):
+        self.push_screen(
+            AskScreen(self.config.workspace, self.config, from_filtered=from_filtered),
+            self.after_ask,
+        )
 
     def after_ask(self, result):
-        if result == "settings":
-            dashboard = next(
-                (s for s in self.screen_stack if isinstance(s, DashboardScreen)), None
-            )
-            if dashboard is not None:
-                dashboard.action_setup()
+        if result != "settings":
+            return
+        if self.batch_running:
+            self.notify("Stop the batch before changing Settings.")
+            return
+        # Return to Dashboard so SetupScreen always sits directly above it.
+        while len(self.screen_stack) > 1 and not isinstance(
+            self.screen, DashboardScreen
+        ):
+            self.pop_screen()
+        if isinstance(self.screen, DashboardScreen):
+            self.screen.action_setup()
 
     def get_system_commands(self, screen):
         yield from super().get_system_commands(screen)

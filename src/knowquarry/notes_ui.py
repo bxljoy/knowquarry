@@ -205,7 +205,9 @@ class NoteReader(Screen):
 
     def show_section(self):
         heading = HEADINGS.get(self.section)
-        for _, title, block in self.query_one(Markdown).table_of_contents:
+        toc = self.query_one(Markdown).table_of_contents
+        toc_ids = {b for _, _, b in toc}
+        for _, title, block in toc:
             if title == heading:
                 target = self.query_one(f"#{block}")
                 if self.ordinal is not None:
@@ -213,9 +215,7 @@ class NoteReader(Screen):
                     after = blocks[blocks.index(target) + 1 :]
                     statements = []
                     for found in after:
-                        if found.id in {
-                            b for _, _, b in self.query_one(Markdown).table_of_contents
-                        }:
+                        if found.id in toc_ids:
                             break  # The next section.
                         statements.append(found)
                     if self.ordinal < len(statements):

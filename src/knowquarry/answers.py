@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from . import archive, engines, note_access, services, transcript_view
+from . import archive, engines, note_access, runtime, services, transcript_view
 from .archive import Failure, digest, encode, inside
 from .evidence import DEFAULT, Budget, NoteRef, TranscriptRef
 from .runtime import Task
@@ -45,6 +45,10 @@ DISCLOSURE = (
     "References are checked: each one points to a passage you approved. They are not "
     "checked for meaning, so a referenced passage may not say what the answer claims. "
     "Answers can be wrong; open the passages to confirm."
+)
+SHORT_DISCLOSURE = (
+    "Citations checked for existence only, not meaning. "
+    "Answers can be wrong; open citations to confirm."
 )
 
 
@@ -68,6 +72,8 @@ class Freshness(StrEnum):
 
 class InvalidAnswer(Failure):
     """The engine's output does not follow the answer contract. Nothing is kept."""
+
+    code = "rejected"
 
 
 CITES = {"type": "array", "items": {"type": "string"}}
@@ -731,6 +737,21 @@ class Reviewed:
         return sum(not item.from_note for item in self.packet.items)
 
 
+def selected_sources(packet):
+    """Ordered unique sources in the packet: (title, from_note, passage_count)."""
+    order = []
+    counts = {}
+    info = {}
+    for item in packet.items:
+        key = item.source_id
+        if key not in counts:
+            order.append(key)
+            counts[key] = 0
+            info[key] = (item.title, item.from_note)
+        counts[key] += 1
+    return tuple((*info[key], counts[key]) for key in order)
+
+
 def adapter_for(settings):
     adapter = engines.ENGINES[settings.provider].adapter
     if adapter.UNAVAILABLE:
@@ -768,13 +789,16 @@ class Outcome:
     problem: str = ""  # Why it could not be kept.
 
 
-def send(root, reviewed, record, *, now=None):
+def send(root, reviewed, record=None, *, now=None):
     """Send the reviewed request once, validate the answer and save it.
 
     The bytes sent are the reviewed ones; if the packet would now produce different
-    bytes, nothing is sent. Runtime failures, cancellation and invalid answers raise,
-    and nothing is retried or saved. An answer that can't be saved is still returned.
+    bytes, nothing is sent. Uses the workspace exclusive lock and records run
+    diagnostics under ADR 0005. Runtime failures, cancellation and invalid answers
+    raise, and nothing is retried or saved. An answer that can't be saved is still
+    returned.
     """
+    root = services.workspace_root(root)
     adapter = adapter_for(reviewed.settings)
     prompt, payload = reviewed.packet.task().prepared(adapter.LABEL, adapter.TASK_RULES)
     if (prompt, payload) != (reviewed.prompt, reviewed.payload):
@@ -783,41 +807,73 @@ def send(root, reviewed, record, *, now=None):
         )
     options = options_for(adapter, reviewed.settings)
     settings = reviewed.settings
-    raw = adapter.run_task(
-        options, reviewed.prompt, SCHEMA, reviewed.payload, settings.timeout, record
+    cancel = record.cancel if record is not None else None
+    request_key = digest(
+        encode({"prompt": reviewed.prompt, "payload": digest(reviewed.payload)})
     )
-    answer = validate(raw, reviewed.packet)
-    now = now or datetime.now(UTC)
-    try:
-        answer_id = save(
-            root,
-            reviewed.packet,
-            raw,
-            engine=settings.provider,
-            model=settings.model,
-            effort=settings.reasoning_effort,
-            now=now,
-        )
-        return Outcome(read(root, answer_id))
-    except (Failure, OSError) as exc:
-        unsaved = Saved(
-            None,
-            now.isoformat(timespec="seconds"),
-            settings.provider,
-            settings.model,
-            settings.reasoning_effort,
-            reviewed.packet,
-            raw,
-            answer,
-        )
-        return Outcome(unsaved, f"This answer could not be saved: {exc}")
+    details = {**options.details(), "task": "ask"}
+    with runtime.exclusive_run(root, adapter.LABEL):
+        try:
+            with runtime.record_run(
+                root,
+                settings.provider,
+                request_key,
+                "ask",
+                details,
+                options.empty_telemetry(),
+                cancel=cancel,
+            ) as run:
+                try:
+                    raw = adapter.run_task(
+                        options,
+                        reviewed.prompt,
+                        SCHEMA,
+                        reviewed.payload,
+                        settings.timeout,
+                        run,
+                    )
+                    answer = validate(raw, reviewed.packet)
+                finally:
+                    if record is not None:
+                        record.telemetry = run.telemetry
+                        record.stderr = run.stderr
+                        record.stderr_truncated = run.stderr_truncated
+                        record.exit_code = run.exit_code
+                        record.runtime_version = run.runtime_version
+        except Failure as exc:
+            if getattr(exc, "code", None) == InvalidAnswer.code:
+                raise InvalidAnswer(str(exc)) from None
+            raise
+        now = now or datetime.now(UTC)
+        try:
+            answer_id = save(
+                root,
+                reviewed.packet,
+                raw,
+                engine=settings.provider,
+                model=settings.model,
+                effort=settings.reasoning_effort,
+                now=now,
+            )
+            return Outcome(read(root, answer_id))
+        except (Failure, OSError) as exc:
+            unsaved = Saved(
+                None,
+                now.isoformat(timespec="seconds"),
+                settings.provider,
+                settings.model,
+                settings.reasoning_effort,
+                reviewed.packet,
+                raw,
+                answer,
+            )
+            return Outcome(unsaved, f"This answer could not be saved: {exc}")
 
 
 def note_ordinal(root, ref):
     """Where a cited note statement is within its section: 0 for the first, or None."""
-    key = ref.source_id.removeprefix("local:")
     try:
-        path = inside(root, "analyses", key, ref.analysis, "learning-notes.md")
+        path = note_file(root, ref)
         items = note_access.note_assets(root, path)[5]["items"]
         if items[ref.item]["section"] != ref.section:
             return None

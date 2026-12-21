@@ -284,7 +284,10 @@ def past_usage(workspace, provider):
     for path in inside(root, ".knowquarry", provider).glob("run-*/run.json"):
         try:
             record = json.loads(bounded(path))
-            if record["state"] != "published":
+            if record["state"] != "published" or record.get("task") not in (
+                None,
+                "analysis",
+            ):
                 continue
             seconds.append(record["local_wall_ms"] / 1000)
             usage = (record.get("telemetry") or {}).get("usage") or {}
