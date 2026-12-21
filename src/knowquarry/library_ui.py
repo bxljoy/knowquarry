@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import ClassVar
@@ -28,11 +29,12 @@ from . import batch, engines, services, youtube
 from .analysis_ui import AnalysisChoice
 from .archive import Failure
 from .batch_ui import PROBLEMS, Ask, brief, open_batch
+from .library_filter import Dates, LibraryFilter, Sort, shown
+from .library_filter_ui import FilterLibrary
 from .library_manage_ui import (
     ALL,
     ChooseTranscripts,
     ConfirmRemoval,
-    filtered_sources,
     language_cell,
     language_options,
     language_width,
@@ -43,6 +45,8 @@ from .subscriptions_ui import SubscriptionsScreen
 from .subtitle_ui import SubtitleLanguage
 from .tools_ui import YouTubeSetupScreen, ready
 from .transcript_ui import TranscriptReader
+
+NO_MATCH = "No transcripts match these filters. Press f to change them."
 
 
 def source_label(title):
@@ -429,11 +433,15 @@ class LibraryScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("escape", "back", "Back"),
         Binding("slash", "search", "Search", key_display="/"),
+        Binding("f", "filter", "Filter"),
     ]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
     LibraryScreen DataTable { height: 1fr; overflow-x: hidden; }
-    LibraryScreen #library-language { height: 3; }
+    LibraryScreen #library-filters { height: 3; }
+    LibraryScreen #library-language { height: 3; width: 1fr; }
+    LibraryScreen #library-filter { width: auto; min-width: 0; }
+    LibraryScreen #library-shown { height: 1; color: $text-muted; }
     LibraryScreen #library-status { height: auto; margin: 1 0; }
     LibraryScreen #library-batch { height: 1; color: $text-muted; }
     LibraryScreen .buttons Button { width: auto; min-width: 0; }
@@ -447,18 +455,23 @@ class LibraryScreen(Screen):
         self.results = {}
         self.running = None
         self.batch_notes = 0
+        self.unlisted = 0
+        self.filter = LibraryFilter()
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Vertical():
             yield Label("Transcript Library", classes="title")
-            yield Select(
-                language_options([]),
-                value=ALL,
-                allow_blank=False,
-                id="library-language",
-                tooltip="Subtitle language filter",
-            )
+            with Horizontal(id="library-filters"):
+                yield Select(
+                    language_options([]),
+                    value=ALL,
+                    allow_blank=False,
+                    id="library-language",
+                    tooltip="Subtitle language filter",
+                )
+                yield Button("Filter & sort", id="library-filter", tooltip="f")
+            yield Static("", id="library-shown", markup=False)
             yield DataTable(id="sources", cursor_type="row")
             yield Static("", id="library-status", markup=False)
             yield Static("", id="library-batch", markup=False)
@@ -472,6 +485,7 @@ class LibraryScreen(Screen):
         yield Footer()
 
     def on_mount(self):
+        self.filter = self.saved_filters().get(self.config.workspace, self.filter)
         self.refresh_sources()
         self.progress = self.set_interval(1, self.show_progress, pause=True)
         self.batch_changed()
@@ -496,13 +510,19 @@ class LibraryScreen(Screen):
         return self.running is not None
 
     def status(self, text):
-        self.query_one("#library-status", Static).update(text)
+        line = self.query_one("#library-status", Static)
+        line.update(text)
+        # An empty line and its margins would take three rows from a short terminal.
+        line.display = bool(text)
 
     def refresh_sources(self, select=None):
         chosen = self.selection()
         selected = select or (chosen.source_id if chosen else None)
         try:
             self.sources = services.list_sources(self.config.workspace)
+            self.unlisted = services.unlisted_sources(
+                self.config.workspace, self.sources
+            )
         except Failure as exc:
             self.sources = []
             self.status(str(exc))
@@ -515,45 +535,95 @@ class LibraryScreen(Screen):
                 if self.sources
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
+        # A value no longer in the Library, such as a deleted channel, stops filtering.
+        self.filter = self.filter.keeps(self.sources)
+        chosen = next((s for s in self.sources if s.source_id == selected), None)
+        if select and chosen and not self.filter.matches(chosen, self.note_for):
+            # Show the newly imported or reacquired archive. Keep the order.
+            self.filter = LibraryFilter(sort=self.filter.sort)
+            self.status("Filters were cleared to show this transcript.")
+        self.remember_filter()
         control = self.query_one("#library-language", Select)
         options = language_options(self.sources)
-        current = control.value
         with control.prevent(Select.Changed):
             control.set_options(options)
-            if current in {value for _, value in options}:
-                control.value = current
-            if (
-                selected
-                and select
-                and not any(
-                    s.source_id == selected
-                    for s in filtered_sources(self.sources, control.value)
-                )
-            ):
-                control.value = ALL  # Show the newly imported/reacquired archive.
+            control.value = self.filter.language
             # An unchanged value keeps its old label, so redraw it with the new count.
             control.mutate_reactive(Select.value)
         self.render_sources(selected)
 
+    def saved_filters(self):
+        """The Library's filters for each workspace, kept until KnowQuarry quits."""
+        return vars(self.app).setdefault("_library_filters", {})
+
+    def remember_filter(self):
+        self.saved_filters()[self.config.workspace] = self.filter
+
     @on(Select.Changed, "#library-language")
-    def apply_language(self):
+    def apply_language(self, event):
+        self.filter = replace(self.filter, language=event.value)
+        self.remember_filter()
+        self.rerender()
+
+    def rerender(self):
         source = self.selection()
         self.render_sources(source.source_id if source else None)
 
     def on_resize(self):
+        # A short terminal drops the spacing, so the list keeps a few rows.
+        # Set here, because the app's stylesheet takes precedence over this screen's.
+        spacing = (0, 0) if self.size.height < 28 else (1, 0)
+        for part in self.query(".title, .buttons"):
+            part.styles.margin = spacing
         if self.is_mounted:
-            self.apply_language()
+            self.rerender()
+
+    @on(Button.Pressed, "#library-filter")
+    def action_filter(self):
+        if self.busy or not self.sources:
+            return
+        self.app.push_screen(
+            FilterLibrary(self.sources, self.filter, self.note_for), self.filtered
+        )
+
+    def filtered(self, chosen):
+        if chosen is None:
+            return
+        self.filter = chosen
+        self.remember_filter()
+        control = self.query_one("#library-language", Select)
+        with control.prevent(Select.Changed):
+            control.value = chosen.language
+        self.rerender()
 
     def render_sources(self, select):
         table = self.query_one("#sources", DataTable)
-        language = self.query_one("#library-language", Select).value
-        self.visible_sources = filtered_sources(self.sources, language)
+        self.visible_sources = self.filter.apply(self.sources, self.note_for)
+        self.show_counts()
         table.clear(columns=True)
         # Reserve cell padding, the fixed columns, and the vertical scrollbar.
         lang_width = language_width(self.sources)
-        title_width = max(5, self.size.width - 4 - lang_width - 8 - 12 - 8 - 2)
+        # Dates matter only when they order or narrow the list.
+        # A narrow terminal keeps the room for titles.
+        dated = self.size.width >= 80 and (
+            self.filter.sort is not Sort.TITLE or self.filter.dates is not Dates.ANY
+        )
+        date_width = 10 if dated else 0
+        title_width = max(
+            5,
+            self.size.width
+            - 4
+            - lang_width
+            - 8
+            - 12
+            - 8
+            - 2
+            - (date_width + 2) * dated,
+        )
         table.add_column("Language", width=lang_width)
         table.add_column("Title", width=title_width)
+        if dated:
+            table.add_column("Published", width=date_width)
         table.add_column("Captions", width=8)
         table.add_column("Note", width=12)
         target = 0
@@ -569,9 +639,11 @@ class LibraryScreen(Screen):
             title.truncate(title_width, overflow="ellipsis")
             lang = Text(language_cell(source.language))
             lang.truncate(lang_width, overflow="ellipsis")
+            published = source.published_on.isoformat() if source.published_on else "—"
             table.add_row(
                 lang,
                 title,
+                *([published] if dated else []),
                 source.caption_type,
                 Text(note),
                 key=source.source_id,
@@ -581,6 +653,20 @@ class LibraryScreen(Screen):
         if self.visible_sources:
             table.move_cursor(row=target)
         self.update_buttons()
+
+    def show_counts(self):
+        parts = [shown(len(self.visible_sources), len(self.sources))]
+        if described := self.filter.describe():
+            parts.append(described)
+        if self.unlisted:
+            parts.append(f"{self.unlisted:,} unreadable, not listed")
+        line = self.query_one("#library-shown", Static)
+        line.update(" · ".join(parts) if self.sources or self.unlisted else "")
+        status = self.query_one("#library-status", Static)
+        if self.sources and not self.visible_sources:
+            self.status(NO_MATCH)
+        elif str(status.content) == NO_MATCH:
+            self.status("")
 
     def selection(self):
         row = self.query_one("#sources", DataTable).cursor_row
@@ -594,9 +680,8 @@ class LibraryScreen(Screen):
     @on(DataTable.RowHighlighted, "#sources")
     def update_buttons(self):
         source = self.selection()
-        self.query_one("#library-language", Select).disabled = (
-            self.busy or not self.sources
-        )
+        for control in ("#library-language", "#library-filter"):
+            self.query_one(control).disabled = self.busy or not self.sources
         for action in ("add", "more"):
             self.query_one(f"#library-{action}", Button).disabled = self.busy
         self.query_one("#library-read", Button).disabled = self.busy or source is None

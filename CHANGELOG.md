@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- **Filter and sort the Library.** Press **f** or choose **Filter & sort** to filter by channel, learning note status and publication date, together with the language selector, and to sort by title, newest or oldest. Transcripts without a channel or date have their own **Unknown** choice. The Library shows how many transcripts match, such as "12 of 340 transcripts", and how many archives could not be read. Filters stay while you read and until you quit. Nothing in your workspace changes.
+
 ## [0.4.0]
 
 - **Claude Code now uses your own Claude plan (Pro or Max)** through the official Claude Code on your computer, the same way Codex uses ChatGPT. Choose it in setup or Settings. New setups start with Claude Opus 5.5 at Medium effort. Your sign-in is checked before every analysis, and an API key is never used. Anthropic has not endorsed this use; see [billing and limits](README.md#3-choose-an-ai-engine-optional). **Downgrade:** version 0.3.0 and older can't read a configuration that uses it.

@@ -12,7 +12,7 @@ import subprocess
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import claude_plan, codex, collection, engines, library_data, youtube
@@ -49,6 +49,8 @@ class Source:
     caption_type: str
     note: Note | None
     video_id: str | None = None
+    channel: str | None = None  # The publisher, when recorded.
+    published_on: date | None = None
 
 
 @dataclass(frozen=True)
@@ -342,7 +344,21 @@ def list_sources(workspace):
             language = meta.get("language")
             caption_type = meta.get("caption_type")
             video = meta.get("video") or {}
+            if not isinstance(video, dict):
+                video = {}
             vid = video.get("id")
+            channel = next(
+                (
+                    value
+                    for value in (
+                        video.get("channel"),
+                        meta.get("publisher"),
+                        meta.get("channel"),
+                    )
+                    if isinstance(value, str) and value.strip()
+                ),
+                "",
+            )
             sources.append(
                 Source(
                     source_id,
@@ -355,6 +371,8 @@ def list_sources(workspace):
                     and isinstance(vid, str)
                     and youtube.VIDEO_ID.fullmatch(vid)
                     else None,
+                    _plain(channel) or None,
+                    _published(video),
                 )
             )
         except (Failure, OSError, ValueError, AttributeError):
@@ -366,6 +384,34 @@ def list_sources(workspace):
             language_key(source.language),
             source.source_id,
         ),
+    )
+
+
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _plain(text):
+    return " ".join(CONTROL.sub(" ", text).split())
+
+
+def _published(video):
+    value = video.get("published_on")
+    try:
+        return date.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def unlisted_sources(workspace, listed):
+    """How many archived transcripts `list_sources` left out, because they can't be read."""
+    local = inside(workspace_root(workspace), "sources", "local")
+    if not local.is_dir():
+        return 0
+    known = {source.source_id[6:] for source in listed}
+    return sum(
+        1
+        for folder in local.iterdir()
+        if HEX.fullmatch(folder.name) and folder.name not in known
     )
 
 
