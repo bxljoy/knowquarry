@@ -104,7 +104,7 @@ def probes(
 
     return Probes(
         checks=checks,
-        models=lambda: list(models) or None,
+        models=lambda _engine="codex": list(models) or None,
         efforts=lambda _provider, _model: (),
         readiness=lambda _provider: engines.Readiness(True, "Ready."),
         sign_in=sign_in,

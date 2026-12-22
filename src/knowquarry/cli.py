@@ -28,7 +28,7 @@ def doctor(root, args):
         "paid_calls": "explicit_opt_in",
         "optional_on_path": {
             cmd: shutil.which(cmd) is not None
-            for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
+            for cmd in ("agy", "claude", "codex", "uv", "node", "yt-dlp")
         },
         "analysis_engines": {
             key: asdict(engines.detect(key))
@@ -331,8 +331,8 @@ def main():
     runtime.add_argument(
         "--provider",
         type=provider,
-        choices=["codex", "claude-plan"],
-        help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan",
+        choices=["codex", "claude-plan", "antigravity"],
+        help="codex uses your ChatGPT login, claude-plan your Claude Pro or Max plan, antigravity your Google AI plan",
     )
     note.add_argument(
         "--allow-remote",

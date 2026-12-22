@@ -55,7 +55,9 @@ def make(both, tmp_path):
         fake, _ = probes()
         fake = replace(
             fake,
-            models=lambda: ["codex-test", "codex-other"],
+            models=lambda engine="codex": (
+                ["codex-test", "codex-other"] if engine == "codex" else None
+            ),
             efforts=lambda key, _model: LEVELS if key == "codex" else ("low", "medium"),
             readiness=engines.detect,
         )

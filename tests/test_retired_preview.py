@@ -282,7 +282,7 @@ def test_the_analyze_command_never_picks_an_engine(old):
         assert result.returncode == 2 and words in result.stderr, args
     assert files(old.root) == before and old.calls == ["a"]
     listed = json.loads(run(old.root, "doctor").stdout)
-    assert set(listed["analysis_engines"]) == {"codex", "claude-plan"}
+    assert set(listed["analysis_engines"]) == {"codex", "claude-plan", "antigravity"}
     usage = run(old.root, "--help").stdout.casefold()
     assert not any(word in usage for word in GONE)
 
