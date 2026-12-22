@@ -2,7 +2,7 @@
 
 **Offline integration prepared for independent review (XIA-107 / XIA-112).** Combines four parallel offline workstreams onto `main` without enabling live dispatch, changing existing Codex or Claude Code behavior, or bumping the package version:
 
-- **Architecture and frozen contract (XIA-110):** [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) (Antigravity CLI runtime; ADR 0010 is reserved for Personal Tags in XIA-103) and [feasibility contract](research/antigravity-cli-feasibility.md).
+- **Architecture and frozen contract (XIA-110):** [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) (Antigravity CLI runtime; [ADR 0010](docs/adr/0010-personal-tags.md) covers Personal Tags from XIA-103 / PR #62) and [feasibility contract](research/antigravity-cli-feasibility.md).
 - **Offline acceptance plan, synthetic fixtures, and staged live protocol (XIA-108):** [evals/antigravity/](evals/antigravity/README.md) and `tests/test_antigravity_acceptance.py` (43 scenarios: 38 offline scenarios verified across Codex, Claude Code, and Antigravity `FakeAgy`; 5 real-CLI-only preventive isolation gates `IS-01`–`IS-05`).
 - **Runtime adapter (XIA-109):** `src/knowquarry/antigravity.py` (`antigravity/1`), reconciled to the shared six-argument `run_task` interface used by `answers.send`, `codex.run_task`, and `claude_plan.run_task`, with canonical `FakeAgy` (`tests/fake_antigravity.py`).
 - **Engine UX and settings (XIA-111):** Setup, Settings, Dashboard, `doctor`, single Analyze, Batch Review, and Ask support dynamic first-party Gemini discovery, explicit effort pinning, and mandatory disclosures for local CLI conversation persistence (not ephemeral) and AI credit overages, with temporary stubs removed.

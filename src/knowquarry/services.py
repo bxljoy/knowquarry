@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from . import claude_plan, codex, collection, engines, library_data, youtube
+from . import claude_plan, codex, collection, engines, library_data, tags, youtube
 from .analysis import analyze
 from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
 from .languages import language_key
@@ -51,6 +51,7 @@ class Source:
     video_id: str | None = None
     channel: str | None = None  # The publisher, when recorded.
     published_on: date | None = None
+    tags: tuple[str, ...] = ()  # Filled in by `tags.Tags.join` only.
 
 
 @dataclass(frozen=True)
@@ -330,15 +331,15 @@ def recorded_video_duration(workspace, video):
     return next(iter(durations)) if len(durations) == 1 else None
 
 
-def list_sources(workspace):
+def list_sources(workspace, *, notes=True):
     root = workspace_root(workspace)
     local = inside(root, "sources", "local")
     if not local.exists():
         return []
     latest = {}
-    notes = recent_notes(root, limit=None)
+    found = recent_notes(root, limit=None) if notes else []
     # An old offline preview is shown only where there is no real note.
-    for note in sorted(notes, key=lambda note: note.runtime == engines.PREVIEW):
+    for note in sorted(found, key=lambda note: note.runtime == engines.PREVIEW):
         latest.setdefault(note.path.parent.parent.name, note)
     sources = []
     for folder in local.iterdir():
@@ -426,6 +427,48 @@ def unlisted_sources(workspace, listed):
         1
         for folder in local.iterdir()
         if HEX.fullmatch(folder.name) and folder.name not in known
+    )
+
+
+def _living(root):
+    """The items that can have tags, and whether that is certainly all of them."""
+    try:
+        if not inside(root, "sources", "local").is_dir():
+            return set(), False
+        sources = list_sources(root, notes=False)
+        # An unreadable transcript could be another language of any video.
+        complete = not unlisted_sources(root, sources)
+    except (Failure, OSError, RuntimeError):
+        return set(), False
+    return {tags.item_of(source) for source in sources}, complete
+
+
+def library_tags(workspace):
+    return tags.read(workspace_root(workspace))
+
+
+def change_tags(workspace, sources, add=(), remove=(), *, listed=()):
+    """`listed` is what the caller already shows, so that it needn't be read again."""
+    root = workspace_root(workspace)
+    tags.change(
+        root,
+        map(tags.item_of, sources),
+        add,
+        remove,
+        known={tags.item_of(source) for source in listed},
+        living=lambda: _living(root),
+    )
+
+
+def rename_tag(workspace, old, new, *, merge=False, listed=()):
+    root = workspace_root(workspace)
+    return tags.rename(
+        root,
+        old,
+        new,
+        merge=merge,
+        known={tags.item_of(source) for source in listed},
+        living=lambda: _living(root),
     )
 
 
@@ -564,9 +607,14 @@ def remove_sources(workspace, source_ids, *, reviewed=None):
     ids = tuple(source_ids)
     for sid in ids:
         _source_key(sid)
-    return library_data.move_to_trash(
-        workspace_root(workspace), source_ids=ids, reviewed=reviewed
-    )
+    root = workspace_root(workspace)
+    trash = library_data.move_to_trash(root, source_ids=ids, reviewed=reviewed)
+    try:
+        tags.forget(root, ids, living=lambda: _living(root))
+    except Failure:
+        # The deletion is done. Leftover tags match nothing and go at the next change.
+        pass
+    return trash
 
 
 def source_notes(workspace, source_id):

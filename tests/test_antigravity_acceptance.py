@@ -1404,3 +1404,143 @@ def test_subprocess_group_kills_grandchild_and_keeps_isolated_env_and_cwd(
     assert caught.value.code == ErrorCode.TIMEOUT
     time.sleep(0.8)
     assert not marker.exists(), "grandchild survived process-group kill"
+
+
+# ---------------------------------------------------------------------------
+# 9. Combined Personal Tags (XIA-103 / ADR 0010) & Antigravity integration
+# ---------------------------------------------------------------------------
+
+
+def test_personal_tags_and_antigravity_end_to_end_compatibility(
+    workspace, tmp_path, monkeypatch
+):
+    """Personal tags coexist cleanly with Antigravity notes, batches, Search, Ask & deletion."""
+    from contextlib import closing
+
+    from knowquarry.library_filter import LibraryFilter
+
+    sid_alpha = import_fixture(workspace, "alpha_distributed")
+    sid_beta = import_fixture(workspace, "beta_compilers")
+    sid_gamma = import_fixture(workspace, "gamma_evals")
+
+    # Tag sources via services.change_tags and verify LibraryFilter + rename_tag.
+    listed = {s.source_id: s for s in services.list_sources(workspace)}
+    services.change_tags(
+        workspace, [listed[sid_alpha], listed[sid_beta]], add=("systems", "read-next")
+    )
+    services.change_tags(workspace, [listed[sid_gamma]], add=("evals",))
+    services.rename_tag(workspace, "read-next", "priority")
+
+    tagged_sources = services.library_tags(workspace).join(
+        services.list_sources(workspace)
+    )
+    by_id = {s.source_id: s for s in tagged_sources}
+    assert by_id[sid_alpha].tags == ("priority", "systems")
+    assert by_id[sid_beta].tags == ("priority", "systems")
+    assert by_id[sid_gamma].tags == ("evals",)
+    assert {
+        s.source_id for s in LibraryFilter(tag="systems").apply(tagged_sources)
+    } == {
+        sid_alpha,
+        sid_beta,
+    }
+
+    # Single Antigravity analysis preserves tags and does not include tags in note identity.
+    agy_h = EngineHarness("antigravity", tmp_path / "agy", monkeypatch)
+    prepared_before_tags_change = analysis.prepare(
+        workspace, agy_h.request_args(sid_alpha), agy_h.adapter, agy_h.options()
+    )
+    agy_h.set_answer(bind_note("alpha_distributed_note", sid_alpha))
+    alpha_res = analysis.analyze(workspace, agy_h.request_args(sid_alpha))
+    assert alpha_res["runtime"] == "antigravity"
+    services.change_tags(workspace, [by_id[sid_alpha]], add=("extra-tag",))
+    prepared_after_tags_change = analysis.prepare(
+        workspace, agy_h.request_args(sid_alpha), agy_h.adapter, agy_h.options()
+    )
+    assert prepared_after_tags_change.manifest == prepared_before_tags_change.manifest
+    assert prepared_after_tags_change.target == prepared_before_tags_change.target
+
+    # Policy.MISSING Antigravity batch skips already-noted alpha and analyzes beta + gamma
+    # without touching any personal tags.
+    reviewed = batch.review(
+        workspace,
+        [sid_alpha, sid_beta, sid_gamma],
+        agy_h.settings(),
+        policy=Policy.MISSING,
+    )
+    assert [i.source_id for i in reviewed.cached] == [sid_alpha]
+    assert [i.source_id for i in reviewed.send] == [sid_beta, sid_gamma]
+
+    def script_batch(snapshot):
+        current = snapshot.current
+        if current is None:
+            return
+        if current.source_id == sid_beta:
+            agy_h.set_answer(bind_note("beta_compilers_note", sid_beta))
+        elif current.source_id == sid_gamma:
+            agy_h.set_answer(
+                {
+                    "schema_version": 1,
+                    "source_id": sid_gamma,
+                    "items": [
+                        {
+                            "section": "Walkthrough",
+                            "kind": "source_claim",
+                            "text": "Asynchronous replication lowers write latency during offline evaluation.",
+                            "refs": ["s0001", "s0004"],
+                            "span": ["s0001", "s0004"],
+                        }
+                    ],
+                }
+            )
+
+    done = batch.run(workspace, reviewed, authorized=True, progress=script_batch)
+    assert done.state is BatchState.COMPLETED
+    after_batch = {
+        s.source_id: s.tags
+        for s in services.library_tags(workspace).join(services.list_sources(workspace))
+    }
+    assert after_batch[sid_alpha] == ("extra-tag", "priority", "systems")
+    assert after_batch[sid_beta] == ("priority", "systems")
+    assert after_batch[sid_gamma] == ("evals",)
+
+    # Search finds Antigravity notes cleanly; personal tags do not pollute Search (ADR 0010).
+    with closing(search.Index(workspace)) as idx:
+        note_hits = idx.search(search.Scope.NOTES, "replication")
+        assert any(hit.source_id == sid_alpha for hit in note_hits.hits)
+        tag_hits = idx.search(search.Scope.NOTES, "extra-tag")
+        assert tag_hits.hits == ()
+
+    # Ask works end-to-end over Antigravity notes and tagged transcripts via 6-arg run_task.
+    with closing(search.Index(workspace)) as idx:
+        found = evidence.gather(idx, tuple(ASK_CASE["query_terms"]))
+    packet = answers.pack(workspace, ASK_CASE["question"], found.passages)
+    alpha_ids = [i.id for i in packet.items if i.source_id == sid_alpha]
+    gamma_ids = [i.id for i in packet.items if i.source_id == sid_gamma]
+    planned = copy.deepcopy(ASK_CASE["valid_answer"])
+    planned["summary"][0]["cites"] = [alpha_ids[0], gamma_ids[0]]
+    planned["points"][0]["cites"] = [alpha_ids[0]]
+    planned["points"][1]["cites"] = [gamma_ids[0]]
+    planned["points"][2]["cites"] = [alpha_ids[0], gamma_ids[0]]
+    planned["conflicts"][0]["sides"][0]["cites"] = [alpha_ids[-1]]
+    planned["conflicts"][0]["sides"][1]["cites"] = [gamma_ids[0]]
+    agy_h.set_answer(planned)
+    ask_review = answers.review(packet, agy_h.settings())
+    ask_outcome = answers.send(workspace, ask_review, RunDiagnostics())
+    assert ask_outcome.saved.answer.status is Status.ANSWERED
+    assert ask_outcome.saved.id is not None
+
+    # Deleting a tagged Antigravity-noted source moves files to .trash and drops its tags
+    # while keeping tags on remaining sources.
+    removed = services.remove_sources(workspace, [sid_alpha])
+    assert removed.is_dir()
+    remaining = {
+        s.source_id: s.tags
+        for s in services.library_tags(workspace).join(services.list_sources(workspace))
+    }
+    assert sid_alpha not in remaining
+    assert remaining[sid_beta] == ("priority", "systems")
+    assert remaining[sid_gamma] == ("evals",)
+    tag_store = services.library_tags(workspace).items
+    assert sid_alpha not in tag_store
+    assert all("extra-tag" not in names for names in tag_store.values())

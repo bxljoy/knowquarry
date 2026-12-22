@@ -1314,3 +1314,77 @@ def test_antigravity_layout_gates(three_engines, tmp_path, size):
 
     asyncio.run(drive(app, steps, size=size))
     assert three_engines.sent() == (0, 0, 0)
+
+
+def test_library_personal_tags_with_antigravity_engine_selection(
+    monkeypatch,
+    bench,  # noqa: F811
+    tmp_path,
+):
+    """Tag filtering in Library works cleanly alongside Antigravity engine selection."""
+    from knowquarry.library_filter_ui import FilterLibrary
+
+    sid_a, sid_b = bench.add("alpha", "beta")
+    listed = {s.source_id: s for s in services.list_sources(bench.root)}
+    services.change_tags(bench.root, [listed[sid_a]], add=("ai-notes",))
+
+    # Default UNAVAILABLE gate still blocks Antigravity inside ConfirmAnalysis from Library.
+    cfg_blocked = config.Config(
+        workspace=bench.root,
+        runtime="antigravity",
+        model=NEON,
+        reasoning_effort="medium",
+    )
+    cfg_path = tmp_path / "cfg.toml"
+    config.save(cfg_blocked, cfg_path)
+    blocked_probes, _ = make_probes()
+    app_blocked = KnowQuarryApp(config_path=cfg_path, probes=blocked_probes)
+
+    async def check_blocked(app, pilot):
+        screen = LibraryScreen(cfg_blocked)
+        await opened(app, pilot, screen)
+        await pilot.press("f")
+        assert isinstance(app.screen, FilterLibrary)
+        app.screen.query_one("#filter-tag", Select).value = "ai-notes"
+        await press(app, pilot, "#filter-apply")
+        assert [s.source_id for s in screen.visible_sources] == [sid_a]
+        await opened(
+            app, pilot, ConfirmAnalysis(screen.visible_sources[0], cfg_blocked)
+        )
+        await settled(app, pilot)
+        assert app.screen.query_one("#consent-send", Button).disabled is True
+        assert "ADR 0009" in text(app, "#consent-status")
+        await pilot.press("escape")
+        await pilot.pause()
+        assert [s.source_id for s in screen.visible_sources] == [sid_a]
+        assert screen.visible_sources[0].tags == ("ai-notes",)
+
+    asyncio.run(drive(app_blocked, check_blocked, size=(90, 34)))
+
+    # With unlocked fake adapter, engine selection + tag filter coexist cleanly.
+    adapter = unlock_antigravity(monkeypatch)
+    unlocked_probes, _ = make_probes()
+    app_unlocked = KnowQuarryApp(config_path=cfg_path, probes=unlocked_probes)
+
+    async def check_unlocked(app, pilot):
+        screen = LibraryScreen(cfg_blocked)
+        await opened(app, pilot, screen)
+        await pilot.press("f")
+        assert isinstance(app.screen, FilterLibrary)
+        app.screen.query_one("#filter-tag", Select).value = "ai-notes"
+        await press(app, pilot, "#filter-apply")
+        assert [s.source_id for s in screen.visible_sources] == [sid_a]
+        await opened(
+            app, pilot, ConfirmAnalysis(screen.visible_sources[0], cfg_blocked)
+        )
+        await settled(app, pilot)
+        assert app.screen.query_one("#analysis-engine", Select).value == "antigravity"
+        assert app.screen.query_one("#consent-send", Button).disabled is False
+        await pilot.press("escape")
+        await pilot.pause()
+        assert [s.source_id for s in screen.visible_sources] == [sid_a]
+        assert sid_b not in [s.source_id for s in screen.visible_sources]
+
+    asyncio.run(drive(app_unlocked, check_unlocked, size=(90, 34)))
+    assert bench.calls == []
+    assert adapter.analyze_calls == []
