@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:10.000
+Synchronous quorum replication waits for a majority of replicas to fsync a write-ahead log entry before acknowledging the client.
+
+00:00:10.000 --> 00:00:21.000
+This guarantees linearizable reads across replica failover, because every committed write overlaps with any majority read quorum.
+
+00:00:21.000 --> 00:00:32.000
+For replication durability, synchronous quorum replication should always be preferred over asynchronous replication because stale reads corrupt downstream state.
+
+00:00:32.000 --> 00:00:43.000
+The downside is higher tail write latency whenever a remote replica experiences network jitter or disk stalls.

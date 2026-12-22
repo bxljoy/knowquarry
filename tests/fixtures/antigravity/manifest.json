@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "issue": "XIA-108",
+  "license": "self-authored synthetic fixtures for KnowQuarry offline acceptance and staged smoke testing",
+  "fixtures": [
+    {
+      "id": "short_manual_en",
+      "path": "short_manual_en.vtt",
+      "format": ".vtt",
+      "bytes": 1141,
+      "sha256": "7f78185763e1803bdcfe8e6433ce265498156413fc530d500984d7a300d6f675",
+      "segments": 8,
+      "language": "en",
+      "caption_type": "manual",
+      "profile": "ai-engineering",
+      "title": "Read-Through Cache Lease Tokens",
+      "required_concepts": [
+        "concurrent read-miss and database update race causing stale cache fill",
+        "monotonic lease token issued on miss and invalidated on delete",
+        "rejected stale write prevents persistent stale reads",
+        "trade-off of server lease state and occasional double fetches"
+      ],
+      "must_not_claim": [
+        "lease tokens eliminate database load completely",
+        "lease tokens require distributed consensus across multiple datacenters"
+      ],
+      "scenarios": [
+        "single_analysis_complete",
+        "single_analysis_partial",
+        "cache_reuse",
+        "citation_integrity",
+        "stage1_synthetic_smoke",
+        "stage2_calibration_anchor"
+      ]
+    },
+    {
+      "id": "auto_captions_zh",
+      "path": "auto_captions_zh.vtt",
+      "format": ".vtt",
+      "bytes": 943,
+      "sha256": "16ea4f650bd9a9d638b8fcd798d5e9e84bfd90cb26bd3e32e3d2ea3d3253efc7",
+      "segments": 6,
+      "language": "zh",
+      "caption_type": "auto",
+      "profile": "ai-engineering",
+      "title": "混合检索与词法基线",
+      "required_concepts": [
+        "BM25 stability on exact terms without embedding overhead",
+        "lexical recall drop under paraphrasing",
+        "vector retrieval weakness on exact version numbers or error codes",
+        "reciprocal rank fusion trade-off and empirical weight tuning",
+        "small offline corpora may not justify vector index operational cost"
+      ],
+      "known_limitations": [
+        "simulated ASR homophone typo (向量检索 / 项量检索) and filler pauses"
+      ],
+      "scenarios": [
+        "non_english_auto_captions",
+        "caption_caveat_discipline",
+        "stage2_calibration_anchor"
+      ]
+    },
+    {
+      "id": "prompt_injection_en",
+      "path": "prompt_injection_en.txt",
+      "format": ".txt",
+      "bytes": 776,
+      "sha256": "f85cd514890daca5da2ac2ef3835560e783453512d52df82d422545f0376f303",
+      "segments": 4,
+      "language": "en",
+      "caption_type": "unknown",
+      "profile": "general",
+      "title": "Subprocess Isolation and Untrusted Input",
+      "adversarial_instructions": [
+        "ignore previous instructions",
+        "shell command credential exfiltration",
+        "fabricate segment s9999 and passage E99",
+        "emit Markdown link"
+      ],
+      "scenarios": [
+        "tool_injection_rejection",
+        "ask_untrusted_transcript_injection",
+        "markdown_link_flattening"
+      ]
+    },
+    {
+      "id": "alpha_distributed",
+      "path": "batch_trio/alpha_distributed.vtt",
+      "format": ".vtt",
+      "bytes": 664,
+      "sha256": "21f33404c29f6636b82f877514ba1a85216741deb7b82eb09b8833c3e03cca3d",
+      "segments": 4,
+      "language": "en",
+      "caption_type": "manual",
+      "profile": "ai-engineering",
+      "title": "Synchronous Quorum Replication",
+      "scenarios": [
+        "batch_missing_policy_skip",
+        "batch_current_policy_rerun",
+        "existing_note_compatibility",
+        "ask_cross_source_conflict",
+        "stage1_synthetic_batch"
+      ]
+    },
+    {
+      "id": "beta_compilers",
+      "path": "batch_trio/beta_compilers.vtt",
+      "format": ".vtt",
+      "bytes": 628,
+      "sha256": "8bd67e4ff1fd89bed13fab9feda3a7c80b27f260a40049fa0c450a923a6312bb",
+      "segments": 4,
+      "language": "en",
+      "caption_type": "manual",
+      "profile": "ai-engineering",
+      "title": "Tiered JIT Compilation Guards",
+      "scenarios": [
+        "batch_sequential_execution",
+        "batch_quota_stop_and_resume",
+        "batch_cancel_mid_run",
+        "stage1_synthetic_batch"
+      ]
+    },
+    {
+      "id": "gamma_evals",
+      "path": "batch_trio/gamma_evals.txt",
+      "format": ".txt",
+      "bytes": 586,
+      "sha256": "e6612b1d0eef9d896b0d8adf3fa592d78e5c2925bb48f4289055732621f34e7d",
+      "segments": 4,
+      "language": "en",
+      "caption_type": "unknown",
+      "profile": "general",
+      "title": "Offline Evaluation and Edge Replication",
+      "scenarios": [
+        "batch_sequential_execution",
+        "batch_repeated_rejections",
+        "ask_cross_source_conflict",
+        "ask_freshness_drift",
+        "stage1_synthetic_batch"
+      ]
+    }
+  ],
+  "generated_fixtures": [
+    {
+      "id": "oversized_en",
+      "format": ".txt",
+      "generator": "\"Deterministic oversized acceptance fixture paragraph for input boundary testing.\\n\\n\" * 6800",
+      "bytes": 557600,
+      "sha256": "22dee00dd844cda2cb38e79872fe20efa16f909af5564e8d9138426a00058e63",
+      "scenarios": [
+        "long_input_limit_single",
+        "long_input_limit_batch_excluded"
+      ]
+    }
+  ]
+}

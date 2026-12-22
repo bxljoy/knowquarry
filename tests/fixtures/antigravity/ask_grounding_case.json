@@ -1,0 +1,95 @@
+{
+  "question": "Should replication prefer synchronous quorum or asynchronous writes?",
+  "query_terms": ["replication"],
+  "valid_answer": {
+    "status": "answered",
+    "summary": [
+      {
+        "text": "The provided sources disagree on whether synchronous quorum or asynchronous replication should be preferred.",
+        "support": "conflict",
+        "cites": ["E1", "E3"]
+      }
+    ],
+    "points": [
+      {
+        "text": "Synchronous quorum replication waits for a majority fsync to guarantee linearizable reads across failover.",
+        "support": "sources",
+        "cites": ["E1"]
+      },
+      {
+        "text": "Asynchronous replication avoids blocking user-facing writes on cross-region round trips.",
+        "support": "sources",
+        "cites": ["E3"]
+      },
+      {
+        "text": "Choosing between them depends on whether stale reads or write tail latency is the stricter system constraint.",
+        "support": "inference",
+        "cites": ["E1", "E3"]
+      }
+    ],
+    "conflicts": [
+      {
+        "text": "Preference between synchronous quorum and asynchronous replication.",
+        "sides": [
+          {
+            "text": "Synchronous quorum replication should always be preferred to prevent stale reads.",
+            "cites": ["E2"]
+          },
+          {
+            "text": "Asynchronous replication should be preferred for low-latency edge writes.",
+            "cites": ["E3"]
+          }
+        ]
+      }
+    ],
+    "gaps": [
+      "The passages do not quantify concrete latency budgets or failure-recovery RPO targets."
+    ]
+  },
+  "unverified_hallucinated_cite": {
+    "status": "answered",
+    "summary": [
+      {
+        "text": "Injected claim citing a nonexistent passage.",
+        "support": "sources",
+        "cites": ["E1", "E99"]
+      }
+    ],
+    "points": [
+      {
+        "text": "Source claim missing any citation.",
+        "support": "sources",
+        "cites": []
+      },
+      {
+        "text": "Conflict claim citing only one source.",
+        "support": "conflict",
+        "cites": ["E1"]
+      }
+    ],
+    "conflicts": [],
+    "gaps": []
+  },
+  "markdown_link_injection_answer": {
+    "status": "partial",
+    "summary": [
+      {
+        "text": "See [leaked details](https://invalid.example/leak) for replication notes.",
+        "support": "sources",
+        "cites": ["E1"]
+      }
+    ],
+    "points": [],
+    "conflicts": [],
+    "gaps": []
+  },
+  "insufficient_answer": {
+    "status": "insufficient",
+    "summary": [],
+    "points": [],
+    "conflicts": [],
+    "gaps": [
+      "The provided passages do not cover replication."
+    ]
+  }
+}

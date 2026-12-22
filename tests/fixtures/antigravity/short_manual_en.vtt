@@ -1,0 +1,25 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:08.500
+Today we look at why read-through caches go stale under concurrent writes and how lease tokens fix the race.
+
+00:00:08.500 --> 00:00:18.000
+Suppose client A reads a cache miss, fetches version one from the database, and pauses before writing the cache.
+
+00:00:18.000 --> 00:00:28.000
+While client A is paused, client B updates the database to version two and deletes the cache key.
+
+00:00:28.000 --> 00:00:38.500
+When client A resumes and writes version one back into the cache, every later reader sees stale data until expiration.
+
+00:00:38.500 --> 00:00:49.000
+A lease token prevents this: on a cache miss, the cache issues a unique monotonic token to client A.
+
+00:00:49.000 --> 00:01:00.000
+When client B deletes the key during an update, the cache invalidates the outstanding lease token for that key.
+
+00:01:00.000 --> 00:01:12.000
+Client A then tries to populate the cache with its old token, the cache rejects the write, and stale data never enters.
+
+00:01:12.000 --> 00:01:24.000
+The trade-off is extra coordination state on the cache server and occasional double fetches during bursty writes.

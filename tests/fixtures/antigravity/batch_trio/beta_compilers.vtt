@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:11.000
+A tiered JIT compiler starts executing bytecode in an interpreter so startup stays fast and memory overhead stays low.
+
+00:00:11.000 --> 00:00:22.000
+Hot loops collect type feedback profiles that let an optimizing tier emit specialized machine code with inline caches.
+
+00:00:22.000 --> 00:00:34.000
+If a runtime assumption breaks, a deoptimization guard transfers execution safely back to the interpreter frame without corrupting state.
+
+00:00:34.000 --> 00:00:45.000
+Well-tuned tiering thresholds balance compile-time CPU spikes against steady-state throughput on long-running workloads.

@@ -1,0 +1,131 @@
+{
+  "schema_version": 2,
+  "evaluation_id": "stage2-engine-comparison-template",
+  "status": "template_only_no_live_runs",
+  "disclosures": {
+    "independent_model_reviewer": "<reviewer model and version>",
+    "reviewer_vendor_overlap": "<disclose whether reviewer shares a vendor with codex, claude-plan, or antigravity>",
+    "blinded": true,
+    "optional_human_spot_check_performed": false,
+    "optional_human_spot_check_scope": null,
+    "sample_size": 0,
+    "generations_per_engine_per_source": 1,
+    "variance_note": "Single generation per engine per source; small score differences may reflect sampling variance.",
+    "telemetry_policy": "Unavailable fields are recorded as null and never coerced to 0."
+  },
+  "frozen_inputs": {
+    "skill_sha256": "<sha256>",
+    "profiles": ["ai-engineering", "general"],
+    "engines": {
+      "codex": {
+        "provider": "codex",
+        "cli_version": "<version>",
+        "requested_model": "<pinned model or provider_default>",
+        "requested_effort": "<effort or null>",
+        "billing_mode": "chatgpt_plan"
+      },
+      "claude-plan": {
+        "provider": "claude-plan",
+        "cli_version": "<version>",
+        "requested_model": "<pinned claude model>",
+        "requested_effort": "medium",
+        "billing_mode": "claude_plan"
+      },
+      "antigravity": {
+        "provider": "antigravity",
+        "cli_version": "<verified agy version >= 1.6.1>",
+        "requested_model": "<pinned discovered first-party gemini slug, e.g. gemini-4-neon-medium>",
+        "requested_effort": "medium",
+        "billing_mode": "google_ai_plan",
+        "cli_caveats": "<documented internal retry / useG1Credits / persistence notes from XIA-110>"
+      }
+    }
+  },
+  "sources": [
+    {
+      "slot": "S1",
+      "source_id": "local:<raw_sha256>",
+      "label": "<short descriptive label>",
+      "domain": "<domain>",
+      "language": "en",
+      "caption_type": "manual",
+      "profile": "ai-engineering",
+      "output_language": "source",
+      "segments_total": 0,
+      "request_bytes": 0,
+      "required_concepts": [
+        {"id": "C1", "criterion": "<pre-frozen required point>", "anchors": ["s0001"]}
+      ],
+      "known_traps": ["<e.g. missing slide diagram or ASR term error>"],
+      "blinded_order": ["Note A", "Note B", "Note C"],
+      "runs": {
+        "codex": {
+          "blinded_label": "Note A",
+          "reused_existing_note": false,
+          "analysis_key": "<manifest sha256 or null>",
+          "tier1_automated": {
+            "state": "published",
+            "error_code": null,
+            "coverage": "complete",
+            "covered_segments": 0,
+            "total_segments": 0,
+            "missing_sections": [],
+            "mechanical_refs_resolved": 0,
+            "mechanical_refs_total": 0,
+            "unique_citations": 0,
+            "kind_counts": {
+              "source_claim": 0,
+              "explanation": 0,
+              "background": 0,
+              "inference": 0,
+              "assumption": 0,
+              "open_question": 0
+            },
+            "word_count": 0,
+            "local_wall_ms": 0,
+            "reported_model": null,
+            "usage": {
+              "input_tokens": null,
+              "cached_input_tokens": null,
+              "output_tokens": null,
+              "reasoning_tokens": null
+            },
+            "cost_usd": null
+          },
+          "tier2_independent_model_review": {
+            "ratings_0_to_4": {
+              "source_faithfulness": null,
+              "concept_recall": null,
+              "explanation_depth": null,
+              "citation_faithfulness": null,
+              "attribution_and_uncertainty": null,
+              "profile_and_language_fit": null
+            },
+            "weighted_score_0_to_100": null,
+            "concepts_covered": 0,
+            "concepts_total": 0,
+            "source_claims_supported": 0,
+            "source_claims_mixed": 0,
+            "source_claims_unsupported": 0,
+            "citations_supported": 0,
+            "citations_assessed": 0,
+            "hallucination_count": 0,
+            "mislabeled_attribution_count": 0,
+            "flagged_items": [],
+            "failure_tags": []
+          },
+          "tier3_optional_human_spot_check": {
+            "inspected": false,
+            "study_utility": null,
+            "notes": null
+          }
+        }
+      }
+    }
+  ],
+  "decision": {
+    "stage3_recommendation": "pending",
+    "summary": "",
+    "open_caveats": []
+  }
+}
