@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date
 from typing import ClassVar
 
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -80,7 +81,8 @@ class FilterLibrary(ModalScreen[LibraryFilter | None]):
             yield Label("Filter and sort the Library", classes="title")
             yield Label("Channel")
             yield Select(
-                channels,
+                # As written by the publisher: brackets in a name are not markup.
+                [(Text(label), name) for label, name in channels],
                 value=chosen.channel
                 if chosen.channel in dict(map(reversed, channels))
                 else ALL,
