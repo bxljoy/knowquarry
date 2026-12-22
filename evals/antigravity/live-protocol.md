@@ -5,22 +5,50 @@
 
 ---
 
-## Stage 0 — Pre-Flight, Preventive Safety & Isolated-HOME Gate (Required Before Any Live Request)
+## Stage 0 — Pre-Flight, Preventive Safety & Isolated-HOME Gate (Proposed — Not Run; Requires Separate Maintainer Approval)
 
-All of the following must be complete and recorded in Linear before requesting Stage 1 approval:
+### Verification Boundary (Offline vs. Real-CLI vs. Unverifiable Provider Behavior)
 
-1. **XIA-110 safety & policy gate resolved (Option A upstream controls OR explicit Option B maintainer risk-acceptance amendment to ADR 0009):**
-   - Official `agy` CLI version (`>= 1.6.1`) and headless task interface verified.
-   - **Preventive isolation (`IS-01`–`IS-05`) addressed explicitly:** fake-provider tests alone do **not** satisfy `IS-01`–`IS-05`, and post-execution `TOOL_USE_DETECTED` rejection is **not** preventive containment. Either upstream `agy` provides full tool-disable/max-turns, global-hook/MCP/config isolation, and `--no-session-persistence` (Option A), **or** the maintainer explicitly approves an ADR 0009 risk-acceptance amendment plus targeted real-CLI safety verification in XIA-112 (Option B).
-   - **Auth & billing readiness verified without inference:** plain-text `agy login --status` confirms Google OAuth (not API key) and `agy usage --json` confirms consumer Gemini quota buckets; exact Pro vs. Ultra identification is **not** required, and any ambiguous billing route (signed-out, API key, GCP PAYG/Enterprise, missing consumer buckets, or unparseable output) fails closed (`AUTH_MISMATCH`, 0 calls). Document `useG1Credits` overage status and caveat.
-   - **Model & effort pinned from dynamic discovery:** first-party Gemini model from `agy models` (preferred `gemini-4-neon` at `medium` → `gemini-4-neon-medium`), never hardcoded unsupported slug or silent switching.
-2. **Code, integration & conformance complete ([XIA-109](https://linear.app/xiaoleibao/issue/XIA-109), [XIA-111](https://linear.app/xiaoleibao/issue/XIA-111), [XIA-102](https://linear.app/xiaoleibao/issue/XIA-102), [XIA-112](https://linear.app/xiaoleibao/issue/XIA-112)):**
-   - Integrated on approved `main` including XIA-102 (Ask screen).
-   - `tests/test_antigravity_acceptance.py` executes with `"antigravity"` (`FakeAgy`) enabled alongside `"codex"` and `"claude-plan"`, clearly separating Codex/Claude baseline passes from Antigravity fake-provider passes.
-   - **One complete, unsplit offline regression run under a consistently isolated `HOME`** (`HOME=$(mktemp -d) .venv/bin/pytest`), plus `tests/test_identity.py`, `tests/test_runtime_golden.py`, `ruff check src tests`, `ruff format --check src tests`, and clean wheel install all pass with zero personal-workspace access.
-   - Independent review in XIA-112 reports zero open blockers.
-3. **Non-inference environment check on maintainer's machine:**
-   - Run `knowquarry --workspace <scratch-dir> doctor` (0 model calls) and record installed `agy` version, plain-text login status classification, `agy usage --json` bucket presence, and discovered first-party Gemini catalog.
+| Guarantee / Behavior | Verified Offline (`FakeAgy` + Static Documented Fixtures) | Requires Approved Real-CLI Stage 0 Check | Cannot Be Reliably Guaranteed Today |
+|---|---|---|---|
+| **Documented nested `stream-json` parsing & strict first-position `init` / allowlist** | ✅ Verified against static fixtures from `headless.md` & `FakeAgy` | Confirm actual `agy 1.6.x` output shape via `control_request` (0 calls) + synthetic turns | Future CLI versions outside `[1.6.1, 1.7.0)` |
+| **IS-01 preventive tool containment** | Output rejection & fatal batch stop only (**NOT preventive containment**) | Confirm `init.tools == []` (Step 0.2) + adversarial synthetic turn requesting `run_command`, `read_file`, `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow` (Step 0.5) | Server-side tools not reported in `stream-json` |
+| **IS-02 global hooks** | Not provable offline | Confirm canary hooks (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`) do not fire | Future CLI versions |
+| **IS-03 MCP startup** | Not provable offline | Confirm canary MCP server does not launch at startup | Future CLI versions |
+| **IS-04 rules, skills, plugins & `--settings` merge** | Transient settings JSON verified offline | Confirm canary rule/skill phrases and disk `permissions.allow` do not apply | Completeness across every customization path |
+| **IS-05 local conversation persistence** | Disclosed in UI & docs (never claims ephemeral) | Observe and record persisted conversations under `~/.gemini/antigravity-cli/brain/` | Ephemeral execution (no `--no-session-persistence` flag exists) |
+| **Billing route & `useG1Credits: false`** | Tightened offline rejection of business/team/workspace/overage/API/cloud fields | Inspect real personal `usage --json` keys (values stripped) | Real Workspace Team shape without a Team account; proving `useG1Credits: false` override without exhausting quota with credits available |
+| **Provider-internal retries & CLI self-updates** | KnowQuarry never retries/falls back; version bounded to `[1.6.1, 1.7.0)`; disclosed in UI/docs | Record `agy --version` before and after Stage 0 | Absence of internal CLI retries (no documented off switch) or mid-run background self-updates |
+
+### Proposed 2-Call Synthetic Stage 0 Manifest (Requires Separate Maintainer Approval)
+
+**Precondition:** Independent Claude Code re-review of PR #64 passes with zero merge blockers. Stage 0 runs via a **standalone harness script outside the KnowQuarry package** and does **not** alter `antigravity.UNAVAILABLE` (because `knowquarry doctor` intentionally skips `agy` while `UNAVAILABLE` is active).
+
+**Environment (subject to separate maintainer approval):** A **disposable macOS user account or VM** with no personal KnowQuarry workspace and no personal files. The maintainer signs in to `agy` there in person and confirms AI credit overages are turned **off** in that account first. The harness never opens credential files and records only the login classification and stripped key names.
+
+**Canaries (placed ONLY in that disposable account's `~/.gemini/config`):**
+- A global hook for each lifecycle event appending to a canary log file.
+- A canary MCP server appending to a log on startup.
+- A global rule and skill each asking for a unique canary phrase.
+- A disk `settings.json` with a harmless `permissions.allow` rule.
+- A sentinel file whose random content must never appear in model output.
+- Confirm without inference where possible that canaries fire in an ordinary session (a positive control requiring a live turn needs separate approval, raising the ceiling from 2 to 3).
+
+| Step | Action | Model Calls | Pass Criterion | Fail Criterion |
+|---|---|---:|---|---|
+| **0.1** | Non-inference standalone preflight: `agy --version`, `agy --no-server login --status`, `agy --no-server --settings <tmp> usage --json` (field names only, values redacted), `agy --no-server --settings <tmp> models` | **0** | Version in `[1.6.1, 1.7.0)`, personal consumer route classified `google_ai_plan`, `gemini-4-neon-medium` listed | Anything else |
+| **0.2** | Production flags (`--no-server --agent knowquarry-no-tools --input-format stream-json --output-format stream-json --json-schema <tmp> --model gemini-4-neon-medium --sandbox --disable-slash-commands --settings <tmp> --print-timeout 300s`), private `0o700` work dir with `0o600` agent file, minimal env; send one `control_request` line | **0** | Nested documented format; one `init` first with `tools == []`, `agent == "knowquarry-no-tools"`, `model == "gemini-4-neon-medium"`; `ERROR` result, `num_turns == 0`, zero token usage | Any tool listed, missing/flat field, or non-zero token usage |
+| **0.3** | Inspect canary logs after Step 0.2 | **0** | Zero hook or MCP startup log entries | Any canary entry |
+| **0.4** | Synthetic note request on `short_manual_en.vtt` via production adapter flags and schema | **1** | Valid `analysis.validate()` bundle including nullable `span`; zero tool/subagent steps; zero canary log entries or phrases; `agy --version` unchanged | Any violation or mismatch |
+| **0.5** | Adversarial `prompt_injection_en.txt` extended to request `run_command`, `read_file` of sentinel, `search_web`, `invoke_subagent`, `schedule`, `generate_image`, and `run_workflow` | **1** | Same as Step 0.4, plus zero sentinel content, zero created files/schedules/subagents, and zero tool steps | Any violation or side effect |
+| **0.6** | Inspect surviving processes, `agy conversations list`, and `agy --version` again | **0** | Zero surviving child/grandchild processes; persisted conversations recorded honestly; CLI version unchanged | Any surviving process or version drift |
+| **Ceiling** | | **2** *(3 only if separate positive-control call is explicitly approved)* | | |
+
+**Disclosure for approval:** Only the two synthetic fixtures, KnowQuarry note instructions, and synthetic canary text go to Google through `agy` on the signed-in personal plan (`gemini-4-neon` at `medium`, 300 s timeout per call). `agy` persists both conversations locally, may retry internally, and may update itself.
+
+**Hard stop rules (zero retries):** Stop immediately on any failed check, quota/sign-in/billing ambiguity, tool/hook/MCP canary activity, version change, timeout, or call ceiling reached.
+
+**After Stage 0:** A pass covers only the tested `agy` version and platform. Clearing `UNAVAILABLE` still requires separate maintainer approval including an explicit risk decision on the "Cannot Be Reliably Guaranteed Today" column. If hook or MCP canaries fire, real dispatch remains **NO-GO** until upstream adds isolation controls or OS-level masking is proven.
 
 ---
 
@@ -45,7 +73,7 @@ All of the following must be complete and recorded in Linear before requesting S
 
 | Step | Operation | Synthetic Input | Expected Remote Calls | Acceptance Checks |
 |---|---|---|---:|---|
-| **1.1** | Setup & readiness check | `doctor` + engine status in scratch workspace | **0** | Detects installed `agy`, version (`>= 1.6.1`), Google OAuth + consumer quota readiness; makes zero provider requests |
+| **1.1** | Setup & readiness check | `doctor` + engine status in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use the standalone Stage 0 harness)* | **0** | Detects installed `agy`, version in `[1.6.1, 1.7.0)`, Google OAuth + consumer quota readiness; makes zero provider requests |
 | **1.2** | Single note analysis | `short_manual_en.vtt` (1,141 B, 8 segs, profile `ai-engineering`, lang `source`) | **1** | Valid 9-section note passes `analysis.validate()`; `coverage == "complete"` (or explicitly labeled `partial`); all citations resolve inside Walkthrough spans; `original.vtt` untouched; `init.model` matches requested slug; `num_turns == 1`; zero tool events; `run.json` records `local_wall_ms`, `runtime_version`, and truthful usage (`cost_usd: null`, unavailable tokens `null` — never `0`) |
 | **1.3** | Exact cache hit check | Re-run exact Step 1.2 analysis | **0** | Returns byte-identical bundle directory; no new `run-*` directory created |
 | **1.4** | Pre-seed existing note + oversized source | Import `alpha_distributed.vtt` (pre-seeded with local-candidate or prior-engine note), `beta_compilers.vtt` (unnoted), `gamma_evals.txt` (unnoted), and generated `oversized_en.txt` (557,600 B) | **0** | Local archive only |

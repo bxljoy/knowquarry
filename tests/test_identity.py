@@ -45,12 +45,18 @@ RELEASED = {
 # `(options, prompt, schema_object, payload, timeout, record)` interface used by
 # `answers.send`, `codex.run_task`, and `claude_plan.run_task` (wire payload unchanged,
 # still unreleased behind `UNAVAILABLE`). Previous fingerprint: 6a81b677…be11d7.
+# 2026-12-22, XIA-112 corrective revision: updated `antigravity.parse_stream` to the
+# documented nested `stream-json` payload contract (MB1), required strict first-position
+# `init` evidence and allowlisted event/step types (MB2), bounded CLI version support to
+# [1.6.1, 1.7.0) (L3), and hardened preflight cancel/group-kill/`--no-server` (L7).
+# Still unreleased behind `UNAVAILABLE`; prior `codex`, `claude-plan/1`, and `claude-code`
+# identities and fingerprints remain untouched. Previous fingerprint: 725ea48a…f22685.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "725ea48ad5b883a1a2c8f3149634357545797462c1920f716dd866c6c2f22685",
+    "antigravity/1": "35b315f64cbe581d5d7cf956fea5fb38e66bb57169469504992f97ea66d120ea",
 }
 
 

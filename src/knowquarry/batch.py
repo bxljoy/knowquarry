@@ -710,7 +710,10 @@ def _work(root, batch, reviewed, adapter, options, control, save):
         _settle(root, item, code)
         if code is None:
             rejected = 0
-        elif code in RESULT_PROBLEMS:
+        elif code in RESULT_PROBLEMS and not (
+            code == ErrorCode.TOOL_USE_DETECTED
+            and getattr(adapter, "TOOL_USE_FATAL", False)
+        ):
             rejected += 1
             if rejected == MAX_REJECTED:
                 return _pause(batch, "repeated")

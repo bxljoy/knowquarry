@@ -67,6 +67,7 @@ DEFAULT_USAGE = {
 }
 
 UNSET = "__UNSET__"
+DELETE = "__DELETE__"
 
 SCRIPT = """#!{python} -I
 import json, os, stat, subprocess, sys, time
@@ -133,7 +134,19 @@ if args == ["--version"]:
     sys.exit(state["version_rc"])
 
 if "login" in args and "--status" in args:
-    log(base | {{"kind": "login_status", "has_settings": "--settings" in args}})
+    log(
+        base
+        | {{
+            "kind": "login_status",
+            "has_settings": "--settings" in args,
+            "has_no_server": "--no-server" in args,
+        }}
+    )
+    if state["login_status_spawn_grandchild"]:
+        code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
+        subprocess.Popen([sys.executable, "-c", code, state["login_status_spawn_grandchild"]])
+    if state["login_status_seconds"]:
+        time.sleep(state["login_status_seconds"])
     if any(k in os.environ for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH")):
         print("Error: GEMINI_API_KEY or ADC detected in environment.", file=sys.stderr)
         sys.exit(1)
@@ -208,7 +221,18 @@ if "--input-format" in args and "--output-format" in args:
         sys.exit(call_cfg["exit_code"])
 
     if call_cfg["raw_stdout_bytes"]:
-        chunk = json.dumps({{"event": "step_update", "step_type": "agent_response", "text": "x" * 16384}}) + "\\n"
+        chunk = json.dumps(
+            {{
+                "event": "step_update",
+                "step_update": {{
+                    "conversation_id": "conv-fake-0001",
+                    "step_index": 1,
+                    "state": "ACTIVE",
+                    "step_type": "agent_response",
+                    "text_delta": "x" * 16384,
+                }},
+            }}
+        ) + "\\n"
         written = 0
         while written < call_cfg["raw_stdout_bytes"]:
             sys.stdout.write(chunk)
@@ -219,23 +243,56 @@ if "--input-format" in args and "--output-format" in args:
     def emit(obj):
         print(json.dumps(obj), flush=True)
 
+    for pre in call_cfg["pre_init_events"]:
+        emit(pre)
+
     if not call_cfg["omit_init"]:
-        init_obj = {{
-            "event": "init",
-            "conversation_id": "conv-fake-0001",
+        init_payload = {{
+            "cwd": os.getcwd(),
+            "tools": [],
+            "permission_mode": "request-review",
             "agent": flag("--agent"),
             "model": flag("--model"),
-            "tools": [],
         }}
         if isinstance(call_cfg["init_event"], dict):
-            init_obj |= call_cfg["init_event"]
-        emit(init_obj)
+            for k, v in call_cfg["init_event"].items():
+                if v == {delete!r}:
+                    init_payload.pop(k, None)
+                else:
+                    init_payload[k] = v
+        emit(
+            {{
+                "event": "init",
+                "conversation_id": "conv-fake-0001",
+                "init": init_payload,
+            }}
+        )
     for extra in call_cfg["extra_init_events"]:
         emit(extra)
 
     steps = call_cfg["step_events"]
     if steps is None:
-        steps = [{{"event": "step_update", "step_index": 0, "state": "DONE", "step_type": "agent_response"}}]
+        steps = [
+            {{
+                "event": "step_update",
+                "step_update": {{
+                    "conversation_id": "conv-fake-0001",
+                    "step_index": 0,
+                    "state": "DONE",
+                    "step_type": "user_input",
+                }},
+            }},
+            {{
+                "event": "step_update",
+                "step_update": {{
+                    "conversation_id": "conv-fake-0001",
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "agent_response",
+                    "text_delta": "ok",
+                }},
+            }},
+        ]
     for step in steps:
         emit(step)
 
@@ -270,9 +327,10 @@ if "--input-format" in args and "--output-format" in args:
                     "answer": "A fake answer.",
                     "keys": sorted(data) if isinstance(data, dict) else [],
                 }}
-        result_obj = {{
-            "event": "result",
+        result_payload = {{
+            "conversation_id": "conv-fake-0001",
             "status": "SUCCESS",
+            "response": json.dumps(answer) if isinstance(answer, dict) else "",
             "num_turns": 1,
             "duration_seconds": 0.42,
             "usage": {{
@@ -285,8 +343,12 @@ if "--input-format" in args and "--output-format" in args:
             "structured_output": answer,
         }}
         if isinstance(call_cfg["result_overrides"], dict):
-            result_obj |= call_cfg["result_overrides"]
-        emit(result_obj)
+            for k, v in call_cfg["result_overrides"].items():
+                if v == {delete!r}:
+                    result_payload.pop(k, None)
+                else:
+                    result_payload[k] = v
+        emit({{"event": "result", "result": result_payload}})
     for extra in call_cfg["extra_result_events"]:
         emit(extra)
     sys.exit(call_cfg["exit_code"])
@@ -302,12 +364,15 @@ def _default_state() -> dict:
         "login_status_text": DEFAULT_LOGIN_STATUS,
         "login_status_stderr": "",
         "login_status_rc": 0,
+        "login_status_seconds": 0,
+        "login_status_spawn_grandchild": None,
         "usage_payload": DEFAULT_USAGE,
         "usage_raw": None,
         "usage_stderr": "",
         "usage_rc": 0,
         "models_text": DEFAULT_MODELS,
         "models_rc": 0,
+        "pre_init_events": [],
         "init_event": None,
         "extra_init_events": [],
         "omit_init": False,
@@ -336,6 +401,7 @@ class FakeAgy:
                 python=sys.executable,
                 folder=str(self.folder),
                 unset=UNSET,
+                delete=DELETE,
             )
         )
         self.path.chmod(0o700)

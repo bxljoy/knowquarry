@@ -478,7 +478,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "google_ai_plan",
             },
             False,
-            ("too old", "agy update", "1.6.1"),
+            ("version isn't supported", "1.6.1 through 1.6.x", "ADR 0009"),
         ),
         (
             {
@@ -577,6 +577,9 @@ def test_mandatory_disclosures_and_forbidden_claims():
         in engine.terms
     )
     assert "saves each run locally in its CLI conversation history" in engine.disclosure
+    assert "may retry transient requests internally" in engine.terms
+    assert "update itself in the background" in engine.terms
+    assert "may retry internally and self-update" in engine.disclosure
     for forbidden in ("Ultra", "zero cost", "free of charge", "preventive containment"):
         assert forbidden.casefold() not in combined.casefold()
 

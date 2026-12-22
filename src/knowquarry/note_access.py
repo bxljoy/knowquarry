@@ -51,7 +51,7 @@ def reading(workspace, path):
 
 
 def _runs(root, provider, source_id, analysis_key):
-    if provider not in ("codex", "claude-plan", "claude-code"):
+    if provider not in ("codex", "claude-plan", "claude-code", "antigravity"):
         return []
     directory = inside(root, ".knowquarry", provider)
     if not directory.is_dir():

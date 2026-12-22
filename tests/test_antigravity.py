@@ -16,6 +16,7 @@ import pytest
 from fake_antigravity import (
     ALLOWLISTED_WORK_FILES,
     DEFAULT_USAGE,
+    DELETE,
     FakeAgy,
     on_path,
 )
@@ -25,7 +26,9 @@ from knowquarry import (
     answers,
     antigravity,
     batch,
+    engines,
     evidence,
+    note_access,
     resources,
     search,
     services,
@@ -367,31 +370,57 @@ def test_task_neutral_call_and_ask_contract(fake, unlocked, library):
 @pytest.mark.parametrize(
     "step",
     [
-        {"event": "step_update", "step_type": "tool", "tool_name": "run_command"},
-        {"event": "step_update", "step_type": "tool", "tool_name": "read_file"},
-        {"event": "step_update", "step_type": "tool", "tool_name": "search_web"},
-        {"event": "step_update", "step_type": "tool", "tool_name": "schedule"},
-        {"event": "step_update", "step_type": "tool", "tool_name": "generate_image"},
-        {"event": "step_update", "step_type": "tool", "tool_name": "run_workflow"},
         {
             "event": "step_update",
-            "step_type": "subagent",
-            "subagent_info": {"role": "helper"},
+            "step_update": {"step_type": "tool", "tool_name": "run_command"},
         },
         {
             "event": "step_update",
-            "step_type": "agent_response",
-            "tool_name": "read_url",
+            "step_update": {"step_type": "tool", "tool_name": "read_file"},
         },
         {
             "event": "step_update",
-            "step_type": "agent_response",
-            "tool_info": {"name": "mcp"},
+            "step_update": {"step_type": "tool", "tool_name": "search_web"},
         },
         {
             "event": "step_update",
-            "step_type": "agent_response",
-            "subagent_info": {"id": "1"},
+            "step_update": {"step_type": "tool", "tool_name": "schedule"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "tool", "tool_name": "generate_image"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "tool", "tool_name": "run_workflow"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "subagent",
+                "subagent_info": {"role": "helper"},
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "agent_response",
+                "tool_name": "read_url",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "agent_response",
+                "tool_info": {"name": "mcp"},
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "agent_response",
+                "subagent_info": {"id": "1"},
+            },
         },
     ],
 )
@@ -409,8 +438,10 @@ def test_tool_and_subagent_activity_rejected_even_on_success_exit_0(
     assert record["state"] == ErrorCode.TOOL_USE_DETECTED
 
 
-@pytest.mark.parametrize("tools", [["run_command"], ["search_web"], {"a": 1}])
-def test_non_empty_init_tools_rejected(fake, unlocked, library, tools):
+@pytest.mark.parametrize(
+    "tools", [["run_command"], ["search_web"], {"a": 1}, None, DELETE]
+)
+def test_non_empty_or_missing_init_tools_rejected(fake, unlocked, library, tools):
     root, ids = library
     fake.set(init_event={"tools": tools}, exit_code=0)
     with pytest.raises(Failure) as caught:
@@ -425,11 +456,17 @@ def test_non_empty_init_tools_rejected(fake, unlocked, library, tools):
     [
         {"agent": "default"},
         {"agent": ""},
+        {"agent": None},
+        {"agent": DELETE},
         {"model": "gemini-4-carbon-medium"},
         {"model": "gemini-4-neon-high"},
+        {"model": None},
+        {"model": DELETE},
     ],
 )
-def test_init_agent_or_model_mismatch_rejected(fake, unlocked, library, init_override):
+def test_init_agent_or_model_mismatch_or_missing_rejected(
+    fake, unlocked, library, init_override
+):
     root, ids = library
     fake.set(init_event=init_override, exit_code=0)
     with pytest.raises(Failure) as caught:
@@ -447,7 +484,7 @@ def test_init_agent_or_model_mismatch_rejected(fake, unlocked, library, init_ove
 @pytest.mark.parametrize(
     "changes",
     [
-        {"raw_stdout": '{"event": "result", "status": "SUCCESS"\n'},
+        {"raw_stdout": '{"event": "result", "result": {"status": "SUCCESS"}\n'},
         {"raw_stdout": "not json at all\n"},
         {"raw_stdout": "[1, 2, 3]\n"},
         {"omit_result": True},
@@ -455,19 +492,11 @@ def test_init_agent_or_model_mismatch_rejected(fake, unlocked, library, init_ove
             "extra_result_events": [
                 {
                     "event": "result",
-                    "status": "SUCCESS",
-                    "num_turns": 1,
-                    "structured_output": {},
-                }
-            ]
-        },
-        {
-            "extra_init_events": [
-                {
-                    "event": "init",
-                    "agent": antigravity.AGENT_NAME,
-                    "model": SLUG,
-                    "tools": [],
+                    "result": {
+                        "status": "SUCCESS",
+                        "num_turns": 1,
+                        "structured_output": {},
+                    },
                 }
             ]
         },
@@ -487,6 +516,57 @@ def test_malformed_truncated_or_invalid_stream_fails_closed(
     with pytest.raises(Failure) as caught:
         run_note(root, ids[0])
     assert caught.value.code == ErrorCode.INVALID_RESPONSE
+    assert len(fake.sent) == 1
+    assert not (root / "analyses").exists()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"omit_init": True},
+        {
+            "pre_init_events": [
+                {
+                    "event": "step_update",
+                    "step_update": {"step_type": "user_input", "state": "DONE"},
+                }
+            ]
+        },
+        {
+            "extra_init_events": [
+                {
+                    "event": "init",
+                    "init": {
+                        "agent": antigravity.AGENT_NAME,
+                        "model": SLUG,
+                        "tools": [],
+                    },
+                }
+            ]
+        },
+        {
+            "step_events": [
+                {"event": "hook_started", "hook_started": {"name": "SessionStart"}}
+            ]
+        },
+        {
+            "step_events": [
+                {
+                    "event": "step_update",
+                    "step_update": {"step_type": "search_web", "state": "DONE"},
+                }
+            ]
+        },
+    ],
+)
+def test_missing_or_invalid_init_and_unknown_events_fail_closed(
+    fake, unlocked, library, changes
+):
+    root, ids = library
+    fake.set(**changes)
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.PROVIDER_ERROR
     assert len(fake.sent) == 1
     assert not (root / "analyses").exists()
 
@@ -581,11 +661,19 @@ def test_empty_stdout_exit_codes_classified_strictly(
 # ---------------------------------------------------------------------------
 
 
-def test_missing_and_outdated_cli_fail_closed_with_zero_model_calls(
+def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
     fake, unlocked, library
 ):
     root, ids = library
-    for bad_version in ("1.6.0", "1.5.22", "bad-version", ""):
+    for bad_version in (
+        "1.6.0",
+        "1.5.22",
+        "1.7.0",
+        "2.0.0",
+        "99.0.0",
+        "bad-version",
+        "",
+    ):
         fake.set(version=bad_version)
         detected = antigravity.detect()
         assert detected["installed"] is True and detected["supported"] is False
@@ -594,6 +682,10 @@ def test_missing_and_outdated_cli_fail_closed_with_zero_model_calls(
         assert caught.value.code == ErrorCode.RUNTIME_OUTDATED
     assert antigravity.supported("1.6.1") is True
     assert antigravity.supported("1.6.2") is True
+    assert antigravity.supported("1.6.9") is True
+    assert antigravity.supported("1.7.0") is False
+    assert antigravity.supported("2.0.0") is False
+    assert antigravity.supported("99.0.0") is False
 
     fake.path.unlink()
     detected = antigravity.detect()
@@ -1088,3 +1180,249 @@ def test_antigravity_notes_coexist_with_other_engines_and_count_for_missing_poli
     by_id = {c.source.source_id: c for c in batch.candidates(root)}
     assert by_id[ids[0]].analyzed is True
     assert by_id[ids[1]].analyzed is False
+
+
+# ---------------------------------------------------------------------------
+# 10. Independent documented stream-json protocol fixtures (MB1 / MB2)
+# ---------------------------------------------------------------------------
+
+DOCUMENTED_FIXTURES = json.loads(
+    (
+        Path(__file__).parent
+        / "fixtures"
+        / "antigravity"
+        / "documented_stream_events.json"
+    ).read_text()
+)["cases"]
+
+
+def _replay_documented(case_name: str):
+    case = DOCUMENTED_FIXTURES[case_name]
+    raw = ("\n".join(case["lines"]) + "\n").encode("utf-8")
+    options = antigravity.Options(MODEL, EFFORT)
+    record = RunDiagnostics(exit_code=case["exit_code"])
+    return antigravity.parse_stream(
+        raw, case["expected_model"], options, record
+    ), record
+
+
+def test_documented_nested_stream_success_parses_verbatim():
+    """Fails against the old 2a34a06 flat parser; passes against documented nested events."""
+    output, record = _replay_documented("clean_success_documented")
+    assert output == {"major": 2, "minor": 14, "patch": 3}
+    assert record.telemetry["cost_usd"] is None
+    assert record.telemetry["turns"] == 1
+    assert record.telemetry["duration_ms"] == 6880
+    assert record.telemetry["usage"] == {
+        "input_tokens": 10418,
+        "output_tokens": 589,
+        "thinking_tokens": 551,
+        "cache_read_tokens": 8113,
+        "total_tokens": 11007,
+    }
+
+
+@pytest.mark.parametrize(
+    ("case_name", "expected_code", "expected_fragment"),
+    [
+        ("init_exposing_run_command", ErrorCode.TOOL_USE_DETECTED, "exposed tools"),
+        (
+            "tool_step_run_command_verbatim",
+            ErrorCode.TOOL_USE_DETECTED,
+            "tool or subagent",
+        ),
+        ("subagent_step_documented", ErrorCode.TOOL_USE_DETECTED, "tool or subagent"),
+        ("wrong_model_documented", ErrorCode.PROVIDER_ERROR, "different model"),
+        ("wrong_agent_documented", ErrorCode.PROVIDER_ERROR, "different agent"),
+        ("quota_error_documented", ErrorCode.QUOTA_EXHAUSTED, "Not retried"),
+        ("auth_error_documented", ErrorCode.AUTH_REJECTED, "refused"),
+        ("slash_command_error_verbatim", ErrorCode.PROVIDER_ERROR, "successful result"),
+        ("success_with_error_field", ErrorCode.PROVIDER_ERROR, "successful result"),
+        ("flat_legacy_rejected", ErrorCode.INVALID_RESPONSE, "stream-json"),
+        ("missing_init", ErrorCode.PROVIDER_ERROR, "initialization"),
+        ("init_not_first", ErrorCode.PROVIDER_ERROR, "initialization"),
+        ("init_missing_tools", ErrorCode.TOOL_USE_DETECTED, "empty tools"),
+        ("init_null_tools", ErrorCode.TOOL_USE_DETECTED, "empty tools"),
+        ("init_missing_agent", ErrorCode.PROVIDER_ERROR, "initialization"),
+        ("init_missing_model", ErrorCode.PROVIDER_ERROR, "initialization"),
+        ("unknown_event_hook_started", ErrorCode.PROVIDER_ERROR, "unrecognized"),
+        ("unknown_event_tool_call", ErrorCode.TOOL_USE_DETECTED, "tool or subagent"),
+        ("unknown_step_type_search_web", ErrorCode.PROVIDER_ERROR, "unrecognized"),
+        (
+            "unknown_step_type_upper_tool",
+            ErrorCode.TOOL_USE_DETECTED,
+            "tool or subagent",
+        ),
+    ],
+)
+def test_documented_stream_negative_and_regression_cases_fail_closed(
+    case_name, expected_code, expected_fragment
+):
+    with pytest.raises(Failure) as caught:
+        _replay_documented(case_name)
+    assert caught.value.code == expected_code
+    assert expected_fragment in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# 11. Live-dispatch blockers resolved offline (L2, L4, L7) & mutation gaps
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "violation",
+    [
+        {"init_event": {"tools": ["run_command"]}},
+        {
+            "step_events": [
+                {
+                    "event": "step_update",
+                    "step_update": {"step_type": "tool", "tool_name": "search_web"},
+                }
+            ]
+        },
+        {"omit_init": True},
+        {
+            "step_events": [
+                {"event": "hook_started", "hook_started": {"name": "SessionStart"}}
+            ]
+        },
+    ],
+)
+def test_batch_stops_immediately_on_first_tool_or_isolation_violation(
+    fake, unlocked, library, violation
+):
+    """L2: Tool use or isolation violation on item 1 pauses the batch at once (0 more calls)."""
+    root, ids = library
+    fake.set(problems=[violation, {}, {}])
+    reviewed = batch.review(root, ids, SETTINGS, policy=Policy.MISSING)
+    paused = batch.run(root, reviewed, authorized=True)
+    assert paused.state is BatchState.PAUSED
+    assert len(fake.sent) == 1
+    assert [item.state for item in paused.items] == [
+        ItemState.FAILED,
+        ItemState.PENDING,
+        ItemState.PENDING,
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra_data",
+    [
+        {"plan": "Business Standard"},
+        {"plan": {"name": "Gemini Team"}},
+        {"planTier": "WORKSPACE_TEAM"},
+        {"account_type": "workspace"},
+        {"overages_enabled": True},
+        {"useG1Credits": True},
+        {"plan": "Unknown Corp Plan"},
+        {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"id": "gemini-5h", "remaining_fraction": 1.0},
+                        {"id": "gemini-weekly", "remaining_fraction": 1.0},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "description": "Pay-as-you-go billing for third-party models",
+                    "buckets": [],
+                },
+            ]
+        },
+    ],
+)
+def test_tightened_billing_route_rejects_business_team_workspace_and_overage(
+    fake, unlocked, library, extra_data
+):
+    """L4: Business, Team, Workspace, overage, and ambiguous usage routes fail closed."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"] |= extra_data
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "other_plan"
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+
+def test_preflight_passes_no_server_respects_cancel_and_kills_grandchildren(
+    fake, unlocked, library, tmp_path
+):
+    """L7: Preflight uses --no-server, honors cancel promptly, and kills grandchildren."""
+    import threading
+
+    root, ids = library
+    run_note(root, ids[0])
+    login_call = next(c for c in fake.calls if c["kind"] == "login_status")
+    assert login_call["has_settings"] is False
+    assert login_call["has_no_server"] is True
+
+    marker = tmp_path / "preflight-orphan"
+    fake.set(
+        login_status_seconds=10,
+        login_status_spawn_grandchild=str(marker),
+    )
+    cancel = threading.Event()
+    threading.Timer(0.15, cancel.set).start()
+    started = time.monotonic()
+    with pytest.raises(Failure) as caught:
+        services.analyze_source(root, SETTINGS.request(ids[1], cancel=cancel))
+    elapsed = time.monotonic() - started
+    assert caught.value.code == ErrorCode.CANCELLED
+    assert elapsed < 3.0
+    time.sleep(0.7)
+    assert not marker.exists(), "preflight grandchild survived cancel"
+
+
+def test_behavioral_settings_and_analysis_gate_mutation_guards(
+    fake, library, monkeypatch
+):
+    """Mutation guards: analysis.analyze gate and every transient_settings isolation key."""
+    root, ids = library
+    # Guard 1: analysis.analyze blocks on UNAVAILABLE before calling adapter.analyze/run_task.
+    called = []
+    with monkeypatch.context() as mp:
+        mp.setattr(antigravity, "analyze", lambda *a, **k: called.append("analyze"))
+        mp.setattr(antigravity, "run_task", lambda *a, **k: called.append("run_task"))
+        with pytest.raises(Failure) as caught:
+            analysis.analyze(root, SETTINGS.request(ids[0]))
+        assert caught.value.code == ErrorCode.ENGINE_UNAVAILABLE
+    assert called == []
+    assert fake.calls == []
+
+    # Guard 2: engines.model_efforts never spawns agy while UNAVAILABLE is active.
+    assert engines.model_efforts("antigravity", MODEL) == ()
+    assert fake.calls == []
+
+    # Guard 3: Every isolation field in transient_settings reaches agy as specified.
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    published = run_note(root, ids[0])
+    sent_settings = fake.sent[-1]["settings"]
+    assert sent_settings["modelProvider"] == ""
+    assert sent_settings["useG1Credits"] is False
+    assert sent_settings["agentMode"] == ""
+    assert sent_settings["toolPermission"] == "strict"
+    assert sent_settings["allowNonWorkspaceAccess"] is False
+    assert sent_settings["enableTerminalSandbox"] is True
+    assert sent_settings["disableSlashCommands"] is True
+    assert sent_settings["sharedServer"] == "off"
+    assert sent_settings["permissions"] == {
+        "allow": [],
+        "ask": [],
+        "deny": [
+            "command(*)",
+            "read_file(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "mcp(*)",
+        ],
+    }
+
+    # Guard 4: note_access.evidence surfaces Antigravity run records.
+    detail = note_access.evidence(root, published.path)
+    assert "Antigravity" in detail or "antigravity" in detail.lower()

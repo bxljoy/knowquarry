@@ -102,16 +102,20 @@ ENGINES = {
         terms=(
             "This uses your Google Account login and Antigravity plan limits, not API-key "
             "billing. If AI credit overages are enabled in your Google account or Antigravity "
-            "settings, Antigravity may use AI credits after the plan limit. Antigravity saves "
-            "each run locally in its CLI conversation history (not ephemeral)."
+            "settings, Antigravity may use AI credits after the plan limit. KnowQuarry never "
+            "retries or switches engines automatically, though the Antigravity CLI may retry "
+            "transient requests internally and update itself in the background. Antigravity "
+            "saves each run locally in its CLI conversation history (not ephemeral)."
         ),
         models=(),
         default_model="",
         disclosure=(
             "Analyses you start will send that transcript to Google through your Antigravity "
             "CLI account. You'll be asked before each one. Your Google AI plan's usage limits "
-            "apply, AI credit overages may apply if enabled in your account, and Antigravity "
-            "saves each run locally in its CLI conversation history."
+            "apply, AI credit overages may apply if enabled in your account, KnowQuarry never "
+            "retries automatically (though the Antigravity CLI may retry internally and "
+            "self-update), and Antigravity saves each run locally in its CLI conversation "
+            "history."
         ),
         sign_in_button="Sign in with Google (agy login)",
         sign_in_command=("agy", "login"),
@@ -253,8 +257,8 @@ def _antigravity(facts):
     if not facts.get("supported"):
         return Readiness(
             False,
-            "Antigravity CLI is too old, or its version couldn't be read.",
-            "Update it with `agy update` (requires 1.6.1 or later).",
+            "Antigravity CLI version isn't supported, or couldn't be read.",
+            "Install a supported version (1.6.1 through 1.6.x; ADR 0009).",
         )
     unknown = Readiness(
         False,
@@ -403,7 +407,10 @@ def model_problem(key, model):
 
 
 def model_efforts(key, model):
-    return ENGINES[key].adapter.model_efforts(model) if key in ENGINES else ()
+    engine = ENGINES.get(key)
+    if engine is None or engine.retired or engine.unavailable:
+        return ()
+    return engine.adapter.model_efforts(model)
 
 
 def effort_label(effort):

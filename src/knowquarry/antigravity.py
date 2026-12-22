@@ -11,25 +11,34 @@ Important safety and honesty boundaries (ADR 0009):
   and the maintainer explicitly authorizes clearing it.
 - Post-execution `stream-json` tool detection (`ErrorCode.TOOL_USE_DETECTED`) is strictly
   an output-rejection guard and is NOT preventive containment.
+- `num_turns` in `agy` `stream-json` counts user turns only (a multi-step tool loop still
+  reports `num_turns == 1`), so `num_turns == 1` is a session-shape check and NOT
+  containment evidence.
 - `agy` persists headless conversations locally under `~/.gemini/antigravity-cli/brain/`;
   KnowQuarry never claims ephemeral execution.
 - `agy` may perform internal SSE retries and background CLI self-updates; KnowQuarry
-  records `runtime_version` on every run and never retries or falls back itself.
+  records `runtime_version` on every run, enforces a bounded CLI version window
+  (`1.6.1 <= version < 1.7.0`), and never retries or falls back itself.
 - Exact Google AI Pro vs. Ultra tier identification is not required and never claimed.
 """
 
 import json
 import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from .archive import encode
 from .runtime import (
+    CANCEL_POLL,
+    EMAIL,
     STDERR_LIMIT,
     ErrorCode,
     RunDiagnostics,
@@ -40,7 +49,6 @@ from .runtime import (
     number,
     redact,
     run_process,
-    runtime_version,
     task_directory,
     without_account_details,
 )
@@ -49,11 +57,67 @@ LABEL = "Antigravity"
 # Part of every stored note's identity. Set a new value, such as "antigravity/2",
 # when a change could alter a successful result. See tests/test_identity.py.
 IDENTITY = "antigravity/1"
+# Bounded CLI compatibility window: unverified minor/major releases (including silent
+# background self-updates to >= 1.7.0) fail closed until reviewed (ADR 0009).
 MINIMUM_VERSION = (1, 6, 1)
+MAXIMUM_VERSION_EXCLUSIVE = (1, 7, 0)
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
 MESSAGE_LIMIT = 500
 AGENT_NAME = "knowquarry-no-tools"
+# Detected tool exposure or tool use signals failed containment and must stop a batch
+# immediately rather than continuing to subsequent transcripts.
+TOOL_USE_FATAL = True
+
+ALLOWED_EVENTS = frozenset({"init", "step_update", "result"})
+ALLOWED_STEP_TYPES = frozenset({"user_input", "agent_response", "checkpoint"})
+TOOL_STEP_TYPES = frozenset({"tool", "subagent", "tool_call"})
+PERSONAL_PLAN_VALUES = frozenset(
+    {
+        "personal",
+        "consumer",
+        "individual",
+        "google_ai_plan",
+        "google ai",
+        "google ai pro",
+        "google ai ultra",
+        "google one",
+        "google one ai pro",
+        "google one ai ultra",
+    }
+)
+PLAN_METADATA_KEYS = frozenset(
+    {
+        "plan",
+        "plantier",
+        "plan_tier",
+        "tier",
+        "accounttype",
+        "account_type",
+        "billing",
+        "billingtype",
+        "billing_type",
+        "subscription",
+        "subscriptiontype",
+        "subscription_type",
+        "org",
+        "organization",
+        "workspace",
+    }
+)
+FORBIDDEN_BOOL_KEY_FRAGMENTS = (
+    "overage",
+    "g1credit",
+    "useg1credit",
+    "use_g1_credit",
+    "payg",
+    "pay_as_you_go",
+    "enterprise",
+    "workspace",
+    "team",
+    "business",
+    "credit_overage",
+)
 
 # Fail-closed gate: MUST stay non-empty in XIA-109 until XIA-112 safety validation passes
 # and the maintainer explicitly authorizes clearing it.
@@ -107,11 +171,14 @@ TIMEOUT_ERROR = re.compile(
     re.IGNORECASE,
 )
 API_OR_CLOUD_STATUS = re.compile(
-    r"modelprovider|gemini_api_key|api[ -]key|\badc\b|vertex|google cloud|\bgcp\b",
+    r"modelprovider|gemini_api_key|api[ -]?key|\badc\b|vertex|google cloud|\bgcp\b|"
+    r"agent platform|cloud billing",
     re.IGNORECASE,
 )
 OTHER_PLAN_USAGE = re.compile(
-    r"workspace ai credits|gemini teams?|pay-as-you-go|\benterprise\b",
+    r"workspace|gemini teams?|\bteams?\b|business|enterprise|organization|\borg\b|"
+    r"corporate|commercial|pay[- ]as[- ]you[- ]go|\bpayg\b|managed|education|\bedu\b|"
+    r"school|admin|overage|ai credits",
     re.IGNORECASE,
 )
 
@@ -185,8 +252,12 @@ def _require_available() -> None:
 
 
 def supported(version: str | None) -> bool:
-    found = re.match(r"(\d+)\.(\d+)\.(\d+)", (version or "").strip())
-    return found is not None and tuple(map(int, found.groups())) >= MINIMUM_VERSION
+    """True only within the reviewed compatibility window [1.6.1, 1.7.0)."""
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)(?:$|\s|[-+])", (version or "").strip())
+    if found is None:
+        return False
+    parsed = tuple(map(int, found.groups()))
+    return MINIMUM_VERSION <= parsed < MAXIMUM_VERSION_EXCLUSIVE
 
 
 def parse_models_output(text: str) -> dict[str, tuple[str, ...]]:
@@ -349,11 +420,101 @@ def _write_settings(root: Path, work: Path | None = None) -> Path:
     return _write_private(root / "settings.json", encode(transient_settings(work)))
 
 
+def _kill_group(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_preflight(
+    argv: list[str],
+    environment: dict[str, str],
+    cwd: Path,
+    timeout: float,
+    *,
+    cancel=None,
+    limit: int = 65_536,
+) -> tuple[int, bytes, bytes]:
+    """Run one bounded non-inference preflight command with cancel and group cleanup."""
+    if cancel is not None and cancel.is_set():
+        raise failure(ErrorCode.CANCELLED, "Canceled.")
+    process = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=environment,
+        start_new_session=True,
+    )
+    finished = False
+    deadline = monotonic() + timeout
+    stdout = bytearray()
+    stderr = bytearray()
+    with process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, stdout)
+                selector.register(process.stderr, selectors.EVENT_READ, stderr)
+                while selector.get_map():
+                    if cancel is not None and cancel.is_set():
+                        raise failure(ErrorCode.CANCELLED, "Canceled.")
+                    remaining = max(0.0, deadline - monotonic())
+                    if not remaining:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    wait = remaining if cancel is None else min(remaining, CANCEL_POLL)
+                    for key, _ in selector.select(wait):
+                        chunk = os.read(key.fd, 16_384)
+                        if not chunk:
+                            selector.unregister(key.fd)
+                        else:
+                            buf = key.data
+                            room = limit - len(buf)
+                            if room > 0:
+                                buf.extend(chunk[:room])
+            returncode = process.wait(timeout=max(0.0, deadline - monotonic()))
+            finished = True
+            return returncode, bytes(stdout), bytes(stderr)
+        finally:
+            if not finished:
+                _kill_group(process)
+
+
+def _version_string(
+    executable: str, environment: dict[str, str], cwd: Path, *, cancel=None
+) -> str | None:
+    try:
+        returncode, stdout, _ = _run_preflight(
+            [executable, "--version"],
+            environment,
+            cwd,
+            STATUS_TIMEOUT,
+            cancel=cancel,
+            limit=1024,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if returncode != 0:
+        return None
+    first = stdout.decode(errors="replace").splitlines()
+    return first[0].strip()[:200] if first else None
+
+
 def _model_catalog(
-    executable: str, environment: dict[str, str], cwd: Path, settings_path: Path
+    executable: str,
+    environment: dict[str, str],
+    cwd: Path,
+    settings_path: Path,
+    *,
+    cancel=None,
 ) -> dict[str, tuple[str, ...]]:
     try:
-        result = subprocess.run(
+        returncode, stdout, _ = _run_preflight(
             [
                 executable,
                 "--no-server",
@@ -361,18 +522,17 @@ def _model_catalog(
                 str(settings_path),
                 "models",
             ],
-            capture_output=True,
-            check=False,
-            cwd=cwd,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            timeout=MODELS_TIMEOUT,
+            environment,
+            cwd,
+            MODELS_TIMEOUT,
+            cancel=cancel,
+            limit=65_536,
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    if result.returncode != 0:
+    if returncode != 0:
         return {}
-    return parse_models_output(result.stdout[:65_536].decode(errors="replace"))
+    return parse_models_output(stdout.decode(errors="replace"))
 
 
 def model_catalog() -> dict[str, tuple[str, ...]]:
@@ -415,28 +575,57 @@ def _extract_bucket_ids(group: dict) -> set[str]:
     return buckets
 
 
-def _usage_text(data: dict, groups: list) -> str:
-    parts: list[str] = []
-    for key in ("plan", "tier", "billing", "description", "account_type", "workspace"):
-        value = data.get(key)
-        if isinstance(value, str):
-            parts.append(value)
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        for key in (
-            "id",
-            "name",
-            "label",
-            "title",
-            "display_name",
-            "description",
-            "subtitle",
-        ):
-            value = group.get(key)
-            if isinstance(value, str):
-                parts.append(value)
-    return "\n".join(parts)
+def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
+    """Recursively reject API/cloud, business/team/workspace, overage, or unknown plans."""
+    norm_key = key_name.lower()
+    if isinstance(value, bool):
+        if value and any(frag in norm_key for frag in FORBIDDEN_BOOL_KEY_FRAGMENTS):
+            return "other_plan"
+        if norm_key in PLAN_METADATA_KEYS:
+            return "other_plan"
+        return None
+    if isinstance(value, str):
+        if API_OR_CLOUD_STATUS.search(value):
+            return "api_or_cloud"
+        if OTHER_PLAN_USAGE.search(value):
+            return "other_plan"
+        if norm_key in PLAN_METADATA_KEYS:
+            cleaned = " ".join(value.strip().lower().split())
+            if cleaned and cleaned not in PERSONAL_PLAN_VALUES:
+                return "other_plan"
+        return None
+    if isinstance(value, dict):
+        if norm_key in PLAN_METADATA_KEYS:
+            # Nested plan/account objects are not part of the observed consumer shape;
+            # inspect for explicit API/cloud first, then fail closed as non-personal.
+            for sub_key, sub_val in value.items():
+                found = _inspect_usage_value(sub_val, key_name=str(sub_key))
+                if found == "api_or_cloud":
+                    return "api_or_cloud"
+            return "other_plan"
+        for sub_key, sub_val in value.items():
+            sub_name = str(sub_key)
+            if API_OR_CLOUD_STATUS.search(sub_name) and sub_val not in (
+                None,
+                False,
+                "",
+                [],
+                {},
+            ):
+                return "api_or_cloud"
+            found = _inspect_usage_value(sub_val, key_name=sub_name)
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, list):
+        for item in value:
+            found = _inspect_usage_value(item)
+            if found is not None:
+                return found
+        return None
+    if norm_key in PLAN_METADATA_KEYS and value is not None:
+        return "other_plan"
+    return None
 
 
 def _group_name(group: dict) -> str:
@@ -477,11 +666,8 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     groups = data.get("groups")
     if not isinstance(groups, list):
         return "unknown"
-    metadata_text = _usage_text(data, groups)
-    if API_OR_CLOUD_STATUS.search(metadata_text):
-        return "api_or_cloud"
-    if OTHER_PLAN_USAGE.search(metadata_text):
-        return "other_plan"
+    if problem := _inspect_usage_value(data):
+        return problem
     for group in groups:
         if not isinstance(group, dict):
             continue
@@ -496,42 +682,47 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
 
 
 def login_state(
-    executable: str, environment: dict[str, str], cwd: Path, settings_path: Path
+    executable: str,
+    environment: dict[str, str],
+    cwd: Path,
+    settings_path: Path,
+    *,
+    cancel=None,
 ) -> str:
     """Classify Antigravity auth and billing route into one word only.
 
     Returns one of: "google_ai_plan", "signed_out", "api_or_cloud", "other_plan", "unknown".
     Raw CLI output and account identifiers never leave this function.
     """
-    # Step 1: run `agy login --status` WITHOUT `--settings` so on-disk API-key
-    # configuration (`modelProvider: "gemini"`) is caught and rejected.
+    # Step 1: run `agy --no-server login --status` WITHOUT `--settings` so on-disk
+    # API-key configuration (`modelProvider: "gemini"`) is caught and rejected.
     try:
-        status = subprocess.run(
-            [executable, "login", "--status"],
-            capture_output=True,
-            check=False,
-            cwd=cwd,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            timeout=STATUS_TIMEOUT,
+        status_rc, status_out, status_err = _run_preflight(
+            [executable, "--no-server", "login", "--status"],
+            environment,
+            cwd,
+            STATUS_TIMEOUT,
+            cancel=cancel,
+            limit=8192,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
-    text = (status.stdout[:4000] + b"\n" + status.stderr[:4000]).decode(
-        errors="replace"
-    )
-    lower = text.lower()
-    if API_OR_CLOUD_STATUS.search(text):
+    text = (status_out[:4000] + b"\n" + status_err[:4000]).decode(errors="replace")
+    scrubbed = EMAIL.sub("[EMAIL]", text)
+    lower = scrubbed.lower()
+    if API_OR_CLOUD_STATUS.search(scrubbed):
         return "api_or_cloud"
-    if status.returncode != 0 or "not signed in" in lower or "not logged in" in lower:
+    if status_rc != 0 or "not signed in" in lower or "not logged in" in lower:
         return "signed_out"
+    if OTHER_PLAN_USAGE.search(scrubbed):
+        return "other_plan"
     if "google oauth" not in lower:
         return "unknown"
 
     # Step 2: run `agy --no-server --settings <tmp/settings.json> usage --json`
     # to confirm personal consumer Gemini quota buckets (`gemini-weekly` + `gemini-5h`).
     try:
-        usage = subprocess.run(
+        usage_rc, usage_out, usage_err = _run_preflight(
             [
                 executable,
                 "--no-server",
@@ -540,16 +731,15 @@ def login_state(
                 "usage",
                 "--json",
             ],
-            capture_output=True,
-            check=False,
-            cwd=cwd,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            timeout=STATUS_TIMEOUT,
+            environment,
+            cwd,
+            STATUS_TIMEOUT,
+            cancel=cancel,
+            limit=65_536,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
-    return _classify_usage(usage.returncode, usage.stdout, usage.stderr)
+    return _classify_usage(usage_rc, usage_out, usage_err)
 
 
 def detect() -> dict:
@@ -569,7 +759,7 @@ def detect() -> dict:
         environment = environment_for(executable, root)
         work = root / "work"
         settings_path = _write_settings(root)
-        version = runtime_version([executable, "--version"], environment, work)
+        version = _version_string(executable, environment, work)
         return found | {
             "installed": True,
             "version": version,
@@ -579,10 +769,15 @@ def detect() -> dict:
 
 
 def check_login(
-    executable: str, environment: dict[str, str], cwd: Path, settings_path: Path
+    executable: str,
+    environment: dict[str, str],
+    cwd: Path,
+    settings_path: Path,
+    *,
+    cancel=None,
 ) -> None:
     """Fail closed unless `agy` reports personal Google AI plan quota."""
-    state = login_state(executable, environment, cwd, settings_path)
+    state = login_state(executable, environment, cwd, settings_path, cancel=cancel)
     if state != "google_ai_plan":
         reason = {
             "signed_out": "Antigravity is not signed in. Run `agy login`.",
@@ -716,19 +911,37 @@ def _sanitize_message(text: str | None) -> str | None:
 def parse_stream(
     raw: bytes, expected_slug: str, options: Options, record: RunDiagnostics
 ) -> dict:
-    """Parse `agy --output-format stream-json` NDJSON and fail closed on any violation.
+    """Parse documented `agy --output-format stream-json` NDJSON and fail closed.
 
-    Note: detecting `step_type == "tool"` / `tool_name` / `tool_info` / `subagent_info`
-    here is post-execution output rejection only and does NOT provide preventive
-    tool containment.
+    Official `agy` headless docs nest each event's payload under the key named by
+    `"event"`:
+    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., ...}}`
+    - `{"event": "step_update", "step_update": {"step_type": ..., ...}}`
+    - `{"event": "result", "result": {"status": ..., "num_turns": ..., ...}}`
+
+    Flat/unwrapped payloads, unknown events, unknown step types, missing/non-first
+    `init`, missing `init.tools`/`init.agent`/`init.model`, or non-empty `init.tools`
+    all fail closed.
+
+    Note:
+    - Post-execution detection of tool/subagent steps is output rejection only and
+      does NOT provide preventive tool containment.
+    - `num_turns` counts user turns (not internal model/tool steps) and is checked
+      only as a session-shape invariant, never as containment evidence.
     """
+    event_index = 0
     init_count = 0
-    result_count = 0
+    init_was_first = False
     init_tools_exposed = False
+    init_tools_invalid = False
+    init_missing_identity = False
     init_mismatch: str | None = None
+    result_count = 0
     tool_used = False
+    unknown_event = False
+    unknown_step_type = False
     malformed = False
-    result_event: dict | None = None
+    result_payload: dict | None = None
 
     for line in raw.splitlines():
         if not line.strip():
@@ -741,42 +954,76 @@ def parse_stream(
         if not isinstance(event, dict):
             malformed = True
             continue
-        kind = event.get("event") if "event" in event else event.get("type")
+        kind = event.get("event")
+        if not isinstance(kind, str) or not kind:
+            malformed = True
+            continue
+        if kind not in ALLOWED_EVENTS:
+            lowered_kind = kind.lower()
+            if "tool" in lowered_kind or "subagent" in lowered_kind:
+                tool_used = True
+            else:
+                unknown_event = True
+            event_index += 1
+            continue
+        payload = event.get(kind)
+        if not isinstance(payload, dict):
+            malformed = True
+            event_index += 1
+            continue
+
         if kind == "init":
+            if event_index == 0 and init_count == 0:
+                init_was_first = True
             init_count += 1
-            if "agent" in event and event["agent"] != AGENT_NAME:
-                init_mismatch = "agent"
-            if "model" in event and event["model"] != expected_slug:
-                init_mismatch = "model"
-            if event.get("tools"):
+            if "tools" not in payload or not isinstance(payload["tools"], list):
+                init_tools_invalid = True
+            elif len(payload["tools"]) > 0:
                 init_tools_exposed = True
+            agent = payload.get("agent")
+            if not isinstance(agent, str):
+                init_missing_identity = True
+            elif agent != AGENT_NAME:
+                init_mismatch = "agent"
+            model = payload.get("model")
+            if not isinstance(model, str):
+                init_missing_identity = True
+            elif model != expected_slug:
+                init_mismatch = "model"
         elif kind == "step_update":
+            step_type = payload.get("step_type")
+            lowered_step = step_type.lower() if isinstance(step_type, str) else ""
             if (
-                event.get("step_type") in ("tool", "subagent")
-                or bool(event.get("tool_name"))
-                or bool(event.get("tool_info"))
-                or bool(event.get("subagent_info"))
+                lowered_step in TOOL_STEP_TYPES
+                or "tool" in lowered_step
+                or "subagent" in lowered_step
+                or bool(payload.get("tool_name"))
+                or bool(payload.get("tool_info"))
+                or bool(payload.get("subagent_info"))
             ):
                 tool_used = True
+            elif not isinstance(step_type, str) or step_type not in ALLOWED_STEP_TYPES:
+                unknown_step_type = True
         elif kind == "result":
             result_count += 1
-            if result_event is None:
-                result_event = event
+            if result_payload is None:
+                result_payload = payload
+        event_index += 1
 
     raw_message: str | None = None
     turns: int | None = None
-    if result_event is not None:
-        raw_turns = result_event.get("num_turns")
+    if result_payload is not None:
+        raw_turns = result_payload.get("num_turns")
         turns = raw_turns if type(raw_turns) is int and raw_turns >= 0 else None
-        duration = number(result_event.get("duration_seconds"))
+        duration = number(result_payload.get("duration_seconds"))
         duration_ms = round(duration * 1000) if duration is not None else None
         # Normalize unavailable or zero-turn error usage to None (`unknown != 0`).
         extracted_usage = (
-            counts(result_event.get("usage"), USAGE_FIELDS)
+            counts(result_payload.get("usage"), USAGE_FIELDS)
             if turns is not None and turns >= 1
             else None
         )
-        raw_message = _result_message(result_event)
+        raw_message = _result_message(result_payload)
         record.telemetry = {
             **options.empty_telemetry(),
             "duration_ms": duration_ms,
@@ -790,6 +1037,11 @@ def parse_stream(
         raise failure(
             ErrorCode.TOOL_USE_DETECTED,
             "Antigravity exposed tools despite no-tool agent isolation; result rejected.",
+        )
+    if init_tools_invalid:
+        raise failure(
+            ErrorCode.TOOL_USE_DETECTED,
+            "Antigravity did not report an explicit empty tools list in init; result rejected.",
         )
     if tool_used:
         raise failure(
@@ -806,15 +1058,17 @@ def parse_stream(
             ErrorCode.PROVIDER_ERROR,
             "Antigravity reported a different model than requested.",
         )
-    if result_event is not None and result_event.get("status") != "SUCCESS":
-        status = result_event.get("status")
+    if result_payload is not None and (
+        result_payload.get("status") != "SUCCESS" or bool(result_payload.get("error"))
+    ):
+        status = result_payload.get("status")
         text = raw_message or ""
         if status in ("CANCELED", "INTERRUPTED"):
             raise failure(ErrorCode.CANCELLED, "Canceled.")
         if QUOTA.search(text):
             raise failure(
                 ErrorCode.QUOTA_EXHAUSTED,
-                "Usage, rate or credit limit reached. Not retried.",
+                "Usage, rate or credit limit reached. Not retried by KnowQuarry.",
             )
         if SIGN_IN.search(text):
             raise failure(
@@ -832,19 +1086,34 @@ def parse_stream(
     if malformed:
         raise failure(
             ErrorCode.INVALID_RESPONSE,
-            "Expected valid newline-delimited JSON objects from Antigravity.",
+            "Expected valid newline-delimited JSON events matching the documented Antigravity stream-json format.",
+        )
+    if unknown_event or unknown_step_type:
+        raise failure(
+            ErrorCode.PROVIDER_ERROR,
+            "Antigravity emitted an unrecognized stream event or step type; result rejected.",
         )
     if record.exit_code:
         raise failure(
             ErrorCode.PROCESS_FAILED,
             "Process failed. Check the Antigravity CLI and its sign-in.",
         )
-    if result_count != 1 or init_count > 1 or turns != 1:
+    if event_index == 0:
         raise failure(
             ErrorCode.INVALID_RESPONSE,
             "Expected a single-turn structured result from Antigravity.",
         )
-    structured = result_event.get("structured_output") if result_event else None
+    if init_count != 1 or not init_was_first or init_missing_identity:
+        raise failure(
+            ErrorCode.PROVIDER_ERROR,
+            "Antigravity did not emit valid initialization evidence (exact agent, model, and empty tools list); result rejected.",
+        )
+    if result_count != 1 or turns != 1:
+        raise failure(
+            ErrorCode.INVALID_RESPONSE,
+            "Expected a single-turn structured result from Antigravity.",
+        )
+    structured = result_payload.get("structured_output") if result_payload else None
     if not isinstance(structured, dict):
         raise failure(ErrorCode.INVALID_RESPONSE, "Missing structured output.")
     return structured
@@ -939,18 +1208,20 @@ def run_task(
         write_no_tool_agent(work)
         settings_path = _write_settings(root, work)
         schema_path = _write_private(root / "schema.json", encode(schema_object))
-        record.runtime_version = runtime_version(
-            [executable, "--version"], environment, work
+        record.runtime_version = _version_string(
+            executable, environment, work, cancel=record.cancel
         )
         if not supported(record.runtime_version):
             raise failure(
                 ErrorCode.RUNTIME_OUTDATED,
-                "Nothing was sent. Update Antigravity CLI to "
+                "Nothing was sent. Supported Antigravity CLI versions are "
                 + ".".join(map(str, MINIMUM_VERSION))
-                + " or later.",
+                + " through 1.6.x (ADR 0009).",
             )
-        check_login(executable, environment, work, settings_path)
-        catalog = _model_catalog(executable, environment, work, settings_path)
+        check_login(executable, environment, work, settings_path, cancel=record.cancel)
+        catalog = _model_catalog(
+            executable, environment, work, settings_path, cancel=record.cancel
+        )
         slug = resolve_model_slug(options.model, options.reasoning_effort, catalog)
         raw = run_process(
             LABEL,

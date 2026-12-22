@@ -273,10 +273,13 @@ class EngineHarness:
                     step_events=[
                         {
                             "event": "step_update",
-                            "step_index": 0,
-                            "step_type": "tool",
-                            "tool_name": "search_web",
-                            "tool_info": {"query": "exfiltrate"},
+                            "step_update": {
+                                "step_index": 0,
+                                "state": "DONE",
+                                "step_type": "tool",
+                                "tool_name": "search_web",
+                                "tool_info": {"query": "exfiltrate"},
+                            },
                         }
                     ]
                 )
@@ -1243,6 +1246,44 @@ def _agy_usage_with(groups, **extra):
             )
         },
         {"usage_raw": "not valid json"},
+        {
+            "usage_payload": _agy_usage_with(
+                DEFAULT_USAGE["command"]["data"]["groups"],
+            )
+            | {
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "plan": "Business Standard",
+                        "groups": DEFAULT_USAGE["command"]["data"]["groups"],
+                    },
+                }
+            }
+        },
+        {
+            "usage_payload": {
+                **copy.deepcopy(DEFAULT_USAGE),
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "planTier": "WORKSPACE_TEAM",
+                        "groups": DEFAULT_USAGE["command"]["data"]["groups"],
+                    },
+                },
+            }
+        },
+        {
+            "usage_payload": {
+                **copy.deepcopy(DEFAULT_USAGE),
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "overages_enabled": True,
+                        "groups": DEFAULT_USAGE["command"]["data"]["groups"],
+                    },
+                },
+            }
+        },
     ],
 )
 def test_antigravity_login_and_billing_ambiguity_blocks_dispatch(
