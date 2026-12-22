@@ -467,7 +467,7 @@ class ConfirmAsk(ModalScreen[answers.Reviewed | None]):
         self.query_one("#ask-details", Static).update(
             f"Question: {reviewed.packet.question}\n"
             f"Evidence: {len(items)} passages from {reviewed.sources} sources ({kinds})\n"
-            f"Request size: {reviewed.size:,} bytes · sent once, never retried\n"
+            f"Request size: {reviewed.size:,} bytes · KnowQuarry sends once, never retries\n"
             f"Provider: {engine.route} · Sign-in: {engine.sign_in}\n"
             f"{engine.terms}\n\n"
             "Sending sends only this question and the selected passages to the provider, "

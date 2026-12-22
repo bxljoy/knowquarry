@@ -106,11 +106,13 @@ class AnalysisChoice(Vertical):
 
     def settings(self):
         """What to analyze with, or None while that is not settled."""
+        engine = engines.ENGINES[self.engine]
         if (
             self.loaded != (self.engine, self.model)
-            or engines.ENGINES[self.engine].unavailable
+            or engine.unavailable
             or self.model_problem()
             or self.value("effort") == engines.CHOOSE
+            or (engine.explicit_effort and (not self.model or not self.value("effort")))
         ):
             return None
         chosen = self.config.with_(runtime=self.engine, model=self.model)
@@ -121,6 +123,12 @@ class AnalysisChoice(Vertical):
         engine = engines.ENGINES[self.engine]
         if engine.unavailable:
             return f"{engine.unavailable} Choose another engine."
+        if (
+            self.checked == self.engine
+            and self.readiness is not None
+            and not self.readiness.ready
+        ):
+            return f"Nothing can be sent. {self.readiness}"
         if found := self.model_problem():
             return found
         if self.loaded != (self.engine, self.model):
@@ -129,10 +137,39 @@ class AnalysisChoice(Vertical):
             return self.effort_note
         return "" if self.readiness.ready else f"Nothing can be sent. {self.readiness}"
 
+    def _catalog_problem(self):
+        engine = engines.ENGINES[self.engine]
+        if not engine.explicit_effort or self.checked != self.engine:
+            return ""
+        if self.readiness is not None and not self.readiness.ready:
+            return ""
+        if not self.listed:
+            return f"{engine.name} didn't report any supported models."
+        if self.model is None or self.model not in self.listed:
+            if self.model:
+                return (
+                    f"Your saved model, {self.model}, isn't in {engine.name}'s "
+                    "supported model catalog. Choose another model."
+                )
+            return f"Choose a supported {engine.name} model."
+        return ""
+
     def model_problem(self):
         if self.custom and self.model is None:
             return "Enter a model identifier."
-        return engines.model_problem(self.engine, self.model)
+        engine = engines.ENGINES[self.engine]
+        if (
+            engine.explicit_effort
+            and self.model is None
+            and (
+                self.checked != self.engine
+                or (self.readiness is not None and not self.readiness.ready)
+            )
+        ):
+            return ""
+        if found := engines.model_problem(self.engine, self.model):
+            return found
+        return self._catalog_problem()
 
     @on(Select.Changed, "#analysis-engine")
     def engine_changed(self, event):
@@ -177,24 +214,41 @@ class AnalysisChoice(Vertical):
     @work(exclusive=True, group="analysis-choice")
     async def load(self, engine, model):
         probes = self.app.probes
-        if engines.ENGINES[engine].unavailable or self.model_problem():
+        engine_info = engines.ENGINES[engine]
+        if engine_info.unavailable:
             return
         if self.checked != engine:
             # Asked again for every change of engine, so a new sign-in is noticed.
             found, listed = await asyncio.gather(
                 asyncio.to_thread(probes.readiness, engine),
-                asyncio.to_thread(probes.models if engine == "codex" else tuple),
+                asyncio.to_thread(engines.probe_models, probes, engine),
             )
             self.readiness, self.checked, self.listed = found, engine, listed
             self.show_models(self.value("model"))
+            model = self.model
+            self.wanted = engine, model
+        if engine_info.explicit_effort and not self.readiness.ready:
+            self.query_one("#analysis-effort-row").display = False
+            self.loaded = engine, model
+            self.post_message(self.Changed())
+            return
+        if self.model_problem():
+            self.query_one("#analysis-effort-row").display = False
+            self.post_message(self.Changed())
+            return
         levels = ()
         if not self.custom:
             levels = await asyncio.to_thread(probes.efforts, engine, model)
         same = (engine, model) == (self.config.runtime, self.config.model)
+        allow_default = not engine_info.explicit_effort
         options, value, self.effort_note = engines.effort_choice(
-            self.config.reasoning_effort if same else None, levels
+            self.config.reasoning_effort if same else None,
+            levels,
+            allow_default=allow_default,
         )
         fill(self.query_one("#analysis-effort", Select), options, value)
-        self.query_one("#analysis-effort-row").display = len(options) > 1
+        self.query_one("#analysis-effort-row").display = len(options) > 1 or (
+            not allow_default and bool(levels)
+        )
         self.loaded = engine, model
         self.post_message(self.Changed())

@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import claude_code, claude_plan, codex, resources, runtime
+from . import antigravity, claude_code, claude_plan, codex, resources, runtime
 from .archive import (
     Failure,
     bounded,
@@ -22,6 +22,7 @@ PACKAGE = Path(__file__).parent
 DEFAULT_TIMEOUT = 600
 MAX_TIMEOUT = 1800
 RUNTIMES = {
+    "antigravity": antigravity,
     "claude-code": claude_code,  # Earlier notes and settings only. It can't run.
     "claude-plan": claude_plan,
     "codex": codex,

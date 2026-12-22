@@ -176,9 +176,23 @@ def environment_checks():
     checks.append(
         Check("Claude Code", "ok" if state.ready else "info", state.detail.rstrip("."))
     )
+    ag_engine = engines.ENGINES["antigravity"]
+    antigravity = {} if ag_engine.unavailable else ag_engine.adapter.detect()
+    ag_state = engines.readiness("antigravity", antigravity)
+    checks.append(
+        Check(
+            "Antigravity CLI",
+            "ok" if ag_state.ready else "info",
+            ag_state.detail.rstrip("."),
+        )
+    )
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
-    return checks, found | {"claude-plan": claude, "youtube_tooling": tooling}
+    return checks, found | {
+        "claude-plan": claude,
+        "antigravity": antigravity,
+        "youtube_tooling": tooling,
+    }
 
 
 def _json(path, limit=512_000):

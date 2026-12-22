@@ -1,0 +1,7 @@
+Offline evaluation harnesses separate deterministic contract verification from subjective semantic grading.
+
+Using synthetic fixtures with fake providers lets teams test quota stops, cache reuse, and citation validation in milliseconds with zero network calls.
+
+In low-latency edge replication, asynchronous replication should be preferred over synchronous quorum replication so user-facing writes never block on cross-region round trips.
+
+Once offline contract gates pass, a small human-reviewed sample on real transcripts exposes semantic differences without risking bulk quota burn.

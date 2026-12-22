@@ -38,8 +38,6 @@ from textual.widgets import (
 
 from . import (
     batch,
-    claude_plan,
-    codex,
     config,
     engines,
     install,
@@ -74,7 +72,7 @@ CHOICES = {key: engine.choice for key, engine in engines.ENGINES.items()} | {
     engines.NONE: NO_ENGINE
 }
 # The Dashboard reports the configured engine itself instead of these rows.
-ENGINE_ROWS = {"Codex CLI", "Codex sign-in", "Claude Code"}
+ENGINE_ROWS = {"Codex CLI", "Codex sign-in", "Claude Code", "Antigravity CLI"}
 ICONS = {"ok": "✓", "warning": "!", "missing": "✗", "info": "·"}
 YOUTUBE_ROWS = {"yt-dlp", "yt-dlp (optional)", "JavaScript runtime", "yt-dlp EJS"}
 
@@ -101,7 +99,7 @@ class Probes:
     """Side effects the UI depends on, replaceable in tests."""
 
     checks: Callable = services.environment_checks
-    models: Callable = codex.list_models
+    models: Callable = engines.list_models
     efforts: Callable = engines.model_efforts
     readiness: Callable = engines.detect
     sign_in: Callable = sign_in
@@ -129,7 +127,7 @@ def describe(cfg):
     ai = (
         [
             f"AI engine        {engine.name}, {engine.route.split(' via ')[0]}",
-            f"Model            {cfg.model or 'Provider default'}",
+            f"Model            {cfg.model or ('Not chosen' if engine.explicit_effort else 'Provider default')}",
             f"Effort           {engines.saved_effort_label(cfg)}",
             f"Sign-in          {engine.sign_in}",
             f"Billing          {engine.billing}",
@@ -209,10 +207,12 @@ class SetupScreen(Screen):
         self.existing = existing
         self.notice = notice
         self.found = {"installed": False, "login": "unavailable"}
-        self.models = None
+        self.models = {}
         self.model_engine = None
         self.effort = existing.reasoning_effort if existing else None
         self.effort_for = (existing.runtime, existing.model) if existing else None
+        self.effort_levels = ()
+        self.effort_loaded = None
         self.signing_in = None  # The engine whose sign-in was just opened.
         self.checks = []
         self.youtube_tooling = None
@@ -344,7 +344,12 @@ class SetupScreen(Screen):
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
         checks, found = self.app.probes.checks()
-        models = self.app.probes.models() if found["login"] == "chatgpt" else None
+        states = engines.states(found)
+        models = {
+            key: engines.probe_models(self.app.probes, key)
+            for key, state in states.items()
+            if state.ready and engines.has_model_catalog(key)
+        }
         tooling = found.get("youtube_tooling") or self.app.probes.youtube()
         plan = self.app.probes.install_plan(tooling)
         self.app.call_from_thread(
@@ -472,6 +477,11 @@ class SetupScreen(Screen):
         if chosen == "claude-plan":
             facts, done = self.found.get(chosen, {}), ("pro", "max")
             needed = facts.get("supported")
+        elif chosen == "antigravity":
+            facts, done = self.found.get(chosen, {}), ("google_ai_plan",)
+            needed = not engines.ENGINES[chosen].unavailable and bool(
+                facts.get("supported")
+            )
         else:
             facts, done = self.found, ("chatgpt",)
             needed = facts.get("installed") and chosen != "claude-code"
@@ -516,21 +526,26 @@ class SetupScreen(Screen):
                 else facts.default_model
             )
         )
-        options, value = engines.model_options(
-            engine, self.models if engine == "codex" else None, chosen
-        )
+        listed = self.models.get(engine)
+        options, value = engines.model_options(engine, listed, chosen)
         self.model_engine = engine
         if not same:
             custom.value = ""
         select.set_options(options)
         select.value = value
         self.model_changed()
-        help_text = (
-            "Codex reported these models. Availability can vary by plan or workspace."
-            if engine == "codex" and self.models
-            else "Choose a documented model. Whether your account can use it is only known "
-            "when an analysis runs."
-        )
+        if listed:
+            help_text = f"{facts.name} reported these models. Availability can vary by plan or workspace."
+        elif facts.explicit_effort:
+            help_text = (
+                f"{facts.name} didn't report any supported models. Sign in with a personal "
+                "Google AI plan and try again."
+            )
+        else:
+            help_text = (
+                "Choose a documented model. Whether your account can use it is only known "
+                "when an analysis runs."
+            )
         self.query_one("#model-help", Static).update(help_text)
 
     @on(Select.Changed, "#model-choice")
@@ -549,6 +564,8 @@ class SetupScreen(Screen):
         saved = self.existing
         for selector in ("#model-effort", "#model-effort-label"):
             self.query_one(selector).display = False
+        self.effort_levels = ()
+        self.effort_loaded = None
         if (engine, model) != self.effort_for:
             self.effort_for = engine, model
             same = saved and (saved.runtime, saved.model) == self.effort_for
@@ -562,23 +579,36 @@ class SetupScreen(Screen):
         self.app.call_from_thread(self.show_efforts, (engine, model), levels)
 
     def show_efforts(self, chosen, levels):
-        if chosen != self.effort_for or not levels:
+        if chosen != self.effort_for:
             return
+        self.effort_levels = tuple(levels)
+        self.effort_loaded = chosen
+        if not levels:
+            return
+        allow_default = not engines.ENGINES[chosen[0]].explicit_effort
         # Medium is what an unset effort means, so choosing it saves nothing extra.
         medium = "medium" in levels
-        first = "Medium (recommended)" if medium else "Provider default"
-        options = [(first, engines.RECOMMENDED)]
-        options += [(e.capitalize(), e) for e in levels if e != "medium"]
         if medium:
-            options.append(("Provider default", engines.PROVIDER_DEFAULT))
-        if self.effort not in {value for _, value in options}:
-            self.effort = None
+            options = [("Medium (recommended)", engines.RECOMMENDED)]
+            options += [(e.capitalize(), e) for e in levels if e != "medium"]
+            if allow_default:
+                options.append(("Provider default", engines.PROVIDER_DEFAULT))
+        elif allow_default:
+            options = [("Provider default", engines.RECOMMENDED)]
+            options += [(e.capitalize(), e) for e in levels]
+        else:
+            options = [(e.capitalize(), e) for e in levels]
+        valid = {value for _, value in options}
+        if self.effort not in valid:
+            self.effort = None if engines.RECOMMENDED in valid else options[0][1]
         picker = self.query_one("#model-effort", Select)
         with picker.prevent(Select.Changed):
             picker.set_options(options)
             # Set twice: the picker redraws its label only when the value changes.
             picker.value = options[-1][1]
-            picker.value = self.effort or engines.RECOMMENDED
+            picker.value = self.effort or (
+                engines.RECOMMENDED if engines.RECOMMENDED in valid else options[0][1]
+            )
         picker.display = True
         self.query_one("#model-effort-label").display = True
 
@@ -650,14 +680,45 @@ class SetupScreen(Screen):
                 return "Confirm that this folder may be used, or choose another one."
         if name == "engine" and self.engine() is None:
             return "Choose an AI engine, or continue without one."
-        if (
-            name == "model"
-            and self.query_one("#model-choice", Select).value == MODEL_CUSTOM
-            and not config.MODEL.fullmatch(self.model() or "")
-        ):
-            return "Enter a valid custom model identifier or choose another option."
-        if name == "model" and self.engine() == "claude-plan":
-            return claude_plan.model_problem(self.model())
+        if name == "model":
+            engine = self.engine()
+            model = self.model()
+            if self.query_one(
+                "#model-choice", Select
+            ).value == MODEL_CUSTOM and not config.MODEL.fullmatch(model or ""):
+                return "Enter a valid custom model identifier or choose another option."
+            if model is not None and (problem := engines.model_problem(engine, model)):
+                return problem
+            if engines.ENGINES[engine].explicit_effort:
+                listed = self.models.get(engine)
+                preserving = (
+                    self.existing is not None
+                    and self.existing.runtime == engine
+                    and model == self.existing.model
+                    and model is not None
+                )
+                if not listed:
+                    if not preserving:
+                        state = engines.states(self.found).get(engine)
+                        if state is not None and not state.ready:
+                            return str(state)
+                        return (
+                            f"{engines.ENGINES[engine].name} didn't report any "
+                            "supported models."
+                        )
+                else:
+                    if model not in listed:
+                        return (
+                            f"Your saved model, {model}, isn't in "
+                            f"{engines.ENGINES[engine].name}'s supported model catalog. "
+                            "Choose another model."
+                        )
+                    if self.effort_loaded != (engine, model):
+                        return f"Checking {engines.ENGINES[engine].name} effort levels…"
+                    if not self.effort_levels:
+                        return f"Couldn't confirm supported effort levels for {model}."
+            if problem := engines.model_problem(engine, model):
+                return problem
         return ""
 
     @on(Button.Pressed, "#next")

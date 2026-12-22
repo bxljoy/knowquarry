@@ -95,12 +95,20 @@ def test_doctor_reports_engines_without_secrets(tmp_path):
             "PATH": os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable)]),
             "HOME": str(tmp_path),
             "ANTHROPIC_API_KEY": "fixture-secret",
+            "GEMINI_API_KEY": "fixture-gemini-secret",
         },
     )
-    found = json.loads(result.stdout)["analysis_engines"]
-    assert set(found) == {"codex", "claude-plan"}
+    report = json.loads(result.stdout)
+    found = report["analysis_engines"]
+    assert set(found) == {"codex", "claude-plan", "antigravity"}
+    assert "agy" in report["optional_on_path"]
     assert not found["codex"]["ready"] and found["codex"]["hint"]
+    assert (
+        not found["antigravity"]["ready"]
+        and "ADR 0009" in found["antigravity"]["detail"]
+    )
     assert "fixture-secret" not in result.stdout + result.stderr
+    assert "fixture-gemini-secret" not in result.stdout + result.stderr
 
 
 # Configuration
@@ -158,7 +166,7 @@ def pressed(app):
 def both_ready(monkeypatch):
     """Both engines signed in."""
     ready = {
-        key: engines.Readiness(key != "claude-code", f"{key} checked.")
+        key: engines.Readiness(not engines.ENGINES[key].unavailable, f"{key} checked.")
         for key in engines.ENGINES
     }
     monkeypatch.setattr(engines, "states", lambda _found: ready)

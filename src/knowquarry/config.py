@@ -16,7 +16,7 @@ from .archive import Failure
 from .runtime import EFFORT_LEVELS
 
 VERSION = 1
-RUNTIMES = ("codex", "claude-plan", "claude-code")
+RUNTIMES = ("codex", "claude-plan", "antigravity", "claude-code")
 NOTE_EDITORS = ("system", "cursor", "vscode")
 PROFILES = ("general", "ai-engineering")
 DEFAULT_TIMEOUT = 600

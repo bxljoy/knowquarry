@@ -1,0 +1,206 @@
+{
+  "short_manual_en_complete": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Overview",
+        "kind": "explanation",
+        "text": "Explain how concurrent writes poison read-through caches and how cache lease tokens reject stale fills.",
+        "refs": ["s0001", "s0005"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "A read-through cache can turn stale when client A misses, reads version one, and pauses while client B writes version two and deletes the key.",
+        "refs": ["s0001", "s0002", "s0003"],
+        "span": ["s0001", "s0003"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "If client A resumes and writes version one, later readers observe stale data until TTL expiry; lease tokens stop this by invalidating A's token on B's delete.",
+        "refs": ["s0004", "s0005", "s0006"],
+        "span": ["s0004", "s0006"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "The cache rejects client A's fill with the invalidated token, trading server-side lease state and occasional double fetches for freshness.",
+        "refs": ["s0007", "s0008"],
+        "span": ["s0007", "s0008"]
+      },
+      {
+        "section": "Concepts",
+        "kind": "source_claim",
+        "text": "A lease token is a unique monotonic token issued by the cache on a miss and checked when populating the entry.",
+        "refs": ["s0005", "s0007"]
+      },
+      {
+        "section": "Mechanism",
+        "kind": "explanation",
+        "text": "Because key deletion invalidates any outstanding lease for that key, a slow reader from before the update cannot overwrite the cache with pre-update data.",
+        "refs": ["s0003", "s0006", "s0007"]
+      },
+      {
+        "section": "Trade-offs",
+        "kind": "source_claim",
+        "text": "Lease tokens add per-key coordination state on the cache server and can trigger extra database fetches during write bursts.",
+        "refs": ["s0008"]
+      },
+      {
+        "section": "Application",
+        "kind": "inference",
+        "text": "Attach lease validation to high-churn profile or inventory keys where a single stale fill could persist across long TTL windows.",
+        "refs": ["s0004", "s0007"]
+      },
+      {
+        "section": "Limits",
+        "kind": "assumption",
+        "text": "The mechanism assumes the cache server processes delete invalidations and fill token checks atomically per key.",
+        "refs": ["s0006", "s0007"]
+      },
+      {
+        "section": "Check",
+        "kind": "open_question",
+        "text": "Why is deleting the cache key on database update insufficient without a lease token?",
+        "refs": ["s0002", "s0003", "s0004"]
+      },
+      {
+        "section": "Answer",
+        "kind": "explanation",
+        "text": "An in-flight miss reader that read version one before the delete can still write version one afterward unless its lease token was invalidated.",
+        "refs": ["s0002", "s0004", "s0006", "s0007"]
+      }
+    ]
+  },
+  "short_manual_en_partial": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Overview",
+        "kind": "explanation",
+        "text": "Lease tokens stop stale cache fills after concurrent database updates.",
+        "refs": ["s0001", "s0005"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Client A pauses after reading version one while client B updates to version two and deletes the key.",
+        "refs": ["s0001", "s0003"],
+        "span": ["s0001", "s0004"]
+      }
+    ]
+  },
+  "invalid_unknown_segment": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Hallucinated citation pointing outside the transcript.",
+        "refs": ["s9999"],
+        "span": ["s0001", "s0001"]
+      }
+    ]
+  },
+  "invalid_ref_outside_span": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Citation outside its declared Walkthrough span.",
+        "refs": ["s0003"],
+        "span": ["s0001", "s0002"]
+      }
+    ]
+  },
+  "invalid_overlapping_spans": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "First span.",
+        "refs": ["s0001"],
+        "span": ["s0001", "s0002"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Overlapping second span.",
+        "refs": ["s0002"],
+        "span": ["s0002", "s0003"]
+      }
+    ]
+  },
+  "invalid_duplicate_refs": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Duplicate segment reference in one item.",
+        "refs": ["s0001", "s0001"],
+        "span": ["s0001", "s0001"]
+      }
+    ]
+  },
+  "invalid_check_kind": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Check",
+        "kind": "source_claim",
+        "text": "Check items must use open_question.",
+        "refs": ["s0001"]
+      }
+    ]
+  },
+  "alpha_distributed_note": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Synchronous quorum replication waits for a majority fsync before acknowledging, guaranteeing linearizable reads across failover.",
+        "refs": ["s0001", "s0002"],
+        "span": ["s0001", "s0002"]
+      },
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "It argues synchronous quorum replication should always be preferred over asynchronous replication to avoid stale reads, despite higher tail write latency.",
+        "refs": ["s0003", "s0004"],
+        "span": ["s0003", "s0004"]
+      },
+      {
+        "section": "Trade-offs",
+        "kind": "source_claim",
+        "text": "Synchronous quorum replication prevents stale reads at the expense of higher tail write latency under network jitter.",
+        "refs": ["s0003", "s0004"]
+      }
+    ]
+  },
+  "beta_compilers_note": {
+    "schema_version": 1,
+    "source_id": "<SOURCE_ID>",
+    "items": [
+      {
+        "section": "Walkthrough",
+        "kind": "source_claim",
+        "text": "Tiered JIT compilers start in an interpreter, optimize hot loops with type feedback, and deoptimize safely when assumptions break.",
+        "refs": ["s0001", "s0002", "s0003", "s0004"],
+        "span": ["s0001", "s0004"]
+      }
+    ]
+  }
+}
