@@ -649,6 +649,10 @@ def loop(root):
     path(root).symlink_to(path(root))
 
 
+def looped_folder(root):
+    path(root).parent.symlink_to(path(root).parent)
+
+
 def folder_in_its_place(root):
     path(root).mkdir(parents=True)
 
@@ -670,6 +674,23 @@ def test_an_unsafe_place_for_the_file_never_stops_a_deletion(root, spoil):
     services.remove_sources(root, [listed[0].source_id])
     assert len(services.list_sources(root)) == 3
     assert not list(root.parent.glob("elsewhere/*"))
+
+
+@pytest.mark.parametrize("spoil", [loop, looped_folder])
+def test_a_loop_of_links_is_explained_and_is_not_an_empty_collection(root, spoil):
+    spoil(root)
+    with pytest.raises(Failure, match="Check access") as found:
+        services.library_tags(root)
+    assert str(root) not in str(found.value)
+
+
+def test_only_a_missing_file_means_no_tags(root):
+    assert services.library_tags(root).items == {}  # Not even a folder yet.
+    path(root).parent.mkdir()
+    assert services.library_tags(root).items == {}
+    path(root).parent.rmdir()
+    path(root).parent.write_text("")  # A file where the folder belongs.
+    assert services.library_tags(root).items == {}
 
 
 def test_deleting_without_access_to_tags_updates_the_list(mixed):

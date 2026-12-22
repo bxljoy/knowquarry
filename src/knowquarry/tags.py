@@ -103,8 +103,12 @@ def _existing(root):
     """The file's path, or None if there is no file. A folder may refuse even that."""
     try:
         path = _path(root)
-        return path if path.exists() else None
-    except (OSError, RuntimeError) as exc:  # A loop of links is a RuntimeError.
+        path.stat()  # Not exists(): since Python 3.14 it calls a refusal "no file".
+        return path
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    # A loop of links is a RuntimeError before Python 3.13, and an OSError since.
+    except (OSError, RuntimeError) as exc:
         raise _failure(exc) from exc
 
 
