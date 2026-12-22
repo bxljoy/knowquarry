@@ -31,13 +31,16 @@ entries, never modifies global `~/.gemini/` settings, and never falls back to Ge
 
 Once `UNAVAILABLE` is explicitly cleared in a future approved stage, every task (`analyze`,
 `call`, `run_task`) performs these non-inference checks using bounded subprocess sessions
-that honor cancellation promptly, kill the process group and live descendants (including
-children that started their own session while the parent is still alive) on cancel or
-timeout, and clean up same-group survivors on normal exit. **OS-level limitation:** on
-POSIX without OS cgroup/job containment, a descendant that starts its own session
-(`setsid`) and is already reparented to PID 1 after its parent exits cannot be reliably
-attributed or killed from user space; cancellation still surfaces cleanly as `cancelled`
-(never masked by `PermissionError` on macOS).
+that honor cancellation promptly and, while the subprocess is still unreaped
+(`returncode is None`), kill the process group and live descendants (including children
+that started their own session while the parent is still alive) on cancel, timeout, or
+output-limit errors. **Conservative POSIX cleanup limits:** KnowQuarry never signals a
+process group after its leader has been reaped (`returncode is not None`), so it cannot
+signal an unrelated process after PID/PGID reuse. Consequently, detached children that
+close stdout/stderr and outlive a normally completed process (exit `0`), or already-reparented
+`setsid` orphans whose parent exited before cancel/timeout, cannot be safely attributed
+or killed from POSIX user space without OS cgroup/job containment; cancellation still
+surfaces cleanly as `cancelled` (never masked by `PermissionError` on macOS).
 
 1. **Executable and exact verified CLI version allowlist:** `agy` must be on `PATH` and
    report an exact version listed in `VERIFIED_VERSIONS` (currently `("1.6.2",)`, pending
@@ -66,17 +69,22 @@ attributed or killed from user space; cancellation still surfaces cleanly as `ca
    Parses strictly (rejecting duplicate JSON keys) and recursively inspects the **entire**
    JSON envelope (not only `command.data`). Rejects any API/cloud/ADC/Vertex/GCP
    indicator, any business/workspace/team/enterprise/organization/managed/pay-as-you-go/
-   overage/AI-credit indicator or active switch (including `is_managed=true`,
-   `aiCreditsEnabled=true`, `overages="on"`), and any unrecognized or contradictory
-   plan/account/tier/billing metadata field (including `planName="Premium"`). Requires
-   **both** `"Gemini Models"` containing `gemini-weekly` + `gemini-5h` buckets **and**
-   positive personal-plan identification: because Google documents the same 5-hour and
-   weekly Gemini quota buckets for Workspace Gemini Team accounts, quota buckets alone
-   fail closed (`unknown` / `auth_mismatch`). Exact Google AI Pro vs. Ultra tier
-   identification is not required and never claimed. **CLI limitation:** the exact field
-   names emitted by real `agy usage --json` have not yet been observed in Stage 0; if the
-   official CLI does not emit a reliable personal-vs-Team discriminator, KnowQuarry cannot
-   establish personal billing from CLI output alone and fails closed.
+   overage/AI-credit/extra-usage/paid-usage/hosted-domain indicator or active switch
+   (including `is_managed=true`, `aiCreditsEnabled=true`, `overages="on"`,
+   `overages_disabled=false`, `extra_usage="on"`, `paid_usage=true`, `hosted_domain`),
+   and any unrecognized or contradictory plan/account/tier/billing metadata field
+   (including `planName="Premium"` and generic `"Google AI"`). Requires **both**
+   `"Gemini Models"` containing `gemini-weekly` + `gemini-5h` buckets **and** an explicit
+   active personal-plan field directly on `command.data`: quota buckets alone (shared with
+   Workspace Gemini Team per Google's docs), subscription upgrade offers / marketing text
+   (`upgrade_plan`, `next_tier`, `upgrade: {product: ...}`), and nested quota-group fields
+   never establish personal billing and fail closed (`unknown` / `auth_mismatch`). Exact
+   Google AI Pro vs. Ultra tier identification is not required and never claimed. **CLI
+   limitation (deferred to Stage 0A):** Google does not document the JSON fields of
+   `agy usage --json`; the final evidence-backed billing rule (exact field path and
+   accepted values) is deferred until 0-inference Stage 0A diagnostics observe real CLI
+   output. If the official CLI does not emit a reliable personal-vs-Team discriminator,
+   KnowQuarry fails closed.
 5. **Dynamic first-party model catalog (`agy --no-server --settings <tmp> models`):**
    Accepts only first-party single-model Gemini slugs
    (`^(gemini-[a-z0-9._-]+)-(low|medium|high|xhigh|max)$`, excluding `Orchestrator` and
@@ -101,11 +109,14 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
 - **Allowlisted events, step types, keys, and strict JSON framing:** Only `init`,
   `step_update`, and `result` events, non-tool `step_type` values (`user_input`,
   `agent_response`, `checkpoint`), and allowlisted payload/envelope keys are permitted.
-  Duplicate JSON keys (such as repeated `"tools"`), flat/unwrapped events, `tool_calls`
-  or tool data beside the payload, unknown events or `step_type` values, mismatched
-  `conversation_id` across events, events following `result`, or `SUCCESS` results
-  carrying a non-empty `error` or unexpected `permission_mode` all fail closed. Untrusted
-  JSON payloads sent inside `<untrusted_input_json>` escape `<` as `\u003c`.
+  The documented `json_schema` object in `init` and `result` is accepted when it is a
+  JSON object matching the requested schema (and consistent between `init` and `result`);
+  non-object or mismatched `json_schema` fails closed. Duplicate JSON keys (such as
+  repeated `"tools"`), flat/unwrapped events, `tool_calls` or tool data beside the
+  payload, unknown events, step types, or payload keys, mismatched `conversation_id`
+  across events, events following `result`, or `SUCCESS` results carrying a non-empty
+  `error` or unexpected `permission_mode` all fail closed. Untrusted JSON payloads sent
+  inside `<untrusted_input_json>` escape `<` as `\u003c`.
 - **Fatal batch stop on safety and isolation-evidence failures:** For Antigravity,
   `FATAL_BATCH_ERRORS = {tool_use_detected, invalid_response, output_limit}` (alongside
   `provider_error`, `timeout`, `process_failed`, and all other non-result failures) pauses
@@ -132,8 +143,8 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
 
 | Category | Status |
 |---|---|
-| **Verified offline (documented fixtures + `FakeAgy`, zero live inference)** | Strict nested `stream-json` parser (`tests/fixtures/antigravity/documented_stream_events.json`), strict first-position `init` & contradictory-evidence rejection (`permission_mode`, MCP/hooks/plugins, `tool_calls`, duplicate JSON keys, mismatched `conversation_id`, post-result events), `<` payload escaping, single/batch/Ask (`answers.send` 6-arg `run_task`), fatal batch stop on every safety/isolation-evidence failure (`tool_use_detected`, `invalid_response`, `output_limit`, `provider_error`), exact `VERIFIED_VERSIONS` allowlist + pre/post-run executable/version change detection, full-envelope billing-route validation requiring positive personal-plan identification, preflight cancel/live-descendant cleanup/`--no-server` without macOS `PermissionError` masking, `UNAVAILABLE` gate across every surface (including `model_efforts`), Personal Tags coexistence, and unchanged `codex`/`claude-plan/1`/`claude-code` identities. **Fake-CLI results do NOT prove real `agy` behavior.** |
-| **Guarantees requiring real-CLI Stage 0 verification (currently BLOCKED)** | Actual `agy 1.6.2` wire format, exact `init` / `usage --json` field names, `IS-01` preventive tool containment (including uncovered built-in tools: `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`), `IS-02`–`IS-04` global hooks/MCP/rules/skills/plugins suppression & `--settings` nested-object precedence, `--json-schema` nullable `span` compatibility on `gemini-4-neon-medium`, and Linux/Windows minimal-env keyring access. |
-| **Provider and OS behavior that cannot be reliably guaranteed today** | Absence of provider-internal SSE retries (no documented off switch; KnowQuarry never retries or switches engines itself), absence of background CLI self-updates (detected via pre/post binary hash and `--version`, narrow TOCTOU window remains), `useG1Credits: false` override over account-level credit overages (cannot be proved non-destructively without exhausting quota with credits available), real Workspace Gemini Team `usage --json` shape without a Team account (and personal-vs-Team distinction if the official CLI omits a discriminator — KnowQuarry fails closed), server-side tools unreported in `stream-json`, already-reparented `setsid()` subprocess orphans on POSIX without OS cgroup/job containment, and ephemeral execution (`IS-05`: `agy` persists conversations locally under `~/.gemini/antigravity-cli/brain/`; disclosed before sending). |
+| **Verified offline (documented fixtures + `FakeAgy`, zero live inference)** | Strict nested `stream-json` parser (`tests/fixtures/antigravity/documented_stream_events.json`, including documented `json_schema` object validation in `init` and `result`), strict first-position `init` & contradictory-evidence rejection (`permission_mode`, MCP/hooks/plugins, `tool_calls`, duplicate JSON keys, mismatched `conversation_id`, post-result events), `<` payload escaping, single/batch/Ask (`answers.send` 6-arg `run_task`), fatal batch stop on every safety/isolation-evidence failure (`tool_use_detected`, `invalid_response`, `output_limit`, `provider_error`), exact `VERIFIED_VERSIONS` allowlist + pre/post-run executable/version change detection, full-envelope fail-closed billing-route checks rejecting upgrade/marketing text and quota-buckets-only replies, conservative unreaped-only process-group + live-descendant cancel/timeout cleanup without macOS `PermissionError` masking or post-reap PGID signaling, `UNAVAILABLE` gate across every surface (including `model_efforts`), Personal Tags coexistence, and unchanged `codex`/`claude-plan/1`/`claude-code`/YouTube behavior and identities. **Fake-CLI results do NOT prove real `agy` behavior.** |
+| **Guarantees requiring real-CLI Stage 0A / 0B verification (currently BLOCKED)** | Stage 0A (0-inference diagnostics): real `agy usage --json` field paths and personal-plan values to replace the provisional offline billing check. Stage 0B: actual `agy 1.6.2` wire format & `init` payload, `IS-01` preventive tool containment (including uncovered built-in tools: `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`), `IS-02`–`IS-04` global hooks/MCP/rules/skills/plugins suppression & `--settings` nested-object precedence, `--json-schema` nullable `span` compatibility on `gemini-4-neon-medium`, and Linux/Windows minimal-env keyring access. |
+| **Provider and OS behavior that cannot be reliably guaranteed today** | Absence of provider-internal SSE retries (no documented off switch; KnowQuarry never retries or switches engines itself), absence of background CLI self-updates (detected via pre/post binary hash and `--version`, narrow TOCTOU window remains), `useG1Credits: false` override over account-level credit overages (cannot be proved non-destructively without exhausting quota with credits available), real Workspace Gemini Team `usage --json` shape without a Team account (and personal-vs-Team distinction if the official CLI omits a discriminator — KnowQuarry fails closed), server-side tools unreported in `stream-json`, detached background children that close stdout/stderr and outlive a normally completed process or already-reparented `setsid()` orphans on POSIX without OS cgroup/job containment, and ephemeral execution (`IS-05`: `agy` persists conversations locally under `~/.gemini/antigravity-cli/brain/`; disclosed before sending). |
 
 [Antigravity FAQ](https://antigravity.google/docs/faq/) · [Headless CLI](https://antigravity.google/docs/cli/headless/) · [CLI reference](https://antigravity.google/docs/cli/reference/) · [Install & auth](https://antigravity.google/docs/install/?tab=cli) · [Offline acceptance plan](../evals/antigravity/acceptance-plan.md) · [Staged live protocol](../evals/antigravity/live-protocol.md)

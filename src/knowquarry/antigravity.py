@@ -22,8 +22,10 @@ Important safety and honesty boundaries (ADR 0009):
   and never retries or falls back itself.
 - Exact Google AI Pro vs. Ultra tier identification is not required and never claimed.
   Because Workspace Gemini Team accounts can share the same 5-hour and weekly Gemini
-  quota buckets, quota buckets alone never establish personal billing: ambiguous or
-  unclassified usage replies fail closed until real-CLI field names are confirmed.
+  quota buckets, quota buckets alone and subscription upgrade/marketing text never
+  establish personal billing: ambiguous or unclassified usage replies fail closed, and
+  the final evidence-backed billing rule is deferred until Stage 0A (0-inference
+  diagnostics) observes real `agy usage --json` output.
 """
 
 import hashlib
@@ -32,7 +34,6 @@ import os
 import re
 import selectors
 import shutil
-import signal
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -102,7 +103,17 @@ INIT_EMPTY_ONLY_KEYS = frozenset(
     }
 )
 ALLOWED_INIT_KEYS = (
-    frozenset({"cwd", "tools", "permission_mode", "model", "agent", "conversation_id"})
+    frozenset(
+        {
+            "cwd",
+            "tools",
+            "permission_mode",
+            "model",
+            "agent",
+            "conversation_id",
+            "json_schema",
+        }
+    )
     | INIT_EMPTY_ONLY_KEYS
 )
 ALLOWED_STEP_KEYS = frozenset(
@@ -128,17 +139,29 @@ ALLOWED_RESULT_KEYS = frozenset(
         "usage",
         "structured_output",
         "permission_mode",
+        "json_schema",
     }
 )
 TOOL_KEY_FRAGMENTS = ("tool", "subagent", "function_call", "functioncall")
 
+# Provisional offline allowlist for active personal-plan values. Generic product names
+# (such as "Google AI") and upgrade/marketing offers are excluded; the final exact field
+# path and accepted values are deferred until Stage 0A observes real `agy usage --json`.
+ACTIVE_PLAN_KEYS = frozenset(
+    {
+        "plan",
+        "plan_tier",
+        "plan_type",
+        "account_type",
+        "subscription_type",
+    }
+)
 PERSONAL_PLAN_VALUES = frozenset(
     {
         "personal",
         "consumer",
         "individual",
         "google_ai_plan",
-        "google ai",
         "google ai pro",
         "google ai ultra",
         "google one",
@@ -147,6 +170,18 @@ PERSONAL_PLAN_VALUES = frozenset(
     }
 )
 DISABLED_FLAG_VALUES = frozenset({"", "false", "off", "disabled", "none", "no", "0"})
+ENABLED_FLAG_VALUES = frozenset({"true", "on", "enabled", "yes", "1"})
+UPGRADE_OR_MARKETING_FRAGMENTS = (
+    "upgrade",
+    "upsell",
+    "promo",
+    "offer",
+    "marketing",
+    "nexttier",
+    "nextplan",
+    "recommendedplan",
+    "availableplan",
+)
 PLAN_METADATA_KEYS = frozenset(
     {
         "plan",
@@ -191,6 +226,9 @@ PLAN_KEY_FRAGMENTS = (
 FORBIDDEN_SWITCH_FRAGMENTS = (
     "overage",
     "credit",
+    "extrausage",
+    "paidusage",
+    "hosteddomain",
     "payg",
     "payasyougo",
     "enterprise",
@@ -205,7 +243,7 @@ FORBIDDEN_SWITCH_FRAGMENTS = (
     "education",
     "school",
 )
-FORBIDDEN_SWITCH_EXACT_KEYS = frozenset({"org", "orgid", "orgname", "edu"})
+FORBIDDEN_SWITCH_EXACT_KEYS = frozenset({"org", "orgid", "orgname", "edu", "hd"})
 API_OR_CLOUD_KEY_FRAGMENTS = (
     "apikey",
     "modelprovider",
@@ -596,13 +634,8 @@ def _run_preflight(
             finished = True
             return returncode, bytes(stdout), bytes(stderr)
         finally:
-            if not finished:
+            if not finished and process.returncode is None:
                 terminate_process_group(process)
-            else:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
 
 
 def _version_string(
@@ -707,93 +740,146 @@ def _is_disabled_value(value) -> bool:
     return isinstance(value, str) and value.strip().lower() in DISABLED_FLAG_VALUES
 
 
-def _inspect_usage_value(value, *, key_name: str = "") -> tuple[str | None, bool]:
-    """Inspect the full usage JSON tree.
+def _is_enabled_value(value) -> bool:
+    if value is True:
+        return True
+    if type(value) in (int, float) and value == 1:
+        return True
+    return isinstance(value, str) and value.strip().lower() in ENABLED_FLAG_VALUES
 
-    Returns `(rejection_state, has_positive_personal_plan)`.
-    Never short-circuits on a positive personal-plan match: every field in the
-    entire envelope must be free of API/cloud, business/team/workspace/managed,
-    overage/credit, or unknown/contradictory plan indicators.
+
+def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
+    """Recursively reject API/cloud, non-personal, overage, domain, or contradictory fields.
+
+    This scanner performs negative/contradiction checks only and NEVER infers a positive
+    personal plan from nested objects, quota groups, or upgrade/marketing offers.
     """
     norm_key = _normalize_key(key_name)
     is_api_key = bool(norm_key) and any(
         frag in norm_key for frag in API_OR_CLOUD_KEY_FRAGMENTS
     )
+    is_upgrade_key = bool(norm_key) and any(
+        frag in norm_key for frag in UPGRADE_OR_MARKETING_FRAGMENTS
+    )
     is_switch_key = bool(norm_key) and (
         norm_key in FORBIDDEN_SWITCH_EXACT_KEYS
         or any(frag in norm_key for frag in FORBIDDEN_SWITCH_FRAGMENTS)
     )
-    is_plan_key = bool(norm_key) and (
-        norm_key in PLAN_METADATA_KEYS
-        or any(frag in norm_key for frag in PLAN_KEY_FRAGMENTS)
+    is_plan_key = (
+        bool(norm_key)
+        and not is_upgrade_key
+        and (
+            norm_key in PLAN_METADATA_KEYS
+            or any(frag in norm_key for frag in PLAN_KEY_FRAGMENTS)
+        )
     )
 
     if is_api_key and not _is_disabled_value(value):
-        return "api_or_cloud", False
+        return "api_or_cloud"
 
     if is_switch_key:
+        if "disabled" in norm_key:
+            # Double-negative key such as `overages_disabled: false` means overages are ON.
+            if value is None or _is_enabled_value(value):
+                return None
+            return "other_plan"
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
-                return "api_or_cloud", False
+                return "api_or_cloud"
             if value.strip().lower() in DISABLED_FLAG_VALUES:
-                return None, False
-            return "other_plan", False
+                return None
+            return "other_plan"
         if _is_disabled_value(value):
-            return None, False
+            return None
         if isinstance(value, (dict, list)):
-            nested_problem, _ = _inspect_usage_value(value)
+            nested_problem = _inspect_usage_value(value)
             if nested_problem == "api_or_cloud":
-                return "api_or_cloud", False
-        return "other_plan", False
+                return "api_or_cloud"
+        return "other_plan"
+
+    if is_upgrade_key:
+        # Upgrade offers / marketing containers never grant personal-plan status;
+        # still scan inside them for explicit API/cloud or business/team signals.
+        if isinstance(value, str):
+            if API_OR_CLOUD_STATUS.search(value):
+                return "api_or_cloud"
+            if OTHER_PLAN_USAGE.search(value):
+                return "other_plan"
+            return None
+        if isinstance(value, dict):
+            for sub_key, sub_val in value.items():
+                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
+                if nested_problem is not None:
+                    return nested_problem
+            return None
+        if isinstance(value, list):
+            for item in value:
+                nested_problem = _inspect_usage_value(item)
+                if nested_problem is not None:
+                    return nested_problem
+            return None
+        return None
 
     if is_plan_key:
         if value is None:
-            return None, False
+            return None
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
-                return "api_or_cloud", False
+                return "api_or_cloud"
             if OTHER_PLAN_USAGE.search(value):
-                return "other_plan", False
+                return "other_plan"
             cleaned = " ".join(value.strip().lower().split())
             if not cleaned:
-                return None, False
+                return None
             if cleaned in PERSONAL_PLAN_VALUES:
-                return None, True
-            return "other_plan", False
+                return None
+            return "other_plan"
         if isinstance(value, dict):
             for sub_key, sub_val in value.items():
-                nested_problem, _ = _inspect_usage_value(sub_val, key_name=str(sub_key))
+                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
                 if nested_problem == "api_or_cloud":
-                    return "api_or_cloud", False
-            return "other_plan", False
-        return "other_plan", False
+                    return "api_or_cloud"
+            return "other_plan"
+        return "other_plan"
 
     if isinstance(value, str):
         if API_OR_CLOUD_STATUS.search(value):
-            return "api_or_cloud", False
+            return "api_or_cloud"
         if OTHER_PLAN_USAGE.search(value):
-            return "other_plan", False
-        return None, False
+            return "other_plan"
+        return None
 
     if isinstance(value, dict):
-        has_personal = False
         for sub_key, sub_val in value.items():
-            problem, personal = _inspect_usage_value(sub_val, key_name=str(sub_key))
+            problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
             if problem is not None:
-                return problem, False
-            has_personal = has_personal or personal
-        return None, has_personal
+                return problem
+        return None
 
     if isinstance(value, list):
-        has_personal = False
         for item in value:
-            problem, personal = _inspect_usage_value(item)
+            problem = _inspect_usage_value(item)
             if problem is not None:
-                return problem, False
-            has_personal = has_personal or personal
-        return None, has_personal
+                return problem
+        return None
 
-    return None, False
+    return None
+
+
+def _has_active_personal_plan(data: dict) -> bool:
+    """True only when `command.data` directly carries an exact active personal-plan key.
+
+    Never reads nested objects, quota groups, upgrade offers, or marketing text.
+    The final exact path and values will be locked after Stage 0A observes real output.
+    """
+    for key in ACTIVE_PLAN_KEYS:
+        value = data.get(key)
+        if not isinstance(value, str):
+            continue
+        cleaned = " ".join(value.strip().lower().split())
+        if cleaned in PERSONAL_PLAN_VALUES:
+            return True
+    return False
 
 
 def _group_name(group: dict) -> str:
@@ -837,18 +923,19 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     if not isinstance(groups, list):
         return "unknown"
     # Inspect the ENTIRE envelope (not only `command.data`) so top-level or command-level
-    # managed/workspace/team/overage/billing fields cannot evade validation.
-    problem, has_personal_plan = _inspect_usage_value(envelope)
-    if problem is not None:
+    # managed/workspace/team/domain/overage/billing fields cannot evade validation.
+    if problem := _inspect_usage_value(envelope):
         return problem
+    has_personal_plan = _has_active_personal_plan(data)
     for group in groups:
         if not isinstance(group, dict):
             continue
         if _group_name(group).lower() == "gemini models":
             buckets = _extract_bucket_ids(group)
             if "gemini-weekly" in buckets and "gemini-5h" in buckets:
-                # Quota buckets alone do NOT distinguish personal plans from Workspace
-                # Gemini Team accounts; require positive personal-plan evidence (XIA-120 L4).
+                # Quota buckets alone (and upgrade/marketing text) do NOT distinguish
+                # personal plans from Workspace Gemini Team accounts; require an active
+                # personal-plan field at `command.data` (final rule deferred to Stage 0A).
                 return "google_ai_plan" if has_personal_plan else "unknown"
             if "gemini-weekly" in buckets:
                 return "other_plan"
@@ -1089,21 +1176,26 @@ def _has_tool_key_name(key: str) -> bool:
 
 
 def parse_stream(
-    raw: bytes, expected_slug: str, options: Options, record: RunDiagnostics
+    raw: bytes,
+    expected_slug: str,
+    options: Options,
+    record: RunDiagnostics,
+    expected_schema: dict | None = None,
 ) -> dict:
     """Parse documented `agy --output-format stream-json` NDJSON and fail closed.
 
     Official `agy` headless docs nest each event's payload under the key named by
     `"event"`:
-    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ...}}`
+    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ..., "json_schema": ...}}`
     - `{"event": "step_update", "step_update": {"step_type": ..., ...}}`
-    - `{"event": "result", "result": {"status": ..., "num_turns": ..., ...}}`
+    - `{"event": "result", "result": {"status": ..., "num_turns": ..., "json_schema": ..., ...}}`
 
     Flat/unwrapped payloads, duplicate JSON keys, unexpected top-level/nested keys,
-    contradictory permission modes (such as `"always-proceed"`), listed MCP servers,
-    hooks, or plugins, `tool_calls`, inconsistent conversation IDs, events following
-    `result`, unknown events, unknown step types, missing/non-first `init`, missing
-    `init.tools`/`init.agent`/`init.model`, or non-empty `init.tools` all fail closed.
+    contradictory permission modes (such as `"always-proceed"`), non-object or
+    mismatched `json_schema`, listed MCP servers, hooks, or plugins, `tool_calls`,
+    inconsistent conversation IDs, events following `result`, unknown events, unknown
+    step types, missing/non-first `init`, missing `init.tools`/`init.agent`/`init.model`,
+    or non-empty `init.tools` all fail closed.
 
     Note:
     - Post-execution detection of tool/subagent steps is output rejection only and
@@ -1126,6 +1218,7 @@ def parse_stream(
     duplicate_keys = False
     malformed = False
     seen_conversation_id: str | None = None
+    init_json_schema: dict | None = None
     result_payload: dict | None = None
 
     for line in raw.splitlines():
@@ -1225,6 +1318,14 @@ def parse_stream(
                 or perm_mode not in ALLOWED_PERMISSION_MODES
             ):
                 contradictory_evidence = True
+            if "json_schema" in payload:
+                reported_schema = payload["json_schema"]
+                if not isinstance(reported_schema, dict) or (
+                    expected_schema is not None and reported_schema != expected_schema
+                ):
+                    contradictory_evidence = True
+                else:
+                    init_json_schema = reported_schema
             for key, value in payload.items():
                 if key in INIT_EMPTY_ONLY_KEYS:
                     if value:
@@ -1262,13 +1363,19 @@ def parse_stream(
             for key, value in payload.items():
                 if _has_tool_key_name(key) and value:
                     tool_used = True
+                elif key not in ALLOWED_RESULT_KEYS:
+                    contradictory_evidence = True
                 elif key == "permission_mode":
                     if (
                         not isinstance(value, str)
                         or value not in ALLOWED_PERMISSION_MODES
                     ):
                         contradictory_evidence = True
-                elif key not in ALLOWED_RESULT_KEYS:
+                elif key == "json_schema" and (
+                    not isinstance(value, dict)
+                    or (expected_schema is not None and value != expected_schema)
+                    or (init_json_schema is not None and value != init_json_schema)
+                ):
                     contradictory_evidence = True
         event_index += 1
 
@@ -1525,7 +1632,7 @@ def run_task(
             b"",  # KnowQuarry holds no secret here. Account details are removed later.
             record,
         )
-        parsed = parse_stream(raw, slug, options, record)
+        parsed = parse_stream(raw, slug, options, record, expected_schema=schema_object)
         # Re-verify both binary fingerprint and reported version after execution to detect
         # silent self-updates between preflight and completion (XIA-120 L3).
         after_binary = _executable_fingerprint(executable)

@@ -284,6 +284,54 @@
         "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"duration_seconds\":1.0,\"num_turns\":1,\"structured_output\":{\"ok\":true}}}",
         "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"agent_response\"}}"
       ]
+    },
+    "clean_success_documented_with_json_schema": {
+      "description": "Documented structured-output stream (--json-schema) carrying json_schema object in both init and result; fails on 5eb9037, passes after B1 fix.",
+      "expected_model": "gemini-4-neon-medium",
+      "expected_schema": {
+        "type": "object",
+        "properties": {
+          "major": {"type": "integer"},
+          "minor": {"type": "integer"},
+          "patch": {"type": "integer"}
+        },
+        "required": ["major", "minor", "patch"]
+      },
+      "exit_code": 0,
+      "lines": [
+        "{\"event\":\"init\",\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"init\":{\"cwd\":\"/tmp/knowquarry-work\",\"tools\":[],\"permission_mode\":\"request-review\",\"model\":\"gemini-4-neon-medium\",\"agent\":\"knowquarry-no-tools\",\"json_schema\":{\"type\":\"object\",\"properties\":{\"major\":{\"type\":\"integer\"},\"minor\":{\"type\":\"integer\"},\"patch\":{\"type\":\"integer\"}},\"required\":[\"major\",\"minor\",\"patch\"]}}}",
+        "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}",
+        "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"{\\\"major\\\":2,\\\"minor\\\":14,\\\"patch\\\":3}\\n\",\"duration_seconds\":6.28,\"usage\":{\"input_tokens\":10302,\"output_tokens\":582,\"thinking_tokens\":551,\"cache_read_tokens\":8113,\"total_tokens\":10884}}}",
+        "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"status\":\"SUCCESS\",\"response\":\"{\\\"major\\\":2,\\\"minor\\\":14,\\\"patch\\\":3}\\n\",\"duration_seconds\":6.88,\"num_turns\":1,\"json_schema\":{\"type\":\"object\",\"properties\":{\"major\":{\"type\":\"integer\"},\"minor\":{\"type\":\"integer\"},\"patch\":{\"type\":\"integer\"}},\"required\":[\"major\",\"minor\",\"patch\"]},\"structured_output\":{\"major\":2,\"minor\":14,\"patch\":3},\"usage\":{\"input_tokens\":10418,\"output_tokens\":589,\"thinking_tokens\":551,\"cache_read_tokens\":8113,\"total_tokens\":11007}}}"
+      ]
+    },
+    "init_non_object_json_schema": {
+      "description": "B1/L9: non-object json_schema in init must fail closed.",
+      "expected_model": "gemini-4-neon-medium",
+      "exit_code": 0,
+      "lines": [
+        "{\"event\":\"init\",\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"init\":{\"cwd\":\"/tmp/knowquarry-work\",\"tools\":[],\"permission_mode\":\"request-review\",\"model\":\"gemini-4-neon-medium\",\"agent\":\"knowquarry-no-tools\",\"json_schema\":\"not-an-object\"}}",
+        "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"duration_seconds\":1.0,\"num_turns\":1,\"structured_output\":{\"ok\":true}}}"
+      ]
+    },
+    "mismatched_init_result_json_schema": {
+      "description": "B1/L9: init.json_schema differing from result.json_schema must fail closed.",
+      "expected_model": "gemini-4-neon-medium",
+      "exit_code": 0,
+      "lines": [
+        "{\"event\":\"init\",\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"init\":{\"cwd\":\"/tmp/knowquarry-work\",\"tools\":[],\"permission_mode\":\"request-review\",\"model\":\"gemini-4-neon-medium\",\"agent\":\"knowquarry-no-tools\",\"json_schema\":{\"type\":\"object\",\"required\":[\"a\"]}}}",
+        "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"duration_seconds\":1.0,\"num_turns\":1,\"json_schema\":{\"type\":\"object\",\"required\":[\"b\"]},\"structured_output\":{\"ok\":true}}}"
+      ]
+    },
+    "step_update_unknown_key": {
+      "description": "L9: unknown key inside step_update must fail closed.",
+      "expected_model": "gemini-4-neon-medium",
+      "exit_code": 0,
+      "lines": [
+        "{\"event\":\"init\",\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"init\":{\"cwd\":\"/tmp/knowquarry-work\",\"tools\":[],\"permission_mode\":\"request-review\",\"model\":\"gemini-4-neon-medium\",\"agent\":\"knowquarry-no-tools\"}}",
+        "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"unexpected_step_field\":true}}",
+        "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c3b66b04-872b-4fbe-a3a4-058a026ef20a\",\"status\":\"SUCCESS\",\"response\":\"{}\",\"duration_seconds\":1.0,\"num_turns\":1,\"structured_output\":{\"ok\":true}}}"
+      ]
     }
   }
 }

@@ -1203,13 +1203,14 @@ DOCUMENTED_FIXTURES = json.loads(
 )["cases"]
 
 
-def _replay_documented(case_name: str):
+def _replay_documented(case_name: str, *, expected_schema=...):
     case = DOCUMENTED_FIXTURES[case_name]
     raw = ("\n".join(case["lines"]) + "\n").encode("utf-8")
     options = antigravity.Options(MODEL, EFFORT)
     record = RunDiagnostics(exit_code=case["exit_code"])
+    schema = case.get("expected_schema") if expected_schema is ... else expected_schema
     return antigravity.parse_stream(
-        raw, case["expected_model"], options, record
+        raw, case["expected_model"], options, record, expected_schema=schema
     ), record
 
 
@@ -1227,6 +1228,29 @@ def test_documented_nested_stream_success_parses_verbatim():
         "cache_read_tokens": 8113,
         "total_tokens": 11007,
     }
+
+
+def test_documented_nested_stream_with_json_schema_parses_and_checks_match():
+    """B1 regression: fails on 5eb9037; accepts documented json_schema and rejects mismatch."""
+    output, record = _replay_documented("clean_success_documented_with_json_schema")
+    assert output == {"major": 2, "minor": 14, "patch": 3}
+    assert record.telemetry["turns"] == 1
+
+    # Also succeeds when parse_stream is called with 4 args (expected_schema=None)
+    # as long as init.json_schema and result.json_schema are consistent dicts.
+    output_no_expected, _ = _replay_documented(
+        "clean_success_documented_with_json_schema", expected_schema=None
+    )
+    assert output_no_expected == {"major": 2, "minor": 14, "patch": 3}
+
+    # Fails closed when expected_schema differs from what init/result echoed.
+    with pytest.raises(Failure) as caught:
+        _replay_documented(
+            "clean_success_documented_with_json_schema",
+            expected_schema={"type": "object", "required": ["other"]},
+        )
+    assert caught.value.code == ErrorCode.PROVIDER_ERROR
+    assert "contradictory" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -1273,6 +1297,13 @@ def test_documented_nested_stream_success_parses_verbatim():
         ("duplicate_json_tools_key", ErrorCode.INVALID_RESPONSE, "duplicate JSON keys"),
         ("mismatched_conversation_id", ErrorCode.PROVIDER_ERROR, "contradictory"),
         ("step_after_result", ErrorCode.PROVIDER_ERROR, "contradictory"),
+        ("init_non_object_json_schema", ErrorCode.PROVIDER_ERROR, "contradictory"),
+        (
+            "mismatched_init_result_json_schema",
+            ErrorCode.PROVIDER_ERROR,
+            "contradictory",
+        ),
+        ("step_update_unknown_key", ErrorCode.PROVIDER_ERROR, "contradictory"),
     ],
 )
 def test_documented_stream_negative_and_regression_cases_fail_closed(
@@ -1870,16 +1901,246 @@ def test_xia120_l7_escaped_session_child_cleanup_and_cancel_not_masked(
     assert time.monotonic() - started < 3.0
     assert fake.sent == []
 
-    # Case 3: Detached same-group child closing stdout/stderr is killed after a successful exit 0 run.
-    fake.reset()
-    detached_marker = tmp_path / "detached-same-group-survived"
-    fake.set(spawn_detached_same_group=str(detached_marker))
-    published = run_note(root, ids[2])
+
+def test_xia120_b1_json_schema_in_init_and_result_validated_end_to_end(
+    fake, unlocked, library
+):
+    """B1: FakeAgy emits json_schema by default; mismatched or non-object schemas fail closed."""
+    root, ids = library
+    published = run_note(root, ids[0])
     assert published.runtime == "antigravity"
-    time.sleep(0.6)
-    assert not detached_marker.exists(), (
-        "detached same-group child survived normal exit"
+    assert fake.sent[-1]["schema"] == antigravity.RESPONSE_SCHEMA
+
+    for bad_problem in (
+        {"init_event": {"json_schema": {"type": "object", "required": ["other"]}}},
+        {
+            "result_overrides": {
+                "json_schema": {"type": "object", "required": ["other"]}
+            }
+        },
+        {"init_event": {"json_schema": "not-an-object"}},
+        {"init_event": {"json_schema": None}},
+        {"result_overrides": {"json_schema": ["not", "an", "object"]}},
+    ):
+        before = len(fake.sent)
+        fake.reset()
+        fake.set(problems=[bad_problem, {}, {}])
+        reviewed = batch.review(root, ids[1:], SETTINGS, policy=Policy.MISSING)
+        paused = batch.run(root, reviewed, authorized=True)
+        assert paused.state is BatchState.PAUSED
+        assert paused.code == ErrorCode.PROVIDER_ERROR
+        assert len(fake.sent) == before + 1
+        assert [item.state for item in paused.items] == [
+            ItemState.FAILED,
+            ItemState.PENDING,
+        ]
+        batch.discard(root, paused)
+
+
+def test_xia120_b2_cleanup_never_signals_reaped_or_unrelated_process_group(
+    fake, unlocked, library, tmp_path, monkeypatch
+):
+    """B2: Never signal a reaped PID/PGID or run post-reap killpg on normal exit."""
+    import os
+    import subprocess
+    import sys
+
+    from knowquarry import runtime
+
+    # 1. terminate_process_group given an already-reaped process whose PID belongs to an
+    # unrelated session MUST NOT signal that unrelated group.
+    unrelated = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
+    try:
+
+        class ReapedStandIn:
+            pid = unrelated.pid
+            returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        runtime.terminate_process_group(ReapedStandIn())
+        time.sleep(0.1)
+        assert unrelated.poll() is None, (
+            "terminate_process_group killed an unrelated group"
+        )
+    finally:
+        unrelated.kill()
+        unrelated.wait(timeout=5)
+
+    # 2. Normal exit of run_process and _run_preflight MUST NOT invoke os.killpg.
+    killpg_calls = []
+    real_killpg = os.killpg
+
+    def spy_killpg(pgid, sig):
+        killpg_calls.append((pgid, sig))
+        return real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", spy_killpg)
+    root, ids = library
+    published = run_note(root, ids[0])
+    assert published.runtime == "antigravity"
+    assert killpg_calls == [], (
+        f"Unexpected post-reap killpg on normal exit: {killpg_calls}"
+    )
+
+    # 3. Normal exit of shared run_process preserves Codex/Claude/YouTube behavior:
+    # a detached child closing stdio finishes its work without a post-reap killpg.
+    marker = tmp_path / "normal-exit-child-done"
+    parent_script = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', "
+        "\"import sys, time; from pathlib import Path; time.sleep(0.25); Path(sys.argv[1]).write_text('ok')\", "
+        "sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+    )
+    record = RunDiagnostics()
+    runtime.run_process(
+        "NormalExitCheck",
+        [sys.executable, "-c", parent_script, str(marker)],
+        b"",
+        10,
+        {"PATH": os.defpath},
+        tmp_path,
+        b"",
+        record,
+    )
+    assert record.exit_code == 0
+    assert killpg_calls == []
+    deadline = time.monotonic() + 2.0
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.exists(), "normal-exit background child was unexpectedly killed"
+
+
+@pytest.mark.parametrize(
+    ("mutator", "expected_login"),
+    [
+        # Upgrade offers / marketing text MUST NOT count as an active personal plan.
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p["command"]["data"].__setitem__("upgrade_plan", "Google AI Ultra"),
+            ),
+            "unknown",
+        ),
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p["command"]["data"].__setitem__("next_tier", "Google AI Ultra"),
+            ),
+            "unknown",
+        ),
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p["command"]["data"].__setitem__(
+                    "upgrade", {"product": "Google AI Pro"}
+                ),
+            ),
+            "unknown",
+        ),
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p.__setitem__("upgrade", {"product": "Google AI Pro"}),
+            ),
+            "unknown",
+        ),
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p["command"]["data"].__setitem__(
+                    "marketing_banner", "Upgrade to Google AI Ultra"
+                ),
+            ),
+            "unknown",
+        ),
+        # Nested plan inside a quota group or outside command.data does not prove personal plan.
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p["command"]["data"]["groups"][1].__setitem__("plan", "personal"),
+            ),
+            "unknown",
+        ),
+        (
+            lambda p: (
+                p["command"]["data"].pop("plan", None),
+                p.__setitem__("plan", "personal"),
+            ),
+            "unknown",
+        ),
+        # Generic product name "Google AI" is rejected.
+        (
+            lambda p: p["command"]["data"].__setitem__("plan", "Google AI"),
+            "other_plan",
+        ),
+        # Disqualifying signals alongside an active personal plan must still fail closed.
+        (
+            lambda p: p["command"]["data"].__setitem__("overages_disabled", False),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__("extra_usage", "on"),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__("paid_usage", True),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__(
+                "hosted_domain", "corp.example.com"
+            ),
+            "other_plan",
+        ),
+        (
+            lambda p: p.__setitem__("hosted_domain", "corp.example.com"),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__("hd", "corp.example.com"),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__(
+                "upgrade", {"modelProvider": "gemini"}
+            ),
+            "api_or_cloud",
+        ),
+    ],
+)
+def test_xia120_billing_rejects_upgrade_offers_marketing_and_non_active_plan_fields(
+    fake, unlocked, library, mutator, expected_login
+):
+    """Issue 3: Upgrade offers, marketing text, generic names, and company domains fail closed."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    mutator(payload)
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == expected_login
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+
+def test_xia120_billing_allows_explicit_overages_disabled_true_with_personal_plan(
+    fake, unlocked, library
+):
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"]["overages_disabled"] = True
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "google_ai_plan"
+    published = run_note(root, ids[0])
+    assert published.runtime == "antigravity"
 
 
 def test_xia120_untrusted_payload_escapes_closing_delimiter_and_preserves_json(

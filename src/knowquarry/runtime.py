@@ -274,12 +274,16 @@ def _descendant_pids(root_pid: int) -> tuple[set[int], set[int]]:
 
 
 def terminate_process_group(process: subprocess.Popen) -> None:
-    """Best-effort SIGKILL of `process`, its process group, and live descendants.
+    """Best-effort SIGKILL of an unreaped `process`, its group, and live descendants.
 
-    Never raises ProcessLookupError or PermissionError (which macOS can return
-    from `killpg` on an exited session leader), so callers preserve `CANCELLED`
-    or `TIMEOUT` errors cleanly.
+    Returns immediately if `process` was already reaped (`returncode is not None`),
+    so KnowQuarry never signals a PID/PGID that the OS could have reassigned to an
+    unrelated program. Never raises ProcessLookupError or PermissionError (which
+    macOS can return from `killpg` on an exited session leader), so callers preserve
+    `CANCELLED` or `TIMEOUT` errors cleanly.
     """
+    if process.returncode is not None:
+        return
     descendants, own_groups = _descendant_pids(process.pid)
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -295,11 +299,10 @@ def terminate_process_group(process: subprocess.Popen) -> None:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-    if process.poll() is None:
-        try:
-            process.kill()
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+    try:
+        os.kill(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -401,15 +404,12 @@ def run_process(
                     label, ErrorCode.TIMEOUT, "Runtime timeout."
                 ) from None
             finally:
-                # Kill the process group and any live descendants on abnormal exit,
-                # and reap same-group survivors that closed stdout/stderr on normal exit.
-                if not finished:
+                # Only signal while `process` is still unreaped (`returncode is None`),
+                # so we never signal a PID/PGID that the OS could have reassigned after
+                # normal exit. Background children that closed stdout/stderr and outlived
+                # a completed process are intentionally left alone (POSIX safety limit).
+                if not finished and process.returncode is None:
                     terminate_process_group(process)
-                else:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
 
 
 def runtime_version(argv, environment, cwd):

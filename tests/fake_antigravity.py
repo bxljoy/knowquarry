@@ -230,15 +230,6 @@ if "--input-format" in args and "--output-format" in args:
         code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
         subprocess.Popen([sys.executable, "-c", code, call_cfg["spawn_grandchild"]])
 
-    if call_cfg["spawn_detached_same_group"]:
-        code = "import sys,time;from pathlib import Path;time.sleep(0.4);Path(sys.argv[1]).touch()"
-        subprocess.Popen(
-            [sys.executable, "-c", code, call_cfg["spawn_detached_same_group"]],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
     if call_cfg["version_after_stream"]:
         state["version"] = call_cfg["version_after_stream"]
         (here / "state.json").write_text(json.dumps(state))
@@ -295,6 +286,8 @@ if "--input-format" in args and "--output-format" in args:
             "agent": flag("--agent"),
             "model": flag("--model"),
         }}
+        if schema_data is not None:
+            init_payload["json_schema"] = schema_data
         if isinstance(call_cfg["init_event"], dict):
             for k, v in call_cfg["init_event"].items():
                 if v == {delete!r}:
@@ -383,6 +376,8 @@ if "--input-format" in args and "--output-format" in args:
             }},
             "structured_output": answer,
         }}
+        if schema_data is not None:
+            result_payload["json_schema"] = schema_data
         if isinstance(call_cfg["result_overrides"], dict):
             for k, v in call_cfg["result_overrides"].items():
                 if v == {delete!r}:
@@ -433,7 +428,6 @@ def _default_state() -> dict:
         "exit_code": 0,
         "seconds": 0,
         "spawn_grandchild": None,
-        "spawn_detached_same_group": None,
         "answer": UNSET,
         "problems": [],
     }

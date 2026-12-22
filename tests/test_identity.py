@@ -58,12 +58,18 @@ RELEASED = {
 # active (zero published Antigravity notes exist). Prior `codex`, `claude-plan/1`, and
 # `claude-code` identities and fingerprints remain byte-identical. Previous fingerprint:
 # 35b315f6…6d120ea.
+# 2026-12-22, XIA-120 corrective revision (PR #69 review): accepted documented
+# `json_schema` object in `init` and `result` (matching `expected_schema`, B1),
+# removed unsafe post-reap `killpg` cleanup (B2), and narrowed provisional billing
+# matching to reject upgrade/marketing text (deferred to Stage 0A). Still unreleased
+# behind `UNAVAILABLE`; prior `codex`, `claude-plan/1`, and `claude-code` identities
+# and fingerprints remain byte-identical. Previous fingerprint: 016adfa8…d0eb22.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "016adfa8c26916efc23bc0986137f604f394a31716c413a18274d55b08d0eb22",
+    "antigravity/1": "d6483de77eecb62f579571d72328fe7c01bbc66dd6ac1e92fe987eecc05e6482",
 }
 
 
