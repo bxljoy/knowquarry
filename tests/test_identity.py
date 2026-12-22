@@ -6,11 +6,13 @@ result is edited, so that keeping or replacing the identity is always a decision
 
 import inspect
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
 from knowquarry import (
     analysis,
+    antigravity,
     archive,
     claude_code,
     claude_plan,
@@ -36,18 +38,26 @@ RELEASED = {
 # tests/test_runtime_golden.py replays the pre-refactor requests, results, errors and
 # cache keys of both engines and finds them unchanged. Previous fingerprints:
 # codex eb0e8fd9…a4f864, claude-plan/1 8040821f…a6c151c.
+# 2026-12-22, XIA-109: initial Antigravity adapter contract (`antigravity/1`) frozen
+# behind the `UNAVAILABLE` gate per ADR 0009. Prior `codex`, `claude-plan/1`, and
+# `claude-code` identities and fingerprints are untouched.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
+    "antigravity/1": "6a81b677a696092eb596f2615d57962465ed2102861376332102b3ba58be11d7",
 }
 
 
 def execution(adapter):
     """The code every request runs through, notes included (XIA-100): the note wrapper,
     the task call, the one execution path, request preparation and answer parsing."""
-    parse = claude_code.read_result if adapter is claude_plan else codex.parse_events
+    parse = {
+        claude_plan: claude_code.read_result,
+        codex: codex.parse_events,
+        antigravity: antigravity.parse_stream,
+    }[adapter]
     return [
         inspect.getsource(adapter.call),
         inspect.getsource(adapter.run_task),
@@ -58,6 +68,23 @@ def execution(adapter):
 
 def contract(adapter):
     """Everything an adapter decides about a request that can change its answer."""
+    if adapter is antigravity:
+        return [
+            adapter.RULES,
+            adapter.TASK_RULES,
+            adapter.RESPONSE_SCHEMA,
+            adapter.AGENT_NAME,
+            adapter.NO_TOOL_AGENT_BODY,
+            adapter.Options("gemini-4-neon", "medium").argv(
+                "agy", "SCHEMA", "SETTINGS", "gemini-4-neon-medium", 600
+            ),
+            adapter.transient_settings(Path("WORK")),
+            inspect.getsource(adapter.write_no_tool_agent),
+            inspect.getsource(adapter.environment_for),
+            inspect.getsource(adapter.analyze),
+            inspect.getsource(adapter._stream_input),
+            *execution(adapter),
+        ]
     if adapter is claude_plan:
         return [
             adapter.RULES,
@@ -91,7 +118,7 @@ def contract(adapter):
     ]
 
 
-@pytest.mark.parametrize("adapter", [codex, claude_plan])
+@pytest.mark.parametrize("adapter", [codex, claude_plan, antigravity])
 def test_a_changed_contract_needs_an_identity_decision(adapter):
     found = archive.digest(archive.encode(contract(adapter)))
     assert adapter.IDENTITY in CONTRACTS, "Record the new identity in CONTRACTS."

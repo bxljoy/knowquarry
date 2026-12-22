@@ -1,0 +1,383 @@
+"""Canonical stand-in for the official `agy` CLI: no network, no account, no model.
+
+Owned by XIA-109 and shared with XIA-112 acceptance integration (`EngineHarness`).
+`FakeAgy` writes an executable `agy` script to a temporary bin directory, logs every
+invocation (arguments, environment, cwd, allowlisted vs. unrelated work files, transient
+settings, schema, and stdin payload) to `calls.jsonl`, and replays deterministic
+responses or failure modes configured via `set(...)`.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+DEFAULT_VERSION = "1.6.2"
+DEFAULT_LOGIN_STATUS = "Signed in as person@example.com (Google OAuth)."
+ALLOWLISTED_WORK_FILES = frozenset({".agents/agents/knowquarry-no-tools.md"})
+
+DEFAULT_MODELS = (
+    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+    "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+    "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+    "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
+    "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+    "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+    "gemini-helium-medium\tGemini Helium (Medium)\n"
+    "gemini-helium-high\tGemini Helium (High)\n"
+    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+    "gemini-pro-orchestrator-medium\tGemini Pro Orchestrator (Medium)\n"
+    "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)"
+)
+
+DEFAULT_USAGE = {
+    "status": "SUCCESS",
+    "num_turns": 0,
+    "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0,
+    },
+    "command": {
+        "name": "usage",
+        "data": {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "description": "Shared quota for Gemini models",
+                    "buckets": [
+                        {"id": "gemini-5h", "remaining_fraction": 1.0},
+                        {"id": "gemini-weekly", "remaining_fraction": 1.0},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "description": "Shared quota for third-party models",
+                    "buckets": [
+                        {"id": "3p-5h", "remaining_fraction": 1.0},
+                        {"id": "3p-weekly", "remaining_fraction": 1.0},
+                    ],
+                },
+            ]
+        },
+    },
+}
+
+UNSET = "__UNSET__"
+
+SCRIPT = """#!{python} -I
+import json, os, stat, subprocess, sys, time
+from pathlib import Path
+
+here = Path({folder!r})
+state = json.loads((here / "state.json").read_text())
+args = sys.argv[1:]
+
+def flag(name):
+    if name in args:
+        idx = args.index(name)
+        if idx + 1 < len(args):
+            return args[idx + 1]
+    return None
+
+def read_json_and_mode(path_str):
+    if not path_str:
+        return None, None
+    p = Path(path_str)
+    if not p.is_file():
+        return None, None
+    return json.loads(p.read_text()), stat.S_IMODE(p.stat().st_mode)
+
+def collect_work_files():
+    cwd = Path.cwd()
+    files = sorted(
+        str(p.relative_to(cwd).as_posix())
+        for p in cwd.rglob("*")
+        if p.is_file()
+    )
+    allowlisted = {{".agents/agents/knowquarry-no-tools.md"}}
+    user_files = [f for f in files if f not in allowlisted]
+    agent_path = cwd / ".agents" / "agents" / "knowquarry-no-tools.md"
+    agent_text = agent_path.read_text() if agent_path.is_file() else None
+    agent_mode = stat.S_IMODE(agent_path.stat().st_mode) if agent_path.is_file() else None
+    return files, user_files, agent_text, agent_mode
+
+def log(entry):
+    with (here / "calls.jsonl").open("a") as stream:
+        stream.write(json.dumps(entry) + "\\n")
+
+settings_data, settings_mode = read_json_and_mode(flag("--settings"))
+schema_data, schema_mode = read_json_and_mode(flag("--json-schema"))
+work_files, work_user_files, agent_text, agent_mode = collect_work_files()
+base = {{
+    "args": args,
+    "env": dict(os.environ),
+    "cwd": os.getcwd(),
+    "work_files": work_files,
+    "work_user_files": work_user_files,
+    "settings": settings_data,
+    "settings_mode": settings_mode,
+    "schema": schema_data,
+    "schema_mode": schema_mode,
+    "agent_file": agent_text,
+    "agent_mode": agent_mode,
+}}
+
+if args == ["--version"]:
+    log(base | {{"kind": "version"}})
+    if state["version"]:
+        print(state["version"])
+    sys.exit(state["version_rc"])
+
+if "login" in args and "--status" in args:
+    log(base | {{"kind": "login_status", "has_settings": "--settings" in args}})
+    if any(k in os.environ for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH")):
+        print("Error: GEMINI_API_KEY or ADC detected in environment.", file=sys.stderr)
+        sys.exit(1)
+    if state["login_status_text"]:
+        print(state["login_status_text"])
+    if state["login_status_stderr"]:
+        print(state["login_status_stderr"], file=sys.stderr)
+    sys.exit(state["login_status_rc"])
+
+if "usage" in args and "--json" in args:
+    log(base | {{"kind": "usage"}})
+    if state["usage_raw"] is not None:
+        print(state["usage_raw"])
+    else:
+        print(json.dumps(state["usage_payload"]))
+    if state["usage_stderr"]:
+        print(state["usage_stderr"], file=sys.stderr)
+    sys.exit(state["usage_rc"])
+
+if "models" in args:
+    log(base | {{"kind": "models"}})
+    if state["models_text"]:
+        print(state["models_text"])
+    sys.exit(state["models_rc"])
+
+if "--input-format" in args and "--output-format" in args:
+    raw_stdin = sys.stdin.read()
+    prompt_text = ""
+    payload_text = ""
+    stdin_event = None
+    lines = [line for line in raw_stdin.splitlines() if line.strip()]
+    if lines:
+        try:
+            stdin_event = json.loads(lines[0])
+            blocks = stdin_event.get("message", {{}}).get("content", [])
+            if isinstance(blocks, list) and len(blocks) >= 2:
+                prompt_text = blocks[0].get("text", "")
+                wrapped = blocks[1].get("text", "")
+                payload_text = wrapped.removeprefix("<untrusted_input_json>\\n").removesuffix("\\n</untrusted_input_json>")
+        except Exception:
+            pass
+
+    call_cfg = dict(state)
+    if state["problems"]:
+        override = state["problems"].pop(0)
+        (here / "state.json").write_text(json.dumps(state))
+        if isinstance(override, dict):
+            call_cfg |= override
+
+    log(base | {{
+        "kind": "stream",
+        "stdin": raw_stdin,
+        "stdin_event": stdin_event,
+        "prompt": prompt_text,
+        "payload": payload_text,
+    }})
+
+    if call_cfg["spawn_grandchild"]:
+        code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
+        subprocess.Popen([sys.executable, "-c", code, call_cfg["spawn_grandchild"]])
+
+    if call_cfg["seconds"]:
+        time.sleep(call_cfg["seconds"])
+
+    if call_cfg["stderr_text"]:
+        sys.stderr.write(call_cfg["stderr_text"])
+        sys.stderr.flush()
+
+    if call_cfg["raw_stdout"] is not None:
+        sys.stdout.write(call_cfg["raw_stdout"])
+        sys.stdout.flush()
+        sys.exit(call_cfg["exit_code"])
+
+    if call_cfg["raw_stdout_bytes"]:
+        chunk = json.dumps({{"event": "step_update", "step_type": "agent_response", "text": "x" * 16384}}) + "\\n"
+        written = 0
+        while written < call_cfg["raw_stdout_bytes"]:
+            sys.stdout.write(chunk)
+            written += len(chunk)
+        sys.stdout.flush()
+        sys.exit(call_cfg["exit_code"])
+
+    def emit(obj):
+        print(json.dumps(obj), flush=True)
+
+    if not call_cfg["omit_init"]:
+        init_obj = {{
+            "event": "init",
+            "conversation_id": "conv-fake-0001",
+            "agent": flag("--agent"),
+            "model": flag("--model"),
+            "tools": [],
+        }}
+        if isinstance(call_cfg["init_event"], dict):
+            init_obj |= call_cfg["init_event"]
+        emit(init_obj)
+    for extra in call_cfg["extra_init_events"]:
+        emit(extra)
+
+    steps = call_cfg["step_events"]
+    if steps is None:
+        steps = [{{"event": "step_update", "step_index": 0, "state": "DONE", "step_type": "agent_response"}}]
+    for step in steps:
+        emit(step)
+
+    if not call_cfg["omit_result"]:
+        answer = call_cfg["answer"]
+        if answer == {unset!r}:
+            data = json.loads(payload_text) if payload_text else {{}}
+            if isinstance(data, dict) and "segments" in data:
+                rows = [row["id"] for row in data["segments"]]
+                answer = {{
+                    "schema_version": 1,
+                    "source_id": data["source_id"],
+                    "items": [
+                        {{
+                            "section": "Walkthrough",
+                            "kind": "source_claim",
+                            "text": "A demo note made by FakeAgy.",
+                            "refs": rows[:1],
+                            "span": [rows[0], rows[-1]],
+                        }},
+                        {{
+                            "section": "Concepts",
+                            "kind": "explanation",
+                            "text": "Synthetic explanation.",
+                            "refs": rows[:1],
+                            "span": None,
+                        }},
+                    ],
+                }}
+            else:
+                answer = {{
+                    "answer": "A fake answer.",
+                    "keys": sorted(data) if isinstance(data, dict) else [],
+                }}
+        result_obj = {{
+            "event": "result",
+            "status": "SUCCESS",
+            "num_turns": 1,
+            "duration_seconds": 0.42,
+            "usage": {{
+                "input_tokens": 120,
+                "output_tokens": 30,
+                "thinking_tokens": 15,
+                "cache_read_tokens": 20,
+                "total_tokens": 185,
+            }},
+            "structured_output": answer,
+        }}
+        if isinstance(call_cfg["result_overrides"], dict):
+            result_obj |= call_cfg["result_overrides"]
+        emit(result_obj)
+    for extra in call_cfg["extra_result_events"]:
+        emit(extra)
+    sys.exit(call_cfg["exit_code"])
+
+sys.exit(9)
+"""
+
+
+def _default_state() -> dict:
+    return {
+        "version": DEFAULT_VERSION,
+        "version_rc": 0,
+        "login_status_text": DEFAULT_LOGIN_STATUS,
+        "login_status_stderr": "",
+        "login_status_rc": 0,
+        "usage_payload": DEFAULT_USAGE,
+        "usage_raw": None,
+        "usage_stderr": "",
+        "usage_rc": 0,
+        "models_text": DEFAULT_MODELS,
+        "models_rc": 0,
+        "init_event": None,
+        "extra_init_events": [],
+        "omit_init": False,
+        "step_events": None,
+        "result_overrides": None,
+        "extra_result_events": [],
+        "omit_result": False,
+        "raw_stdout": None,
+        "raw_stdout_bytes": 0,
+        "stderr_text": "",
+        "exit_code": 0,
+        "seconds": 0,
+        "spawn_grandchild": None,
+        "answer": UNSET,
+        "problems": [],
+    }
+
+
+class FakeAgy:
+    def __init__(self, folder: Path | str):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.path = self.folder / "agy"
+        self.path.write_text(
+            SCRIPT.format(
+                python=sys.executable,
+                folder=str(self.folder),
+                unset=UNSET,
+            )
+        )
+        self.path.chmod(0o700)
+        self.state = _default_state()
+        self.set()
+
+    def reset(self) -> None:
+        self.state = _default_state()
+        self.set()
+
+    def set(self, **changes) -> None:
+        self.state |= changes
+        (self.folder / "state.json").write_text(json.dumps(self.state))
+
+    @property
+    def calls(self) -> list[dict]:
+        log = self.folder / "calls.jsonl"
+        return (
+            [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+            if log.exists()
+            else []
+        )
+
+    @property
+    def sent(self) -> list[dict]:
+        """Only the calls that would have invoked a model turn."""
+        return [call for call in self.calls if call.get("kind") == "stream"]
+
+    @property
+    def last_payload(self) -> str:
+        """Exact JSON payload unwrapped from the last stream-json user message."""
+        return self.sent[-1]["payload"]
+
+    def last_work_isolated(self) -> bool:
+        """True iff cwd is private `work/` containing only the allowlisted custom agent."""
+        call = self.sent[-1]
+        return (
+            Path(call["cwd"]).name == "work"
+            and call["work_user_files"] == []
+            and set(call["work_files"]) == ALLOWLISTED_WORK_FILES
+        )
+
+
+def on_path(fake: FakeAgy) -> str:
+    return os.pathsep.join([str(fake.folder), "/usr/bin", "/bin"])
