@@ -1,7 +1,7 @@
 """Which Library transcripts to show, and in which order. No UI, no AI, no writes.
 
 One filter model for the Library, and later for search and Ask's scope (see XIA-98).
-It only reads what `services.list_sources` already returns.
+It only reads what `services.list_sources` already returns, and the tags joined to it.
 """
 
 from collections import Counter
@@ -11,6 +11,7 @@ from enum import StrEnum
 
 from . import engines
 from .languages import language_key, language_name
+from .tags import order
 
 ALL = ""  # Any value: the same marker the language filter has always used.
 LOCAL = "Local imports"  # As search names sources without a channel.
@@ -74,6 +75,7 @@ def _own_note(source):
 class LibraryFilter:
     language: str = ALL  # A language key, as `languages.language_key` gives it.
     channel: str = ALL  # A name from `channel_of`.
+    tag: str = ALL
     notes: Notes = Notes.ANY
     dates: Dates = Dates.ANY
     since: date | None = None  # Inclusive. Either end may be open.
@@ -89,6 +91,8 @@ class LibraryFilter:
         if self.language != ALL and language_key(source.language) != self.language:
             return False
         if self.channel != ALL and channel_of(source) != self.channel:
+            return False
+        if self.tag != ALL and self.tag not in source.tags:
             return False
         if self.notes is not Notes.ANY and note_status(note_for(source)) != self.notes:
             return False
@@ -115,6 +119,8 @@ class LibraryFilter:
             parts.append(language_name(self.language))
         if self.channel != ALL:
             parts.append(self.channel)
+        if self.tag != ALL:
+            parts.append(f"Tag: {self.tag}")
         if self.notes is not Notes.ANY:
             parts.append(NOTE_LABELS[self.notes])
         if self.dates is Dates.UNKNOWN:
@@ -129,12 +135,14 @@ class LibraryFilter:
 
     def keeps(self, sources):
         """This filter, without any choice that no longer matches a listed value."""
-        language, channel = self.language, self.channel
+        language, channel, tag = self.language, self.channel, self.tag
         if language != ALL and language not in language_counts(sources):
             language = ALL
         if channel != ALL and channel not in channel_counts(sources):
             channel = ALL
-        return replace(self, language=language, channel=channel)
+        if tag != ALL and tag not in tag_counts(sources):
+            tag = ALL
+        return replace(self, language=language, channel=channel, tag=tag)
 
 
 def sort_sources(sources, sort=Sort.TITLE):
@@ -158,6 +166,18 @@ def language_counts(sources):
 
 def channel_counts(sources):
     return Counter(channel_of(source) for source in sources)
+
+
+def tag_counts(sources):
+    """Transcripts per tag: a tagged video counts once for each of its languages."""
+    return Counter(tag for source in sources for tag in source.tags)
+
+
+def tag_options(sources):
+    counts = tag_counts(sources)
+    return [("Any tag, or none", ALL)] + [
+        (f"{name} ({counts[name]:,})", name) for name in order(counts)
+    ]
 
 
 def channel_options(sources):

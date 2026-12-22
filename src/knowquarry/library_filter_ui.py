@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date
 from typing import ClassVar
 
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -21,6 +22,7 @@ from .library_filter import (
     Sort,
     channel_options,
     note_options,
+    tag_options,
 )
 
 CLEARED = "clear"
@@ -50,7 +52,7 @@ def parse_day(text, end=False):
 
 
 class FilterLibrary(ModalScreen[LibraryFilter | None]):
-    """Channel, note status, dates and order. Language stays on the Library screen."""
+    """Channel, tag, note status, dates and order. Language stays on the Library screen."""
 
     BINDINGS: ClassVar = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = """
@@ -87,6 +89,18 @@ class FilterLibrary(ModalScreen[LibraryFilter | None]):
                 allow_blank=False,
                 id="filter-channel",
             )
+            tags = tag_options(self.sources)
+            if len(tags) > 1:
+                yield Label("Tag")
+                yield Select(
+                    # As typed: a name such as "[red]" is not markup.
+                    [(Text(label), value) for label, value in tags],
+                    value=chosen.tag
+                    if chosen.tag in dict(map(reversed, tags))
+                    else ALL,
+                    allow_blank=False,
+                    id="filter-tag",
+                )
             yield Label("Learning note")
             yield Select(
                 note_options(self.sources, self.note_for),
@@ -145,8 +159,10 @@ class FilterLibrary(ModalScreen[LibraryFilter | None]):
                 raise ValueError("Enter a start date, an end date, or both.")
             if since and until and since > until:
                 raise ValueError("The start date is after the end date.")
+        tag = self.query("#filter-tag")
         return replace(
             self.chosen,
+            tag=tag.first(Select).value if tag else ALL,
             channel=self.query_one("#filter-channel", Select).value,
             notes=Notes(self.query_one("#filter-notes", Select).value),
             dates=dates,

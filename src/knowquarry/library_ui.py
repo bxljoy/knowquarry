@@ -29,7 +29,7 @@ from . import batch, engines, services, youtube
 from .analysis_ui import AnalysisChoice
 from .archive import Failure
 from .batch_ui import PROBLEMS, Ask, brief, open_batch
-from .library_filter import Dates, LibraryFilter, Sort, shown
+from .library_filter import Dates, LibraryFilter, Sort, shown, tag_counts
 from .library_filter_ui import FilterLibrary
 from .library_manage_ui import (
     ALL,
@@ -43,6 +43,8 @@ from .library_manage_ui import (
 from .notes_ui import EvidenceScreen, NoteReader
 from .subscriptions_ui import SubscriptionsScreen
 from .subtitle_ui import SubtitleLanguage
+from .tags import TagExists, Tags
+from .tags_ui import EditTags, ManageTags, transcripts
 from .tools_ui import YouTubeSetupScreen, ready
 from .transcript_ui import TranscriptReader
 
@@ -436,6 +438,8 @@ class LibraryScreen(Screen):
         Binding("f", "filter", "Filter"),
         Binding("e", "evidence", "Find evidence"),
         Binding("a", "ask", "Ask"),
+        Binding("t", "tags", "Tags"),
+        Binding("space", "mark", "Mark"),
     ]
     DEFAULT_CSS = """
     LibraryScreen > Vertical { padding: 0 2; }
@@ -459,6 +463,8 @@ class LibraryScreen(Screen):
         self.batch_notes = 0
         self.unlisted = 0
         self.filter = LibraryFilter()
+        self.marked = set()  # Rows to tag together. Only rows in view stay marked.
+        self.tag_problem = ""
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -538,6 +544,7 @@ class LibraryScreen(Screen):
                 if self.sources
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
+        self.read_tags()
         # A value no longer in the Library, such as a deleted channel, stops filtering.
         self.filter = self.filter.keeps(self.sources)
         chosen = next((s for s in self.sources if s.source_id == selected), None)
@@ -554,6 +561,18 @@ class LibraryScreen(Screen):
             # An unchanged value keeps its old label, so redraw it with the new count.
             control.mutate_reactive(Select.value)
         self.render_sources(selected)
+
+    def read_tags(self):
+        """Join the saved tags. If they can't be read, the Library works without them."""
+        try:
+            tags = services.library_tags(self.config.workspace)
+        except (Failure, OSError, RuntimeError) as exc:
+            tags, self.tag_problem = Tags(), str(exc)
+            if self.sources:
+                self.status(self.tag_problem)
+        else:
+            self.tag_problem = ""
+        self.sources = tags.join(self.sources)
 
     def saved_filters(self):
         """The Library's filters for each workspace, kept until KnowQuarry quits."""
@@ -602,6 +621,7 @@ class LibraryScreen(Screen):
     def render_sources(self, select):
         table = self.query_one("#sources", DataTable)
         self.visible_sources = self.filter.apply(self.sources, self.note_for)
+        self.marked &= {source.source_id for source in self.visible_sources}
         self.show_counts()
         table.clear(columns=True)
         # Reserve cell padding, the fixed columns, and the vertical scrollbar.
@@ -623,10 +643,17 @@ class LibraryScreen(Screen):
             - 2
             - (date_width + 2) * dated,
         )
+        tag_width = 16
+        # Tags have a column only where titles keep enough room. Press t to see them.
+        tagged = title_width >= 40 and any(source.tags for source in self.sources)
+        title_width -= (tag_width + 2) * tagged
         table.add_column("Language", width=lang_width)
-        table.add_column("Title", width=title_width)
+        self.title_width = title_width
+        table.add_column("Title", width=title_width, key="title")
         if dated:
             table.add_column("Published", width=date_width)
+        if tagged:
+            table.add_column("Tags", width=tag_width)
         table.add_column("Captions", width=8)
         table.add_column("Note", width=12)
         target = 0
@@ -638,15 +665,16 @@ class LibraryScreen(Screen):
                 note = "Old preview"
             else:
                 note = "Partial note" if result.coverage == "partial" else "Ready"
-            title = Text(title_text(source.title))
-            title.truncate(title_width, overflow="ellipsis")
             lang = Text(language_cell(source.language))
             lang.truncate(lang_width, overflow="ellipsis")
             published = source.published_on.isoformat() if source.published_on else "—"
+            tags = Text(", ".join(source.tags) or "—")
+            tags.truncate(tag_width, overflow="ellipsis")
             table.add_row(
                 lang,
-                title,
+                self.title_cell(source),
                 *([published] if dated else []),
+                *([tags] if tagged else []),
                 source.caption_type,
                 Text(note),
                 key=source.source_id,
@@ -657,12 +685,22 @@ class LibraryScreen(Screen):
             table.move_cursor(row=target)
         self.update_buttons()
 
+    def title_cell(self, source):
+        mark = "✓ " if source.source_id in self.marked else ""
+        title = Text(mark + title_text(source.title))
+        title.truncate(self.title_width, overflow="ellipsis")
+        return title
+
     def show_counts(self):
         parts = [shown(len(self.visible_sources), len(self.sources))]
         if described := self.filter.describe():
             parts.append(described)
         if self.unlisted:
             parts.append(f"{self.unlisted:,} unreadable, not listed")
+        if self.tag_problem:
+            parts.append("tags unavailable")
+        if self.marked:
+            parts.insert(0, f"{len(self.marked):,} marked for tags")
         line = self.query_one("#library-shown", Static)
         line.update(" · ".join(parts) if self.sources or self.unlisted else "")
         status = self.query_one("#library-status", Static)
@@ -676,6 +714,97 @@ class LibraryScreen(Screen):
         return (
             self.visible_sources[row] if 0 <= row < len(self.visible_sources) else None
         )
+
+    def action_mark(self):
+        source = self.selection()
+        if source is None:
+            return
+        self.marked ^= {source.source_id}
+        table = self.query_one("#sources", DataTable)
+        table.update_cell(source.source_id, "title", self.title_cell(source))
+        self.show_counts()
+
+    def to_tag(self):
+        """The marked rows, or else the current one."""
+        if self.marked:
+            return [s for s in self.visible_sources if s.source_id in self.marked]
+        return [source] if (source := self.selection()) else []
+
+    def action_tags(self):
+        self.reload_tags()  # Another window may have changed them.
+        sources = self.to_tag()
+        if self.tag_problem:
+            self.status(self.tag_problem)
+        elif sources:
+            self.app.push_screen(
+                EditTags(sources, tag_counts(self.sources)),
+                lambda choice: self.save_tags(sources, choice),
+            )
+
+    def reload_tags(self):
+        self.read_tags()
+        self.show_filter(self.filter.keeps(self.sources))
+
+    def show_filter(self, chosen):
+        self.filter = chosen
+        self.remember_filter()
+        self.rerender()
+
+    def save_tags(self, sources, choice):
+        if choice is None:
+            return
+        if not (choice.add or choice.remove):
+            self.status("No tags were changed.")
+            return
+        try:
+            services.change_tags(
+                self.config.workspace,
+                sources,
+                choice.add,
+                choice.remove,
+                listed=self.sources,
+            )
+        except (Failure, OSError, RuntimeError) as exc:
+            self.status(str(exc))
+            return
+        self.marked.clear()
+        self.reload_tags()
+        self.status(f"Tags saved for {transcripts(len(sources))}.")
+
+    def manage_tags(self):
+        self.reload_tags()
+        if self.tag_problem:
+            self.status(self.tag_problem)
+        elif counts := tag_counts(self.sources):
+            self.app.push_screen(
+                ManageTags(counts), lambda names: names and self.rename_tag(*names)
+            )
+
+    def rename_tag(self, old, new, merge=False):
+        try:
+            name = services.rename_tag(
+                self.config.workspace, old, new, merge=merge, listed=self.sources
+            )
+        except TagExists as exc:
+            self.app.push_screen(
+                Ask(
+                    "Merge two tags?",
+                    f"{exc} Everything tagged {old} will be tagged {exc.name} instead. "
+                    "This can't be undone.",
+                    [("merge", "Merge tags")],
+                    "Keep both",
+                ),
+                lambda choice: choice and self.rename_tag(old, new, merge=True),
+            )
+            return
+        except (Failure, OSError, RuntimeError) as exc:
+            self.status(str(exc))
+            return
+        if self.filter.tag == old:
+            self.filter = replace(self.filter, tag=name)
+        self.reload_tags()
+        done = "Merged" if merge else "Renamed"
+        self.status(f"{done}: {old} is now {name}.")
 
     def note_for(self, source):
         return self.results.get(source.source_id, source.note)
@@ -723,6 +852,10 @@ class LibraryScreen(Screen):
             return
         active = self.app.batch_running  # Analysis and deletion wait for the batch.
         actions = [("batch", "View batch" if active else "Analyze several transcripts")]
+        if self.selection():
+            actions.append(("tags", "Tags…"))
+        if any(source.tags for source in self.sources):
+            actions.append(("manage-tags", "Rename or merge tags"))
         if source := self.selection():
             if self.note_for(source):
                 actions.append(("evidence", "Evidence details"))
@@ -747,6 +880,8 @@ class LibraryScreen(Screen):
         if action:
             {
                 "batch": self.open_batch,
+                "tags": self.action_tags,
+                "manage-tags": self.manage_tags,
                 "import": self.choose_import,
                 "youtube": self.choose_youtube,
                 "subscriptions": self.open_subscriptions,
