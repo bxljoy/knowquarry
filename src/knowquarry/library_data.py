@@ -7,7 +7,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import weekly
-from .archive import Failure, checked_bundle, digest, encode, inside
+from .archive import (
+    NOTES,
+    TRANSCRIPTS,
+    Failure,
+    checked_bundle,
+    digest,
+    encode,
+    entries,
+    inside,
+    is_folder,
+)
 
 
 @dataclass(frozen=True)
@@ -23,7 +33,7 @@ def preview_removal(root, source_ids):
     items = []
     for sid in dict.fromkeys(source_ids):
         source = inside(root, "sources", "local", sid[6:])
-        if not source.is_dir():
+        if not is_folder(source, TRANSCRIPTS):
             raise Failure(
                 "A selected transcript is no longer available. Refresh the Library."
             )
@@ -34,18 +44,13 @@ def preview_removal(root, source_ids):
                 "Could not verify a selected transcript. No items were moved."
             )
         group = inside(root, "analyses", sid[6:])
-        bundles = (
-            tuple(
-                sorted(
-                    item.name
-                    for item in group.iterdir()
-                    if len(item.name) == 64
-                    and all(c in "0123456789abcdef" for c in item.name)
-                    and inside(group, item.name).is_dir()
-                )
-            )
-            if group.is_dir()
-            else ()
+        # Notes that can't be seen would be left behind, so a refusal stops the deletion.
+        bundles = tuple(
+            item.name
+            for item in entries(group, NOTES)
+            if len(item.name) == 64
+            and all(c in "0123456789abcdef" for c in item.name)
+            and is_folder(inside(group, item.name), NOTES)
         )
         language = meta.get("language")
         items.append(

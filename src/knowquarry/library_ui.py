@@ -49,6 +49,9 @@ from .tools_ui import YouTubeSetupScreen, ready
 from .transcript_ui import TranscriptReader
 
 NO_MATCH = "No transcripts match these filters. Press f to change them."
+UNLISTED = (
+    "The saved transcripts could not be read. Check access to the workspace folder."
+)
 
 
 def source_label(title):
@@ -533,15 +536,17 @@ class LibraryScreen(Screen):
                 self.config.workspace, self.sources
             )
         except Failure as exc:
-            self.sources = []
+            self.sources, self.unlisted = [], 0
             self.status(str(exc))
         except (OSError, RuntimeError):
-            self.sources = []
+            self.sources, self.unlisted = [], 0
             self.status("Could not read the workspace library.")
         else:
             self.status(
                 ""
                 if self.sources
+                else UNLISTED
+                if self.unlisted
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
         self.read_tags()

@@ -68,6 +68,7 @@ class Freshness(StrEnum):
     CURRENT = "current"
     CHANGED = "changed"  # The source changed since this answer, or has a newer note.
     MISSING = "missing"  # The note or transcript is gone.
+    UNREADABLE = "unreadable"  # It may be there, but access is refused.
 
 
 class InvalidAnswer(Failure):
@@ -245,13 +246,14 @@ def fingerprint(text):
 
 
 def current_text(root, ref):
-    """The whole note statement or transcript paragraph a reference points to, or None."""
+    """The whole note statement or transcript paragraph a reference points to, or None.
+
+    Refused access is an Unavailable failure: the passage may still be there."""
     key = ref.source_id.removeprefix("local:")
     try:
         if isinstance(ref, NoteRef):
             path = inside(root, "analyses", key, ref.analysis, "learning-notes.md")
-            if not path.is_file():
-                return None
+            path.stat()  # Not is_file(): since Python 3.14 a refusal looks missing.
             candidate = note_access.note_assets(root, path)[5]
             item = candidate["items"][ref.item]
             return item["text"] if isinstance(item["text"], str) else None
@@ -263,7 +265,11 @@ def current_text(root, ref):
         if last < first:
             return None
         return "\n".join(segment.text for segment in segments[first : last + 1])
-    except (Failure, OSError, ValueError, KeyError, IndexError, TypeError):
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise archive.Unavailable("cited passages") from exc
+    except (Failure, ValueError, KeyError, IndexError, TypeError):
         return None
 
 
@@ -617,11 +623,14 @@ def read(root, answer_id):
     if not isinstance(answer_id, str) or not ANSWER_ID.fullmatch(answer_id):
         raise Failure("Unknown saved answer.")
     path = inside(folder(root), f"{answer_id}.json")
-    if not path.exists() and not path.is_symlink():
-        raise Failure("This saved answer no longer exists.")
     try:
+        path.lstat()  # Not exists(): since Python 3.14 it calls a refusal "missing".
         data = json.loads(archive.bounded(path, FILE_LIMIT))
-    except (OSError, ValueError, UnicodeError):
+    except (FileNotFoundError, NotADirectoryError):
+        raise Failure("This saved answer no longer exists.") from None
+    except OSError as exc:
+        raise archive.Unavailable("saved answer") from exc
+    except (ValueError, UnicodeError):
         raise Failure("This saved answer could not be read.") from None
     except Failure as exc:
         raise Failure(f"This saved answer could not be read: {exc}") from None
@@ -661,12 +670,9 @@ class Listing:
 
 def recent(root):
     """Saved answers, newest first, and how many could not be read."""
-    base = folder(root)
-    if not base.is_dir():
-        return (), 0
     found, damaged = [], 0
-    for path in base.glob("*.json"):
-        if not ANSWER_ID.fullmatch(path.stem):
+    for path in archive.entries(folder(root), "saved answers"):
+        if path.suffix != ".json" or not ANSWER_ID.fullmatch(path.stem):
             continue
         try:
             saved = read(root, path.stem)
@@ -692,7 +698,11 @@ def freshness(root, packet):
     newest = {}
     found = {}
     for item in packet.items:
-        whole = current_text(root, item.ref)
+        try:
+            whole = current_text(root, item.ref)
+        except archive.Unavailable:
+            found[item.id] = Freshness.UNREADABLE
+            continue
         if whole is None:
             found[item.id] = Freshness.MISSING
             continue
@@ -702,7 +712,13 @@ def freshness(root, packet):
         if isinstance(item.ref, NoteRef):
             key = item.source_id.removeprefix("local:")
             if key not in newest:
-                newest[key] = newest_note(root, key)
+                try:
+                    newest[key] = newest_note(root, key)
+                except archive.Unavailable:
+                    newest[key] = Freshness.UNREADABLE  # There may be a newer note.
+            if newest[key] is Freshness.UNREADABLE:
+                found[item.id] = Freshness.UNREADABLE
+                continue
             if newest[key] != item.ref.analysis:
                 found[item.id] = Freshness.CHANGED  # A newer note replaced this one.
                 continue

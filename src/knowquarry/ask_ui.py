@@ -56,6 +56,7 @@ FRESH = {
     Freshness.CURRENT: "",
     Freshness.CHANGED: "changed since this answer",
     Freshness.MISSING: "no longer in your library",
+    Freshness.UNREADABLE: "can't be read now",
 }
 EXCERPT = 180
 
@@ -502,6 +503,8 @@ def _chip_label(cite_id, state):
         return f"[{cite_id} · changed]"
     if state is Freshness.MISSING:
         return f"[{cite_id} · missing]"
+    if state is Freshness.UNREADABLE:
+        return f"[{cite_id} · unreadable]"
     return f"[{cite_id}]"
 
 
@@ -560,7 +563,7 @@ class CiteChip(Static):
             "stale"
             if state is Freshness.CHANGED
             else "missing"
-            if state is Freshness.MISSING
+            if state in (Freshness.MISSING, Freshness.UNREADABLE)
             else ""
         )
         label = _chip_label(cite_id, state)
@@ -585,6 +588,11 @@ def _open_item(screen, workspace, item, state, on_return=None):
     if state is Freshness.MISSING:
         screen.status(
             f"{item.id} is no longer in your library. Nothing else was opened."
+        )
+        return False
+    if state is Freshness.UNREADABLE:
+        screen.status(
+            f"{item.id} can't be read now. Check access to the workspace folder."
         )
         return False
     try:
@@ -1078,7 +1086,7 @@ class SavedAnswers(Screen):
         try:
             root = services.workspace_root(self.workspace)
             self.listed, damaged = await asyncio.to_thread(answers.recent, root)
-        except (Failure, OSError) as exc:
+        except (Failure, OSError, RuntimeError) as exc:
             self.listed, damaged = (), 0
             self.status(f"Could not read saved answers: {exc}")
         else:
@@ -1086,11 +1094,13 @@ class SavedAnswers(Screen):
                 f"{len(self.listed)} saved answer{'s' * (len(self.listed) != 1)}. "
                 "Opening one sends nothing."
                 if self.listed
+                else ""
+                if damaged
                 else "No saved answers yet. Ask a question with a for one."
             )
             if damaged:
                 text += f" {damaged} could not be read and are not listed."
-            self.status(text)
+            self.status(text.strip())
         listing = self.query_one("#saved-list", OptionList)
         listing.clear_options()
         listing.add_options(

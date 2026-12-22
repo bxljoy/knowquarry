@@ -17,7 +17,19 @@ from pathlib import Path
 
 from . import claude_plan, codex, collection, engines, library_data, tags, youtube
 from .analysis import analyze
-from .archive import Failure, bounded, checked_bundle, digest, ingest, inside
+from .archive import (
+    NOTES,
+    TRANSCRIPTS,
+    Failure,
+    Unavailable,
+    bounded,
+    checked_bundle,
+    digest,
+    entries,
+    ingest,
+    inside,
+    is_folder,
+)
 from .languages import language_key
 
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -135,6 +147,7 @@ class WorkspaceSummary:
     state: str  # absent, empty, knowquarry, other, unusable
     sources: int = 0
     notes: list = field(default_factory=list)
+    problem: str = ""  # Why the counts are missing: part of it can't be read.
 
 
 def environment_checks():
@@ -202,20 +215,26 @@ def _json(path, limit=512_000):
 def recent_notes(root, limit=10, *, source_key=None):
     notes = []
     analyses = root / "analyses"
-    if analyses.is_symlink() or not analyses.is_dir():
+    if not is_folder(analyses, NOTES) or analyses.is_symlink():
         return notes
     folders = (
-        analyses.iterdir() if source_key is None else (inside(analyses, source_key),)
+        entries(analyses, NOTES)
+        if source_key is None
+        else (inside(analyses, source_key),)
     )
     for source in folders:
-        if not HEX.fullmatch(source.name) or source.is_symlink() or not source.is_dir():
+        if (
+            not HEX.fullmatch(source.name)
+            or not is_folder(source, NOTES)
+            or source.is_symlink()
+        ):
             continue
         try:
             meta = _json(inside(root, "sources", "local", source.name, "metadata.json"))
             title = meta["title"] if isinstance(meta.get("title"), str) else source.name
         except (Failure, OSError, ValueError, KeyError):
             title = source.name[:12]
-        for analysis in source.iterdir():
+        for analysis in entries(source, NOTES):
             try:
                 note = inside(
                     root, "analyses", source.name, analysis.name, "learning-notes.md"
@@ -240,10 +259,14 @@ def recent_notes(root, limit=10, *, source_key=None):
 
 
 def workspace_root(path):
-    if path.is_symlink():
-        raise Failure("Unsafe workspace path")
-    root = path.resolve()
-    if not root.is_dir():
+    try:
+        if path.is_symlink():
+            raise Failure("Unsafe workspace path")
+        root = path.resolve()
+        found = root.is_dir()
+    except OSError:  # Before Python 3.14, a refusal. Since then, it is not a folder.
+        found = False
+    if not found:
         raise Failure("Workspace folder is unavailable. Check Settings.")
     return root
 
@@ -334,7 +357,8 @@ def recorded_video_duration(workspace, video):
 def list_sources(workspace, *, notes=True):
     root = workspace_root(workspace)
     local = inside(root, "sources", "local")
-    if not local.exists():
+    folders = entries(local, TRANSCRIPTS)
+    if not folders:
         return []
     latest = {}
     found = recent_notes(root, limit=None) if notes else []
@@ -342,7 +366,7 @@ def list_sources(workspace, *, notes=True):
     for note in sorted(found, key=lambda note: note.runtime == engines.PREVIEW):
         latest.setdefault(note.path.parent.parent.name, note)
     sources = []
-    for folder in local.iterdir():
+    for folder in folders:
         if not HEX.fullmatch(folder.name):
             continue
         source_id = f"local:{folder.name}"
@@ -420,12 +444,10 @@ def _published(video):
 def unlisted_sources(workspace, listed):
     """How many archived transcripts `list_sources` left out, because they can't be read."""
     local = inside(workspace_root(workspace), "sources", "local")
-    if not local.is_dir():
-        return 0
     known = {source.source_id[6:] for source in listed}
     return sum(
         1
-        for folder in local.iterdir()
+        for folder in entries(local, TRANSCRIPTS)
         if HEX.fullmatch(folder.name) and folder.name not in known
     )
 
@@ -634,13 +656,13 @@ def workspace_summary(path):
     path = Path(path).expanduser()
     if not path.is_absolute():
         return WorkspaceSummary(path, "unusable")
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
-        return WorkspaceSummary(path, "unusable")
-    if not path.exists():
-        return WorkspaceSummary(path, "absent")
     try:
+        if path.is_symlink():
+            return WorkspaceSummary(path, "unusable")
         names = {entry.name for entry in path.iterdir()}
-    except OSError:
+    except FileNotFoundError:
+        return WorkspaceSummary(path, "absent")
+    except OSError:  # Not a folder, or no access.
         return WorkspaceSummary(path, "unusable")
     if not names:
         return WorkspaceSummary(path, "empty")
@@ -649,12 +671,13 @@ def workspace_summary(path):
     # Parent folders may be links (on macOS /var is /private/var); the CLI resolves the same way.
     root = path.resolve()
     local = root / "sources" / "local"
-    sources = (
-        sum(1 for e in local.iterdir() if HEX.fullmatch(e.name))
-        if local.is_dir() and not local.is_symlink()
-        else 0
-    )
-    return WorkspaceSummary(path, "knowquarry", sources, recent_notes(root))
+    try:
+        listed = [] if local.is_symlink() else entries(local, TRANSCRIPTS)
+        sources = sum(1 for e in listed if HEX.fullmatch(e.name))
+        return WorkspaceSummary(path, "knowquarry", sources, recent_notes(root))
+    except (Failure, OSError) as exc:
+        problem = str(exc if isinstance(exc, Failure) else Unavailable(TRANSCRIPTS))
+        return WorkspaceSummary(path, "knowquarry", problem=problem)
 
 
 def prepare_workspace(path):

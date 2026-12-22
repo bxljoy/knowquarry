@@ -419,9 +419,11 @@ class SetupScreen(Screen):
             "absent": "This folder doesn't exist yet. It will be created when you save.",
             "empty": "This folder is empty and will be used as is.",
             "knowquarry": f"Existing KnowQuarry workspace: {summary.sources} sources, "
-            f"{len(summary.notes)} recent notes. It will be used as is; nothing is moved or deleted.",
+            f"{len(summary.notes)} recent notes. It will be used as is; nothing is moved or deleted."
+            if not summary.problem
+            else f"Existing KnowQuarry workspace. {summary.problem}",
             "other": "This folder already contains other files. KnowQuarry adds its own folders and changes nothing else.",
-            "unusable": "This path can't be used: it must be an absolute folder path, not a file or a link.",
+            "unusable": "This path can't be used: it must be an absolute folder path that you can open, not a file or a link.",
         }[summary.state]
         self.query_one("#workspace-state", Static).update(text)
         self.query_one("#workspace-confirm").display = summary.state == "other"
@@ -851,7 +853,8 @@ class DashboardScreen(Screen):
         self.query_one("#settings", Static).update(settings)
         summary = services.workspace_summary(cfg.workspace)
         self.query_one("#counts", Static).update(
-            f"{plural(summary.sources, 'source')} · {plural(len(summary.notes), 'recent note')}"
+            summary.problem
+            or f"{plural(summary.sources, 'source')} · {plural(len(summary.notes), 'recent note')}"
             if summary.state == "knowquarry"
             else "No sources yet."
         )
