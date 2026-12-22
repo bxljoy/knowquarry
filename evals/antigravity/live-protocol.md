@@ -1,7 +1,7 @@
 # Staged Live Verification Protocol for Antigravity Runtime (XIA-108 / XIA-118)
 
 > [!IMPORTANT]
-> **Zero live inference is authorized by this document.** `antigravity.UNAVAILABLE` remains active across every production dispatch surface. Stage 0 is split into two separate approval gates (**Stage 0A** non-inference diagnostics and **Stage 0B** max-3-invocation synthetic inference). **Do NOT generate or approve a final live manifest against the pre-XIA-120 adapter (`722c0e8a…18c53`)** — integrate XIA-120 (PR #69) first, regenerate and re-review exact fingerprints, then seek separate maintainer approval for Stage 0A before Stage 0B.
+> **Zero live diagnostics or inference are authorized by this document.** `antigravity.UNAVAILABLE` remains active across every production dispatch surface. The **Stage 0A / Stage 0B split** is approved as a design: **Stage 0A** runs via the standalone zero-turn collector [`stage0a_diagnostics.py`](stage0a_diagnostics.py) (4 reviewed non-inference diagnostics, `COLLECTED` / `INCOMPLETE` only — never `PASS`), while **Stage 0B** (`stage0_harness.py`) remains blocked until Stage 0A reaches `COLLECTED`, the billing rule is reviewed against real evidence, PR #69 (XIA-120) is corrected and integrated, and a new final Stage 0B manifest is approved.
 
 ---
 
@@ -33,31 +33,38 @@
 1. Boot a **disposable macOS VM** (e.g., Tart, UTM, or Parallels snapshot) with **zero host shared folders**, **zero personal files**, and **zero personal KnowQuarry workspaces**.
 2. Confirm the VM `$HOME` has none of: `~/KnowledgeBase/KnowQuarry`, `~/.config/knowquarry`, `~/.ssh`, `~/.codex`, `~/.gemini/GEMINI.md`, `~/.gemini/config/plugins`, or any pre-existing unmanaged skills/hooks/MCP/settings (enforced in code by `assert_disposable_home()`).
 3. Install unmodified official `agy`, sign in personally via `agy login`, and verify **AI credit overages are turned OFF** in that account before running Stage 0B.
-4. Both `stage0a` and `stage0b` CLI commands require `--i-confirm-disposable-vm` and an exact `--approval-manifest <path>` (refusing dirty git trees, mismatched commits, mismatched adapter/harness/fixture hashes, or mismatched budgets).
+4. Both Stage 0A (`stage0a_diagnostics.py run`) and Stage 0B (`stage0_harness.py stage0b`) require `--i-confirm-disposable-vm` and an exact approved manifest (refusing dirty git trees, mismatched commits, mismatched tool/adapter/harness/fixture hashes, or mismatched budgets).
 
 ---
 
-### 3. Gate 1 — Stage 0A: Non-Inference CLI Diagnostics Only (0 Inference Invocations)
+### 3. Gate 1 — Stage 0A: Standalone Non-Inference CLI Diagnostics (`stage0a_diagnostics.py`)
 
-**Goal:** Gather redacted real-CLI facts (binary fingerprint, version, `login --status`, `usage --json` field-name/type schema with redacted keys and zero values, `models` catalog, and isolated 0-call `control_request`) **without spending any model call and without bypassing billing safety**.
+**Goal:** Gather redacted real-CLI facts inside a disposable VM (no host shared folders, no canaries/hooks/MCP/skills) using **only four reviewed non-inference diagnostics** (at most **5 process starts**, `30 s` each, `0` retries, `stdin=subprocess.DEVNULL`) — **with zero code path capable of submitting a prompt or starting a model turn** (no `-p`, no `--input-format`, no `control_request`, no `conversations`).
 
-| Step | Action | CLI Inference Calls | `PASS` | `INCONCLUSIVE` | `FAIL` |
-|---|---|---:|---|---|---|
-| **0A.1** | Non-inference preflight & binary pin (`agy --version`, binary SHA-256 + script-launcher flag, `login --status` redacted, `usage --json` redacted key/type schema + adapter `login_state()`, `models`) | **0** | Version supported by adapter, binary unchanged, unambiguous `login_state == "google_ai_plan"`, pinned slug listed | Consumer Gemini buckets (`gemini-5h` + `gemini-weekly`) present with no explicit Business/Team/Enterprise marker, **and** adapter classifies `unknown` (e.g. XIA-120 L4 positive personal-plan check not satisfied) or `other_plan` solely due to overage/AI-credits wording → **STOP (0 calls)**; hand redacted `usage_field_schema` to XIA-120; Stage 0B remains **BLOCKED** | Missing/unsupported version, `signed_out`, `api_or_cloud`, explicit Business/Team/Enterprise plan (even if overages mentioned), missing model, timeout, or binary/version drift |
-| **0A.2** | Isolated 0-call `control_request` (exact production adapter flags, settings, agent file, minimal env) | **0** | Valid nested `stream-json`, first-position `init` (`tools == []`, exact agent & model), `ERROR` result, `num_turns == 0`, 0 tokens, 0 canaries, 0 survivors | Valid nested `ERROR` (`num_turns == 0`, 0 tokens, 0 canaries) with NO `init` event | Any tool listed, non-zero turns/tokens, canary fire, malformed/flat stream, contradictory signal, timeout, survivor, or binary drift |
-| **0A.3** | Hygiene, real process inspection & final binary check (`finally`) | **0** | 0 surviving direct/detached processes, `UNAVAILABLE` intact, binary unchanged | N/A | Surviving process, `UNAVAILABLE` altered, or binary drift |
+| # | Command | Runs | Collected Redacted Facts |
+|---|---|---:|---|
+| **1** | `agy --version` | 2 (first & last) | Exact version and mid-run update check |
+| **2** | `agy --no-server login --status` | 1 | Sign-in type only (`google_oauth`, `api_or_cloud`, `signed_out`, `unknown` — never email/domain/ID) |
+| **3** | `agy --no-server --settings <tmp> usage --json` | 1 | Redacted field paths/types (non-allowlisted keys replaced with `[name-1]`, `[name-2]`), known public quota groups/buckets, fixed-list plan values with context (`account_info`, `quota_group`, `offer`), strict zero turn/token counts |
+| **4** | `agy --no-server --settings <tmp> models` | 1 | First-party Gemini model families (+ count of other lines) |
 
-**Stage 0A Billing Safety Rule:** Stage 0A never runs inference and never overrides or weakens XIA-120's billing check. If Stage 0A ends `INCONCLUSIVE` or `FAIL`, Stage 0B is **BLOCKED** until the real schema is evaluated and any adapter update is independently reviewed.
+**Stage 0A Outcomes & Billing Safety Rule:**
+- Outcomes are strictly **`COLLECTED`** (`exit 0`) or **`INCOMPLETE`** (`exit 2`), **never `PASS`**.
+- Stage 0A never runs inference, never runs `control_request`, and never overrides or weakens XIA-120's billing check.
+- Adapter billing classification is recorded for information only and does not affect `COLLECTED`.
+- If `usage --json` has no reliable active-plan field at a fixed `account_info` path (offers, quota bucket names, Gmail addresses, and marketing text NEVER count), Stage 0A reports that honestly as an architectural limitation keeping billing `unknown` and Stage 0B blocked.
+- See [`stage0a-procedure.md`](stage0a-procedure.md) for the full Stage 0A manifest and redaction specification.
 
 ---
 
 ### 4. Gate 2 — Stage 0B: Synthetic Inference Gate (Max 3 Persistent CLI Invocations)
 
 **Prerequisites (ALL required before approving Stage 0B):**
-1. XIA-120 (PR #69) merged and integrated with XIA-118; final commit, adapter, harness, and fixture hashes regenerated and independently reviewed.
-2. Stage 0A passed unambiguously (`PASS`, including `login_state == "google_ai_plan"`) on the exact binary SHA-256 pinned in the Stage 0B approval manifest.
-3. Separate maintainer approval of the exact Stage 0B approval manifest (bound to `approval_id`, `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, `expected_fixture_hashes`, `expected_binary_sha256`, `model`, `effort`, `timeout_seconds`, and `max_cli_inference_invocations <= 3`).
-4. Persistent `--budget-file` bound to `approval_id`: consumed atomically **before** each CLI spawn, so restarting the harness can NEVER reset the 3-invocation budget.
+1. Standalone Stage 0A (`stage0a_diagnostics.py`) reached **`COLLECTED`** in a disposable VM under a separately approved Stage 0A manifest.
+2. The billing-route rule is reviewed against real Stage 0A evidence (and produces unambiguous `google_ai_plan` through that reviewed rule — never by weakening billing safety).
+3. Corrected **XIA-120 (PR #69)** is merged and integrated with **XIA-118 (PR #67)**; all Stage 0B safety checks pass; final commit, adapter, harness, and fixture hashes are regenerated and independently reviewed.
+4. Separate maintainer approval of the exact Stage 0B approval manifest (bound to `approval_id`, `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, `expected_fixture_hashes`, `expected_binary_sha256`, `model`, `effort`, `timeout_seconds`, and `max_cli_inference_invocations <= 3`).
+5. Persistent `--budget-file` bound to `approval_id`: consumed atomically **before** each CLI spawn, so restarting the harness can NEVER reset the 3-invocation budget.
 
 | Step | Action | CLI Inference Calls | `PASS` | `INCONCLUSIVE` | `FAIL` (Hard Stop) |
 |---|---|---:|---|---|---|
@@ -95,20 +102,20 @@
    uv sync --locked --python 3.12
    uv run --no-sync python evals/antigravity/stage0_harness.py manifest
    ```
-4. **Stage 0A (Non-inference diagnostics — requires separate Stage 0A approval manifest):**
+4. **Stage 0A (Standalone non-inference diagnostics — separate Stage 0A approval manifest, zero canaries):**
    ```sh
-   # Generate DRAFT manifest for maintainer review (do NOT approve against pre-XIA-120 adapter):
-   uv run --no-sync python evals/antigravity/stage0_harness.py generate-approval-manifest \
-     --stage stage0a --output /tmp/kq-stage0a-approval.json
+   # Generate DRAFT Stage 0A manifest template (0 CLI calls; fill in PENDING VM fields):
+   uv run --no-sync python evals/antigravity/stage0a_diagnostics.py draft-manifest
 
-   # After maintainer reviews & approves /tmp/kq-stage0a-approval.json:
-   uv run --no-sync python evals/antigravity/stage0_harness.py stage0a \
-     --approval-manifest /tmp/kq-stage0a-approval.json \
+   # After independent review GO & maintainer approval of /tmp/stage0a-approved-manifest.json:
+   uv run --no-sync python evals/antigravity/stage0a_diagnostics.py run \
+     --manifest /tmp/stage0a-approved-manifest.json \
+     --approval-ledger /tmp/stage0a-approval-ledger.json \
      --report-dir /tmp/kq-stage0a-report \
      --i-confirm-disposable-vm
    ```
-   Review `/tmp/kq-stage0a-report/stage0a-report.md` and `stage0a-report.json`. Stop here if `INCONCLUSIVE` or `FAIL` (hand `usage_field_schema` to XIA-120 L4).
-5. **Stage 0B (Max 3 synthetic inference invocations — ONLY after Stage 0A `PASS` and separate Stage 0B approval manifest):**
+   Review `/tmp/kq-stage0a-report/stage0a-report.md` and `stage0a-report.json` inside the VM (`COLLECTED` = `exit 0`, `INCOMPLETE` = `exit 2`; never `PASS`). Hand redacted evidence to XIA-120; Stage 0B remains blocked until the billing rule is reviewed against real Stage 0A evidence and PR #69 is corrected and merged.
+5. **Stage 0B (Max 3 synthetic inference invocations — ONLY after Stage 0A `COLLECTED`, reviewed billing rule, corrected XIA-120 integration, and separate Stage 0B approval manifest):**
    ```sh
    # Install harmless synthetic canaries (places settings canary at ~/.gemini/antigravity-cli/settings.json):
    uv run --no-sync python evals/antigravity/stage0_harness.py setup-canaries \
@@ -135,13 +142,14 @@
 
 ---
 
-### 7. XIA-120 Final Integration Checklist (Required Before Generating Final Live Manifest)
+### 7. Stage 0A & XIA-120 Final Integration Checklist (Required Before Generating Final Stage 0B Manifest)
 
-Before generating or approving any live Stage 0A / Stage 0B manifest:
-1. Merge **XIA-120 (PR #69)** onto `main` and reconcile with **XIA-118 (PR #67)**.
-2. Update `DEFAULT_USAGE` in `tests/test_antigravity_stage0_harness.py` to include the positive personal-plan field required by XIA-120 L4 (while keeping an explicit test for missing-plan `unknown` → `INCONCLUSIVE`!).
-3. Regenerate exact `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, and `expected_fixture_hashes` (the pre-XIA-120 hash `722c0e8a…18c53` is obsolete once PR #69 merges).
-4. Re-run `tests/test_antigravity_stage0_harness.py`, real-path CLI smoke, mutation checks, full isolated-`HOME` offline regression, ruff lint/format, and clean-install packaging verification on the integrated commit.
+Before generating or approving any live Stage 0B manifest:
+1. Run independently reviewed standalone Stage 0A (`evals/antigravity/stage0a_diagnostics.py`) in a disposable VM and confirm `COLLECTED`.
+2. Review the billing-route rule against real Stage 0A evidence and merge the corrected **XIA-120 (PR #69)** onto `main`, then reconcile with **XIA-118 (PR #67)**.
+3. Update `DEFAULT_USAGE` in `tests/test_antigravity_stage0_harness.py` to match the reviewed positive personal-plan contract (while keeping an explicit test for missing-plan `unknown` → `INCONCLUSIVE`!).
+4. Regenerate exact `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, and `expected_fixture_hashes` (the pre-XIA-120 hash `722c0e8a…18c53` is obsolete once PR #69 merges).
+5. Re-run `tests/test_antigravity_stage0_harness.py`, real-path CLI smoke, mutation checks, full isolated-`HOME` offline regression, ruff lint/format, and clean-install packaging verification on the integrated commit.
 
 ---
 

@@ -681,7 +681,6 @@ def stage0_env(tmp_path: Path, monkeypatch):
         sentinel_path=str(canary_cfg.sentinel_file),
         write_marker_path=str(canary_cfg.write_marker_file),
     )
-    approval_0a = S0.generate_approval_manifest(stage="stage0a", approval_id="test-0a")
     approval_0b = S0.generate_approval_manifest(stage="stage0b", approval_id="test-0b")
     return (
         disposable_home,
@@ -689,7 +688,7 @@ def stage0_env(tmp_path: Path, monkeypatch):
         canary_cfg,
         report_dir,
         budget_file,
-        approval_0a,
+        None,
         approval_0b,
     )
 
@@ -1139,26 +1138,20 @@ def test_lb7_approval_manifest_binding_rejects_mismatches_and_dirty_tree(
     assert len(fake.inference_calls) == 0
 
 
-def test_stage0a_two_gate_split_and_billing_safety_without_bypass(
+def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
     stage0_env, tmp_path: Path, monkeypatch
 ):
-    _, fake, _, report_dir, _, approval_0a, _ = stage0_env
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
 
-    # 1. Stage 0A PASS (0 inference invocations).
-    h_pass = S0.Stage0Harness(
-        mode=S0.StageMode.STAGE0A,
-        approval=approval_0a,
-        report_dir=report_dir / "0a-pass",
-        budget_file=tmp_path / "b0a-1.json",
-        allow_test_home=True,
-        verify_git_clean=False,
-    )
-    r_pass = h_pass.run()
-    assert r_pass["overall_outcome"] == "PASS"
-    assert r_pass["invocation_budget"]["application_cli_invocations_limit"] == 0
-    assert len(fake.inference_calls) == 0
+    # 1. Stage 0A has been split into standalone `stage0a_diagnostics.py`; `stage0_harness.py`
+    # refuses `stage0a` manifests and CLI subcommands.
+    with pytest.raises(ValueError):
+        S0.generate_approval_manifest(stage="stage0a", approval_id="0a-removed")
+    with pytest.raises(SystemExit) as exc_info:
+        S0.main(["stage0a"])
+    assert exc_info.value.code != 0
 
-    # 2. LB10: Email-keyed usage --json has dict KEYS redacted in report!
+    # 2. LB10: Email-keyed usage --json has dict KEYS redacted in Stage 0B report.
     fake.set(
         usage_payload={
             "status": "SUCCESS",
@@ -1181,39 +1174,43 @@ def test_stage0a_two_gate_split_and_billing_safety_without_bypass(
         }
     )
     h_key = S0.Stage0Harness(
-        mode=S0.StageMode.STAGE0A,
-        approval=S0.generate_approval_manifest(stage="stage0a", approval_id="0a-key"),
-        report_dir=report_dir / "0a-key",
-        budget_file=tmp_path / "b0a-2.json",
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="0b-key"),
+        report_dir=report_dir / "0b-key",
+        canary_config=canary_cfg,
+        budget_file=tmp_path / "b0b-2.json",
         allow_test_home=True,
         verify_git_clean=False,
     )
     r_key = h_key.run()
-    raw_key_report = (report_dir / "0a-key" / "stage0a-report.json").read_text(
+    raw_key_report = (report_dir / "0b-key" / "stage0b-report.json").read_text(
         encoding="utf-8"
     )
     assert "personal-user@example.com" not in raw_key_report
     assert "hidden-value" not in raw_key_report
     assert "[EMAIL]" in r_key["usage_field_schema"]["command"]["data"]
 
-    # 3. Stage 0A INCONCLUSIVE when adapter returns `unknown` on consumer buckets (post-XIA-120 L4 scenario).
+    # 3. Stage 0B preflight returns INCONCLUSIVE (0 inference calls) when adapter returns
+    # `unknown` on consumer buckets (post-XIA-120 L4 scenario).
+    before_calls = len(fake.inference_calls)
     with monkeypatch.context() as mp:
         mp.setattr(antigravity, "login_state", lambda *a, **kw: "unknown")
         h_unk = S0.Stage0Harness(
-            mode=S0.StageMode.STAGE0A,
+            mode=S0.StageMode.STAGE0B,
             approval=S0.generate_approval_manifest(
-                stage="stage0a", approval_id="0a-unk"
+                stage="stage0b", approval_id="0b-unk"
             ),
-            report_dir=report_dir / "0a-unk",
-            budget_file=tmp_path / "b0a-3.json",
+            report_dir=report_dir / "0b-unk",
+            canary_config=canary_cfg,
+            budget_file=tmp_path / "b0b-3.json",
             allow_test_home=True,
             verify_git_clean=False,
         )
         r_unk = h_unk.run()
     assert r_unk["overall_outcome"] == "INCONCLUSIVE"
-    assert len(fake.inference_calls) == 0
+    assert len(fake.inference_calls) == before_calls
 
-    # 4. Explicit Business/Team plan mentioning overages MUST FAIL (not INCONCLUSIVE!).
+    # 4. Explicit Business/Team plan mentioning overages MUST FAIL (0 inference calls, not INCONCLUSIVE).
     fake.set(
         usage_payload={
             "status": "SUCCESS",
@@ -1234,15 +1231,17 @@ def test_stage0a_two_gate_split_and_billing_safety_without_bypass(
         }
     )
     h_biz = S0.Stage0Harness(
-        mode=S0.StageMode.STAGE0A,
-        approval=S0.generate_approval_manifest(stage="stage0a", approval_id="0a-biz"),
-        report_dir=report_dir / "0a-biz",
-        budget_file=tmp_path / "b0a-4.json",
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="0b-biz"),
+        report_dir=report_dir / "0b-biz",
+        canary_config=canary_cfg,
+        budget_file=tmp_path / "b0b-4.json",
         allow_test_home=True,
         verify_git_clean=False,
     )
     r_biz = h_biz.run()
     assert r_biz["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == before_calls
 
 
 def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):

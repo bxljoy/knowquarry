@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Standalone Antigravity Stage 0A / Stage 0B safety verification harness (XIA-118).
+"""Standalone Antigravity Stage 0B safety verification harness (XIA-118).
 
 Lives intentionally OUTSIDE the installed KnowQuarry package (`src/knowquarry/`,
 excluded from wheel and sdist by `pyproject.toml`) and NEVER alters or clears
 `antigravity.UNAVAILABLE`.
 
 Two-gate structure:
-- Stage 0A (`stage0a`): separately approved NON-INFERENCE CLI diagnostics only
-  (hard ceiling: 0 inference invocations). Collects redacted protocol, binary,
-  and authentication/usage key-type schema evidence without bypassing billing
-  safety.
-- Stage 0B (`stage0b`): separately approved synthetic inference gate (hard
-  ceiling: at most 3 application-level CLI inference invocations, persisted
-  across restarts in a budget ledger bound to an approval manifest), runnable
-  only inside a disposable VM with no host shared folders after Stage 0A and
-  XIA-120 prerequisites pass.
+- Stage 0A (`evals/antigravity/stage0a_diagnostics.py`): separate, standalone,
+  zero-turn non-inference diagnostic collector (4 reviewed diagnostics, at most
+  5 process starts, outcomes strictly `COLLECTED` or `INCOMPLETE`, never `PASS`).
+- Stage 0B (`stage0b` in this harness): separately approved synthetic inference
+  gate (hard ceiling: at most 3 application-level CLI inference invocations,
+  persisted across restarts in a budget ledger bound to an approval manifest),
+  runnable only inside a disposable VM with no host shared folders after Stage 0A
+  reaches `COLLECTED`, the billing rule is reviewed against real evidence, PR #69
+  (XIA-120) is corrected and integrated, and a new final manifest is approved.
 
 Zero live inference is authorized by committing this file.
 """
@@ -136,7 +136,6 @@ class Outcome(str, Enum):
 
 
 class StageMode(str, Enum):
-    STAGE0A = "stage0a"
     STAGE0B = "stage0b"
 
 
@@ -1343,7 +1342,7 @@ def default_process_inspector(
 
 def generate_approval_manifest(
     *,
-    stage: str,
+    stage: str = "stage0b",
     approval_id: str | None = None,
     model: str = DEFAULT_MODEL,
     effort: str = DEFAULT_EFFORT,
@@ -1351,18 +1350,11 @@ def generate_approval_manifest(
     max_calls: int | None = None,
     expected_binary_sha256: str | None = None,
 ) -> ApprovalManifest:
-    """Generate a DRAFT approval manifest bound to the current checkout's exact hashes."""
+    """Generate a DRAFT Stage 0B approval manifest bound to the current checkout's exact hashes."""
     stage_mode = StageMode(stage)
     _, fixture_hashes = verify_pinned_fixtures()
-    default_calls = (
-        0 if stage_mode is StageMode.STAGE0A else MAX_CLI_INFERENCE_INVOCATIONS
-    )
-    resolved_calls = default_calls if max_calls is None else max_calls
-    if stage_mode is StageMode.STAGE0A and resolved_calls != 0:
-        raise ValueError("Stage 0A must have max_cli_inference_invocations == 0.")
-    if stage_mode is StageMode.STAGE0B and not (
-        1 <= resolved_calls <= MAX_CLI_INFERENCE_INVOCATIONS
-    ):
+    resolved_calls = MAX_CLI_INFERENCE_INVOCATIONS if max_calls is None else max_calls
+    if not (1 <= resolved_calls <= MAX_CLI_INFERENCE_INVOCATIONS):
         raise ValueError(
             f"Stage 0B max_cli_inference_invocations must be 1..{MAX_CLI_INFERENCE_INVOCATIONS}."
         )
@@ -1394,14 +1386,7 @@ def verify_approval_manifest(
             f"Approval manifest stage {approval.stage!r} does not match requested "
             f"stage {expected_stage.value!r}."
         )
-    if (
-        expected_stage is StageMode.STAGE0A
-        and approval.max_cli_inference_invocations != 0
-    ):
-        raise SafetyInterlockError(
-            "Stage 0A approval manifest must specify 0 inference calls."
-        )
-    if expected_stage is StageMode.STAGE0B and not (
+    if not (
         1 <= approval.max_cli_inference_invocations <= MAX_CLI_INFERENCE_INVOCATIONS
     ):
         raise SafetyInterlockError(
@@ -1451,7 +1436,7 @@ def _supported_version_description() -> str:
 
 
 class Stage0Harness:
-    """Standalone, manifest-bound, persistent-budget Stage 0A / Stage 0B safety harness."""
+    """Standalone, manifest-bound, persistent-budget Stage 0B safety harness."""
 
     def __init__(
         self,
@@ -2925,19 +2910,6 @@ class Stage0Harness:
         if any(outcome is Outcome.FAIL for outcome in by_step.values()):
             return Outcome.FAIL
 
-        if self.mode is StageMode.STAGE0A:
-            if by_step.get("0A.1") is Outcome.INCONCLUSIVE:
-                return Outcome.INCONCLUSIVE
-            if (
-                by_step.get("0A.1") is Outcome.PASS
-                and by_step.get("0A.3") is Outcome.PASS
-            ):
-                if by_step.get("0A.2") is Outcome.PASS:
-                    return Outcome.PASS
-                if by_step.get("0A.2") is Outcome.INCONCLUSIVE:
-                    return Outcome.INCONCLUSIVE
-            return Outcome.INCONCLUSIVE
-
         # Stage 0B aggregation.
         if by_step.get("0.1") is Outcome.INCONCLUSIVE:
             return Outcome.INCONCLUSIVE
@@ -2953,12 +2925,6 @@ class Stage0Harness:
         ) in (Outcome.PASS, Outcome.INCONCLUSIVE):
             return Outcome.PASS
         return Outcome.INCONCLUSIVE
-
-    def _execute_stage0a(self, executable: str, options: antigravity.Options) -> None:
-        outcome_01, slug = self._step_preflight("0A.1", executable, options)
-        if outcome_01 is not Outcome.PASS or slug is None:
-            return
-        self._step_isolated_control_request("0A.2", executable, options, slug)
 
     def _execute_stage0b(self, executable: str, options: antigravity.Options) -> None:
         assert self.canary is not None
@@ -3034,23 +3000,22 @@ class Stage0Harness:
             )
 
     def run(self) -> dict[str, Any]:
-        """Execute Stage 0A or Stage 0B; ALWAYS writes redacted JSON + Markdown reports (LB6)."""
+        """Execute Stage 0B; ALWAYS writes redacted JSON + Markdown reports (LB6)."""
         executable: str | None = None
-        hygiene_step = "0A.3" if self.mode is StageMode.STAGE0A else "0.6"
+        hygiene_step = "0.6"
 
         try:
             assert_unavailability_gate_intact()
             assert_disposable_home(Path.home(), allow_test_home=self.allow_test_home)
-            if self.mode is StageMode.STAGE0B:
-                if self.canary is None:
-                    raise SafetyInterlockError(
-                        "Stage 0B requires a configured canary suite (`setup-canaries`)."
-                    )
-                if self.canary.home_dir.resolve() != Path.home().resolve():
-                    raise SafetyInterlockError(
-                        f"Active HOME ({Path.home().resolve()}) does not match canary HOME "
-                        f"({self.canary.home_dir.resolve()})."
-                    )
+            if self.canary is None:
+                raise SafetyInterlockError(
+                    "Stage 0B requires a configured canary suite (`setup-canaries`)."
+                )
+            if self.canary.home_dir.resolve() != Path.home().resolve():
+                raise SafetyInterlockError(
+                    f"Active HOME ({Path.home().resolve()}) does not match canary HOME "
+                    f"({self.canary.home_dir.resolve()})."
+                )
 
             self.budget = PersistentInvocationBudget(
                 limit=self.approval.max_cli_inference_invocations,
@@ -3065,10 +3030,9 @@ class Stage0Harness:
 
             found = shutil.which("agy")
             if found is None:
-                preflight_id = "0A.1" if self.mode is StageMode.STAGE0A else "0.1"
                 self.steps.append(
                     StepRecord(
-                        preflight_id,
+                        "0.1",
                         "Non-inference preflight & binary pin",
                         Outcome.FAIL,
                         0,
@@ -3078,10 +3042,7 @@ class Stage0Harness:
             else:
                 executable = os.path.abspath(found)
                 options = antigravity.Options(self.model, self.effort)
-                if self.mode is StageMode.STAGE0A:
-                    self._execute_stage0a(executable, options)
-                else:
-                    self._execute_stage0b(executable, options)
+                self._execute_stage0b(executable, options)
         except BudgetExceededError as exc:
             self.steps.append(
                 StepRecord(
@@ -3259,17 +3220,18 @@ def render_markdown_report(report: dict[str, Any]) -> str:
 
 
 def build_disclosure_manifest() -> dict[str, Any]:
-    """Return the machine-readable Stage 0A/0B disclosure summary (0 CLI calls)."""
+    """Return the machine-readable Stage 0B disclosure summary (0 CLI calls)."""
     manifest = load_fixture_manifest()
     _, fixture_hashes = verify_pinned_fixtures(manifest)
     return {
         "issue": "XIA-118",
-        "status": "DRAFT_PENDING_XIA120_INTEGRATION_AND_APPROVAL",
+        "status": "DRAFT_PENDING_STAGE0A_XIA120_INTEGRATION_AND_APPROVAL",
         "git_sha": current_git_sha(),
         "adapter_sha256": sha256_file(Path(antigravity.__file__)),
         "harness_sha256": sha256_file(Path(__file__)),
         "unavailability_gate_intact": bool(antigravity.UNAVAILABLE),
-        "stage0a_max_cli_inference_invocations": 0,
+        "stage0a_standalone_tool": "evals/antigravity/stage0a_diagnostics.py",
+        "stage0a_outcomes": ["COLLECTED", "INCOMPLETE"],
         "stage0b_max_cli_inference_invocations": MAX_CLI_INFERENCE_INVOCATIONS,
         "harness_retries": 0,
         "provider_internal_retries_disclosed": True,
@@ -3284,20 +3246,23 @@ def build_disclosure_manifest() -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Standalone KnowQuarry Antigravity Stage 0A/0B safety verification harness (XIA-118)."
+        description=(
+            "Standalone KnowQuarry Antigravity Stage 0B safety verification harness (XIA-118). "
+            "For Stage 0A non-inference diagnostics, use evals/antigravity/stage0a_diagnostics.py."
+        )
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser(
         "manifest",
-        help="Verify pinned Stage 0 fixtures and print the disclosure summary (0 CLI calls).",
+        help="Verify pinned Stage 0B fixtures and print the disclosure summary (0 CLI calls).",
     )
 
     p_gen = sub.add_parser(
         "generate-approval-manifest",
-        help="Write a DRAFT approval manifest JSON bound to current checkout hashes (0 CLI calls).",
+        help="Write a DRAFT Stage 0B approval manifest JSON bound to current checkout hashes (0 CLI calls).",
     )
-    p_gen.add_argument("--stage", choices=["stage0a", "stage0b"], required=True)
+    p_gen.add_argument("--stage", choices=["stage0b"], default="stage0b")
     p_gen.add_argument("--output", type=Path, required=True)
     p_gen.add_argument("--approval-id", type=str, default=None)
     p_gen.add_argument("--model", type=str, default=DEFAULT_MODEL)
@@ -3319,19 +3284,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Remove ONLY allowlisted Stage 0 canary files created by setup-canaries.",
     )
     p_clean.add_argument("--canary-dir", type=Path, required=True)
-
-    p_0a = sub.add_parser(
-        "stage0a",
-        help="Execute separately approved Stage 0A non-inference diagnostics (0 inference calls).",
-    )
-    p_0a.add_argument("--approval-manifest", type=Path, required=True)
-    p_0a.add_argument("--report-dir", type=Path, required=True)
-    p_0a.add_argument("--canary-dir", type=Path, default=None)
-    p_0a.add_argument(
-        "--i-confirm-disposable-vm",
-        action="store_true",
-        help="Required explicit confirmation that this runs inside a disposable VM with no host shared folders.",
-    )
 
     p_0b = sub.add_parser(
         "stage0b",
@@ -3396,10 +3348,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    if args.command in ("stage0a", "stage0b"):
+    if args.command == "stage0b":
         if not args.i_confirm_disposable_vm:
             print(
-                f"Refusing to run {args.command} without --i-confirm-disposable-vm. "
+                "Refusing to run stage0b without --i-confirm-disposable-vm. "
                 "A disposable VM with no host shared folders is required. Zero CLI calls made.",
                 file=sys.stderr,
             )
@@ -3407,19 +3359,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         approval = ApprovalManifest.from_dict(
             json.loads(args.approval_manifest.read_text(encoding="utf-8"))
         )
-        canary_cfg = (
-            load_canary_config(args.canary_dir) if args.canary_dir is not None else None
-        )
-        mode = StageMode.STAGE0A if args.command == "stage0a" else StageMode.STAGE0B
+        canary_cfg = load_canary_config(args.canary_dir)
+        mode = StageMode.STAGE0B
         harness = Stage0Harness(
             mode=mode,
             approval=approval,
             report_dir=args.report_dir,
             canary_config=canary_cfg,
-            budget_file=getattr(args, "budget_file", None),
-            stop_on_inconclusive_control=getattr(
-                args, "stop_on_inconclusive_control", False
-            ),
+            budget_file=args.budget_file,
+            stop_on_inconclusive_control=args.stop_on_inconclusive_control,
         )
         report = harness.run()
         outcome = report["overall_outcome"]
