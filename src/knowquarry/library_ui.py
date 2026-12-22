@@ -545,6 +545,9 @@ class LibraryScreen(Screen):
                 else "No transcripts yet. Import a local file or fetch YouTube subtitles to get started."
             )
         self.read_tags()
+        if self.tag_problem:
+            said = str(self.query_one("#library-status", Static).content)
+            self.status(f"{said} {self.tag_problem}".strip())
         # A value no longer in the Library, such as a deleted channel, stops filtering.
         self.filter = self.filter.keeps(self.sources)
         chosen = next((s for s in self.sources if s.source_id == selected), None)
@@ -568,8 +571,6 @@ class LibraryScreen(Screen):
             tags = services.library_tags(self.config.workspace)
         except (Failure, OSError, RuntimeError) as exc:
             tags, self.tag_problem = Tags(), str(exc)
-            if self.sources:
-                self.status(self.tag_problem)
         else:
             self.tag_problem = ""
         self.sources = tags.join(self.sources)
@@ -702,11 +703,12 @@ class LibraryScreen(Screen):
         if self.marked:
             parts.insert(0, f"{len(self.marked):,} marked for tags")
         line = self.query_one("#library-shown", Static)
-        line.update(" · ".join(parts) if self.sources or self.unlisted else "")
+        known = self.sources or self.unlisted or self.tag_problem
+        line.update(" · ".join(parts) if known else "")
         status = self.query_one("#library-status", Static)
         if self.sources and not self.visible_sources:
             self.status(NO_MATCH)
-        elif str(status.content) == NO_MATCH:
+        elif NO_MATCH in str(status.content):
             self.status("")
 
     def selection(self):
@@ -717,7 +719,8 @@ class LibraryScreen(Screen):
 
     def action_mark(self):
         source = self.selection()
-        if source is None:
+        # Space marks a row only in the list, not from a button or another control.
+        if source is None or not self.query_one("#sources").has_focus:
             return
         self.marked ^= {source.source_id}
         table = self.query_one("#sources", DataTable)
@@ -769,7 +772,8 @@ class LibraryScreen(Screen):
             return
         self.marked.clear()
         self.reload_tags()
-        self.status(f"Tags saved for {transcripts(len(sources))}.")
+        saved = f"Tags saved for {transcripts(len(sources))}."
+        self.status(saved if self.visible_sources else f"{saved} {NO_MATCH}")
 
     def manage_tags(self):
         self.reload_tags()
@@ -803,8 +807,7 @@ class LibraryScreen(Screen):
         if self.filter.tag == old:
             self.filter = replace(self.filter, tag=name)
         self.reload_tags()
-        done = "Merged" if merge else "Renamed"
-        self.status(f"{done}: {old} is now {name}.")
+        self.status(f"The tag {old} is now {name}.")
 
     def note_for(self, source):
         return self.results.get(source.source_id, source.note)

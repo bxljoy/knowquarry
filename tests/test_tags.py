@@ -1,26 +1,29 @@
 """Personal tags and their file (XIA-103). Offline: no AI, no network."""
 
 import asyncio
+import os
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
+from test_batch import bench
 from test_library_filter import choose, files, mixed, rows, shown_line, store, video
 from test_ui import drive, never, probes
 from textual.widgets import Button, DataTable, Input, OptionList, Select, Static
 
-from knowquarry import runtime, search, services, tags
+from knowquarry import config, runtime, search, services, tags
 from knowquarry.archive import Failure
 from knowquarry.batch_ui import Ask
 from knowquarry.library_filter import ALL, LibraryFilter, tag_counts, tag_options
 from knowquarry.library_filter_ui import FilterLibrary
-from knowquarry.library_ui import LibraryScreen
-from knowquarry.tags_ui import EditTags, ManageTags
+from knowquarry.library_ui import NO_MATCH, LibraryScreen
+from knowquarry.tags_ui import EditTags, ManageTags, TagChoice
 from knowquarry.ui import KnowQuarryApp
 
-__all__ = ["mixed"]  # A fixture.
+__all__ = ["bench", "mixed"]  # Fixtures.
 
 
 @pytest.fixture
@@ -400,7 +403,7 @@ def test_tag_five_rows_filter_restart_and_rename_with_the_keyboard(mixed, size):
         # The first tag is chosen, and Enter goes to its name.
         await pilot.press("enter", "end", *" 2", "enter")
         await pilot.pause()
-        assert status(screen) == "Renamed: agents is now agents 2."
+        assert status(screen) == "The tag agents is now agents 2."
         assert screen.filter.tag == "agents 2" and len(rows(screen)) == 5
         # Another tag's name asks first, and keeping both changes nothing.
         screen.manage_tags()
@@ -415,7 +418,7 @@ def test_tag_five_rows_filter_restart_and_rename_with_the_keyboard(mixed, size):
         await pilot.pause()
         app.screen.query_one("#ask-merge", Button).press()
         await pilot.pause()
-        assert status(screen) == "Merged: agents 2 is now eval."
+        assert status(screen) == "The tag agents 2 is now eval."
         assert tag_counts(screen.sources) == {"eval": 5}
         assert screen.filter.tag == "eval" and len(rows(screen)) == 5
 
@@ -558,5 +561,285 @@ def test_markup_in_a_tag_is_shown_as_typed(mixed):
         control.value = "[red]x[/]"
         await pilot.pause()
         assert "[red]x[/] (7)" in str(control.query_one("#label", Static).render())
+
+    run(location, steps)
+
+
+def older_version_deletes(root, *names):
+    """As version 0.4.0 does it: the transcripts go, and the tag file isn't touched."""
+    listed = sources(root)
+    services.library_data.move_to_trash(
+        root, source_ids=[listed[n].source_id for n in names]
+    )
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_tag_left_by_an_older_version_does_not_block_a_rename(root, listed):
+    tag(root, ["v-en"], "ML")
+    tag(root, ["w"], "agents")
+    older_version_deletes(root, "v-en", "v-fr")
+    known = {"listed": list(sources(root).values())} if listed else {}
+    with pytest.raises(Failure, match="no longer exists"):
+        services.rename_tag(root, "ML", "other", **known)
+    assert services.rename_tag(root, "agents", "ml", **known) == "ml"
+    assert tagged(root)["w"] == ("ml",) and len(raw(root)) == 1
+
+
+def test_a_tag_left_by_an_older_version_does_not_lend_its_spelling(root):
+    tag(root, ["v-en"], "ML")
+    older_version_deletes(root, "v-en", "v-fr")
+    tag(root, ["w"], "ml")
+    assert tagged(root)["w"] == ("ml",) and len(raw(root)) == 1
+
+
+def test_hidden_tags_that_must_be_kept_do_not_get_in_the_way_either(root):
+    tag(root, ["v-en"], "ML", "Eval")
+    tag(root, ["w"], "agents")
+    older_version_deletes(root, "v-en")
+    damage(root, sources(root)["v-fr"])  # So video v's tags can't be cleaned up.
+    with pytest.raises(Failure, match="no longer exists"):
+        services.rename_tag(root, "ML", "other")
+    assert services.rename_tag(root, "agents", "ml") == "ml"
+    tag(root, ["local"], "eval")
+    assert tagged(root) == {"w": ("ml",), "local": ("eval",)}
+    # The video's own tags are still there when it can be read again.
+    store(root, "v-again", language="de", video=video("v"))
+    assert tagged(root)["v-again"] == ("eval", "ml")
+
+
+def test_another_windows_new_import_still_asks_before_merging(root):
+    tag(root, ["w"], "agents")
+    before = list(sources(root).values())
+    store(root, "new", language="en", video=video("n"))
+    tag(root, ["new"], "ML")
+    with pytest.raises(tags.TagExists):  # Not in the stale list, but really in use.
+        services.rename_tag(root, "agents", "ml", listed=before)
+    assert tagged(root)["new"] == ("ML",) and tagged(root)["w"] == ("agents",)
+
+
+@pytest.fixture
+def locked(root):
+    """A tagged workspace whose .knowquarry folder can't be entered."""
+    tag(root, ["w"], "x")
+    folder = path(root).parent
+    folder.chmod(0o000)
+    if os.access(folder, os.X_OK):
+        pytest.skip("This user can enter any folder.")
+    yield root
+    folder.chmod(0o700)
+
+
+def test_a_folder_without_access_is_explained_and_deleting_still_works(locked):
+    listed = services.list_sources(locked)
+    attempts = (
+        lambda: services.library_tags(locked),
+        lambda: services.change_tags(locked, listed, ["y"]),
+        lambda: services.rename_tag(locked, "x", "y"),
+    )
+    for attempt in attempts:
+        with pytest.raises(Failure, match="Check access") as found:
+            attempt()
+        assert str(locked) not in str(found.value)  # No raw path or system error.
+    trash = services.remove_sources(locked, [listed[0].source_id])
+    assert trash.is_dir() and len(services.list_sources(locked)) == 3
+
+
+def loop(root):
+    path(root).parent.mkdir()
+    path(root).symlink_to(path(root))
+
+
+def folder_in_its_place(root):
+    path(root).mkdir(parents=True)
+
+
+def linked_folder(root):
+    elsewhere = root.parent / "elsewhere"
+    elsewhere.mkdir()
+    path(root).parent.symlink_to(elsewhere)
+
+
+@pytest.mark.parametrize("spoil", [loop, folder_in_its_place, linked_folder])
+def test_an_unsafe_place_for_the_file_never_stops_a_deletion(root, spoil):
+    spoil(root)
+    listed = services.list_sources(root)
+    with pytest.raises(Failure):
+        services.library_tags(root)
+    with pytest.raises(Failure):
+        services.change_tags(root, listed, ["x"])
+    services.remove_sources(root, [listed[0].source_id])
+    assert len(services.list_sources(root)) == 3
+    assert not list(root.parent.glob("elsewhere/*"))
+
+
+def test_deleting_without_access_to_tags_updates_the_list(mixed):
+    root, location, ids = mixed
+    services.change_tags(root, services.list_sources(root), ["x"])
+    folder = path(root).parent
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        folder.chmod(0o000)
+        if os.access(folder, os.X_OK):
+            return
+        screen.apply_removal(True, (ids["g"],))
+        await pilot.pause()
+        assert "Talk g" not in rows(screen) and len(rows(screen)) == 6
+        assert status(screen).startswith("Moved to Library Trash")
+        assert "tags unavailable" in shown_line(app)
+
+    try:
+        run(location, steps)
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("name", ["", "   ", "a\x1b[31m", "a,b", " padded", b"\xff"])
+def test_a_name_that_cannot_have_been_saved_means_damage(root, name):
+    tag(root, ["w"], "good")
+    with closing(sqlite3.connect(path(root))) as db, db:
+        db.execute("INSERT INTO tags(key, name) VALUES ('odd', ?)", (name,))
+        db.execute("INSERT INTO tagged SELECT 'x', id FROM tags WHERE key = 'odd'")
+    with pytest.raises(Failure, match="damaged"):
+        services.library_tags(root)
+
+
+def test_renaming_without_a_file_does_not_create_one(root):
+    with pytest.raises(Failure, match="no longer exists"):
+        services.rename_tag(root, "x", "y")
+    assert not path(root).exists()
+
+
+def test_tagging_leaves_the_shared_database_at_its_version(root):
+    with services.library_data.weekly.workspace_state(root) as db:
+        before = db.execute("PRAGMA user_version").fetchone()
+    state = (root / "weekly.sqlite3").read_bytes()
+    tag(root, ["w"], "x")
+    assert (root / "weekly.sqlite3").read_bytes() == state
+    with services.library_data.weekly.workspace_state(root) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == before
+
+
+def test_a_new_analysis_keeps_the_tags(bench):
+    (sid,) = bench.add("a")
+    services.change_tags(bench.root, services.list_sources(bench.root), ["keep"])
+    before = path(bench.root).read_bytes()
+    notes = {
+        services.analyze_source(bench.root, chosen.request(sid)).path
+        for chosen in (bench.settings, replace(bench.settings, model="codex-other"))
+    }
+    assert bench.calls == ["a", "a"]
+    assert len(notes) == 2  # Two analyses of the same transcript.
+    assert path(bench.root).read_bytes() == before
+    now = services.library_tags(bench.root).join(services.list_sources(bench.root))
+    assert tag_counts(now) == {"keep": 1}
+
+
+def test_space_marks_rows_only_in_the_list(mixed):
+    _root, location, _ids = mixed
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        screen.query_one("#library-filter", Button).focus()
+        await pilot.press("space")
+        assert app.screen is screen and screen.marked == set()
+        screen.query_one("#sources").focus()
+        await pilot.press("space")
+        assert len(screen.marked) == 1
+
+    run(location, steps)
+
+
+def test_a_typed_start_completes_a_tag_with_the_right_arrow(mixed):
+    root, location, _ids = mixed
+    services.change_tags(root, services.list_sources(root)[:1], ["[red]Agents[/]"])
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        await pilot.press("down", "t", *"[RED]a")
+        await pilot.pause(0.2)
+        await pilot.press("right")
+        assert app.screen.query_one("#tag-input", Input).value == "[red]Agents[/]"
+        await pilot.press("enter", "enter")
+        await pilot.pause()
+        assert tag_counts(screen.sources) == {"[red]Agents[/]": 2}
+
+    run(location, steps)
+
+
+ODD = ["[/x]", "[@click=app.quit]Quit[/]", "[red", "评估【一】", "العربية"]
+
+
+@pytest.mark.parametrize("size", [(90, 34), (60, 20)])
+def test_every_dialog_shows_tags_as_typed(mixed, size):
+    root, location, _ids = mixed
+    services.change_tags(root, services.list_sources(root), ODD)
+
+    def prompts(app):
+        options = app.screen.query_one("#tag-list", OptionList)
+        return [
+            str(options.get_option_at_index(n).prompt)
+            for n in range(options.option_count)
+        ]
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        await pilot.press("t")
+        assert sorted(prompts(app)) == sorted(f"[✓] {name}" for name in ODD)
+        await pilot.press("escape")
+        screen.manage_tags()
+        await pilot.pause()
+        assert sorted(prompts(app)) == sorted(f"{n} · 7 transcripts" for n in ODD)
+        await pilot.press("escape")
+        screen.rename_tag(ODD[0], ODD[1])
+        await pilot.pause()
+        said = str(app.screen.query_one("#ask-text", Static).render())
+        assert ODD[0] in said and ODD[1] in said
+        await pilot.press("escape", "f")
+        control = app.screen.query_one("#filter-tag", Select)
+        control.expanded = True
+        await pilot.pause()
+        control.expanded = False
+        for name in ODD:
+            control.value = name
+            await pilot.pause()
+            label = control.query_one("#label", Static).render()
+            assert str(label) == f"{name} (7)" and not label.spans
+        app.screen.query_one("#filter-apply", Button).press()
+        await pilot.pause()
+        assert f"Tag: {ODD[-1]}" in shown_line(app)
+
+    run(location, steps, size)
+
+
+def test_an_unusable_file_is_reported_even_in_an_empty_library(tmp_path):
+    root = (tmp_path / "ws").resolve()
+    root.mkdir()
+    garbage(root)
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=root, runtime="codex", model="m"), location)
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        assert "No transcripts yet" in status(screen) and "damaged" in status(screen)
+        assert shown_line(app) == "0 transcripts · tags unavailable"
+
+    run(location, steps)
+
+
+def test_saving_that_leaves_nothing_to_show_says_so(mixed):
+    root, location, _ids = mixed
+    listed = services.list_sources(root)
+    services.change_tags(root, listed, ["x"])
+
+    async def steps(app, pilot):
+        screen = await library(app, pilot)
+        screen.filtered(LibraryFilter(tag="x", language="fr"))
+        assert rows(screen) == ["Talk c"]
+        screen.save_tags(screen.visible_sources, TagChoice((), ("x",)))
+        assert rows(screen) == []
+        assert status(screen) == f"Tags saved for 1 transcript. {NO_MATCH}"
+        screen.filtered(LibraryFilter())
+        assert status(screen) == ""
 
     run(location, steps)

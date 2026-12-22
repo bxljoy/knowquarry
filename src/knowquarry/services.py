@@ -417,16 +417,16 @@ def unlisted_sources(workspace, listed):
 
 
 def _living(root):
-    """The items that can have tags, or None if a transcript may be missing from the list."""
-    if not inside(root, "sources", "local").is_dir():
-        return None
+    """The items that can have tags, and whether that is certainly all of them."""
     try:
+        if not inside(root, "sources", "local").is_dir():
+            return set(), False
         sources = list_sources(root, notes=False)
-        if unlisted_sources(root, sources):
-            return None  # An unreadable transcript could be a language of any video.
-    except OSError:
-        return None
-    return {tags.item_of(source) for source in sources}
+        # An unreadable transcript could be another language of any video.
+        complete = not unlisted_sources(root, sources)
+    except (Failure, OSError, RuntimeError):
+        return set(), False
+    return {tags.item_of(source) for source in sources}, complete
 
 
 def library_tags(workspace):

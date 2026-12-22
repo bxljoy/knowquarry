@@ -1,4 +1,4 @@
-"""Personal tags, kept apart from the archives (ADR 0009). No UI, no AI, no network.
+"""Personal tags, kept apart from the archives (ADR 0010). No UI, no AI, no network.
 
 They live in `.knowquarry/library.sqlite3`, which has its own version and which
 version 0.4.0 and older ignore. Tagging never takes the workspace, batch or runtime
@@ -23,7 +23,9 @@ SCHEMA = (
         PRIMARY KEY (item, tag)) WITHOUT ROWID""",
     f"PRAGMA user_version = {VERSION}",
 )
+UNUSED = "DELETE FROM tags WHERE id NOT IN (SELECT tag FROM tagged)"
 WHERE = ".knowquarry/library.sqlite3"
+GONE = "That tag no longer exists."
 
 
 class TagExists(Failure):
@@ -75,8 +77,11 @@ def order(names):
     return tuple(sorted(names, key=lambda name: (fold(name), name)))
 
 
-def _path(root):
-    return inside(root, ".knowquarry", "library.sqlite3")
+def _damaged():
+    return Failure(
+        f"The tag file {WHERE} is damaged, so tags are off. "
+        "It was left unchanged, and nothing else is affected."
+    )
 
 
 def _failure(exc):
@@ -84,13 +89,23 @@ def _failure(exc):
     if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         return Failure("Tags are being changed in another window. Try again.")
     if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR):
-        return Failure(
-            f"The tag file {WHERE} is damaged, so tags are off. "
-            "It was left unchanged, and nothing else is affected."
-        )
+        return _damaged()
     return Failure(
         f"Could not use the tag file {WHERE}. Check access to the workspace and free space."
     )
+
+
+def _path(root):
+    return inside(root, ".knowquarry", "library.sqlite3")
+
+
+def _existing(root):
+    """The file's path, or None if there is no file. A folder may refuse even that."""
+    try:
+        path = _path(root)
+        return path if path.exists() else None
+    except (OSError, RuntimeError) as exc:  # A loop of links is a RuntimeError.
+        raise _failure(exc) from exc
 
 
 @contextmanager
@@ -129,8 +144,7 @@ def _version(db):
 
 def read(root):
     """Every saved tag. No file yet means no tags; an unusable one is a Failure."""
-    path = _path(root)
-    if not path.exists():
+    if (path := _existing(root)) is None:
         return Tags()
     with _open(path) as db:
         if not _version(db):
@@ -140,19 +154,27 @@ def read(root):
         ).fetchall()
     found = {}
     for item, name in rows:
-        if isinstance(item, str) and isinstance(name, str) and name.isprintable():
-            found.setdefault(item, []).append(name)
+        if not isinstance(item, str) or not _saved_name(name):
+            raise _damaged()  # Edited by something else. Don't guess what it meant.
+        found.setdefault(item, []).append(name)
     return Tags({item: order(names) for item, names in found.items()})
+
+
+def _saved_name(name):
+    try:
+        return isinstance(name, str) and clean(name) == name
+    except Failure:
+        return False
 
 
 @contextmanager
 def _change(root):
     """One transaction: everything in it is saved, or nothing."""
-    path = _path(root)
     try:
+        path = _path(root)
         path.parent.mkdir(mode=0o700, exist_ok=True)
         os.close(os.open(path, os.O_RDONLY | os.O_CREAT, 0o600))
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise _failure(exc) from exc
     with _open(path) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -161,7 +183,7 @@ def _change(root):
                 for statement in SCHEMA:
                     db.execute(statement)
             yield db
-            db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag FROM tagged)")
+            db.execute(UNUSED)
             db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:
@@ -172,16 +194,33 @@ def _change(root):
 def _prune(db, known, living):
     """Drop the tags of deleted items, such as those an older version deleted.
 
-    `living` lists what remains, or gives None if unsure. It reads the whole Library, so
-    it is asked only about items the caller doesn't know, and inside the transaction:
-    nobody can tag a new import between the listing and the cleanup.
+    Always first in a change, so that a tag nobody can see affects neither names nor
+    merges. Returns the items that are out of sight but must be kept.
+
+    `living` lists what remains, and says whether the list is complete. It reads the whole
+    Library, so it is asked only about items the caller doesn't know, and inside the
+    transaction: nobody can tag a new import between the listing and the cleanup.
     """
     gone = {row[0] for row in db.execute("SELECT DISTINCT item FROM tagged")} - known
-    if not gone or (items := living()) is None:
-        return
-    db.executemany(
-        "DELETE FROM tagged WHERE item = ?", ((item,) for item in gone - items)
-    )
+    if gone:
+        items, complete = living()
+        gone -= items
+        if not complete:
+            return gone
+        db.executemany("DELETE FROM tagged WHERE item = ?", ((item,) for item in gone))
+        db.execute(UNUSED)
+    return frozenset()
+
+
+def _find(db, name, hidden):
+    """A tag's ID and name, and whether any transcript in sight has it."""
+    row = db.execute(
+        "SELECT id, name FROM tags WHERE key = ?", (fold(name),)
+    ).fetchone()
+    if row is None:
+        return None, name, False
+    items = db.execute("SELECT item FROM tagged WHERE tag = ?", row[:1])
+    return *row, any(item not in hidden for (item,) in items)
 
 
 def change(root, items, add=(), remove=(), *, known=frozenset(), living):
@@ -190,53 +229,60 @@ def change(root, items, add=(), remove=(), *, known=frozenset(), living):
     add = {fold(name): name for name in reversed([clean(name) for name in add])}
     remove = {fold(name) for name in remove}
     with _change(root) as db:
+        hidden = _prune(db, known, living)
         db.executemany(
             """DELETE FROM tagged WHERE item = ?
                AND tag = (SELECT id FROM tags WHERE key = ?)""",
             ((item, key) for item in items for key in remove),
         )
         for key, name in add.items():
-            # A tag keeps the spelling it was first saved with.
-            db.execute(
-                "INSERT OR IGNORE INTO tags(key, name) VALUES (?, ?)", (key, name)
-            )
+            # A tag keeps the spelling it was first saved with, while anything has it.
+            tag, _, seen = _find(db, name, hidden)
+            if tag is None:
+                db.execute("INSERT INTO tags(key, name) VALUES (?, ?)", (key, name))
+            elif not seen:
+                db.execute("UPDATE tags SET name = ? WHERE id = ?", (name, tag))
             db.executemany(
                 """INSERT OR IGNORE INTO tagged(item, tag)
                    SELECT ?, id FROM tags WHERE key = ?""",
                 ((item, key) for item in items),
             )
-        _prune(db, known, living)
 
 
 def rename(root, old, new, *, merge=False, known=frozenset(), living):
     """Rename a tag everywhere. Returns its name now. Merging must be asked for."""
     name = clean(new)
+    if _existing(root) is None:
+        raise Failure(GONE)
     with _change(root) as db:
-        _prune(db, known, living)
-        find = "SELECT id, name FROM tags WHERE key = ?"
-        source = db.execute(find, (fold(old),)).fetchone()
-        if source is None:
-            raise Failure("That tag no longer exists.")
-        target = db.execute(find, (fold(name),)).fetchone()
-        if target is None or target[0] == source[0]:
+        hidden = _prune(db, known, living)
+        source, _, seen = _find(db, old, hidden)
+        if not seen:
+            raise Failure(GONE)
+        target, current, taken = _find(db, name, hidden)
+        if target not in (None, source):
+            if taken and not merge:
+                raise TagExists(current)
             db.execute(
-                "UPDATE tags SET key = ?, name = ? WHERE id = ?",
-                (fold(name), name, source[0]),
+                """INSERT OR IGNORE INTO tagged(item, tag)
+                   SELECT item, ? FROM tagged WHERE tag = ?""",
+                (target, source),
             )
-            return name
-        if not merge:
-            raise TagExists(target[1])
+            db.execute("DELETE FROM tagged WHERE tag = ?", (source,))
+            if taken:
+                return current
+            source = (
+                target  # Only hidden transcripts had it, so the new spelling counts.
+            )
         db.execute(
-            "INSERT OR IGNORE INTO tagged(item, tag) SELECT item, ? FROM tagged WHERE tag = ?",
-            (target[0], source[0]),
+            "UPDATE tags SET key = ?, name = ? WHERE id = ?", (fold(name), name, source)
         )
-        db.execute("DELETE FROM tagged WHERE tag = ?", (source[0],))
-        return target[1]
+        return name
 
 
 def forget(root, source_ids, *, living):
     """After a deletion: drop tags that no remaining transcript has."""
-    if not _path(root).exists():
+    if _existing(root) is None:
         return
     with _change(root) as db:
         # A source's own tags are certainly over. A video may have other languages.
