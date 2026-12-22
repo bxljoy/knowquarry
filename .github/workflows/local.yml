@@ -24,15 +24,20 @@ jobs:
           bundle-id: ${{ inputs.bundle-id }}
 
   compatibility:
-    name: Compatibility (ubuntu-latest, Python 3.11)
+    name: Compatibility (ubuntu-latest, Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and newest supported versions. `offline` covers 3.12.
+        python: ['3.11', '3.14']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/check-package
         with:
-          python: '3.11'
+          python: ${{ matrix.python }}
           bundle-id: ${{ inputs.bundle-id }}
 
   macos:
