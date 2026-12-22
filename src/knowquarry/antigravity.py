@@ -17,11 +17,16 @@ Important safety and honesty boundaries (ADR 0009):
 - `agy` persists headless conversations locally under `~/.gemini/antigravity-cli/brain/`;
   KnowQuarry never claims ephemeral execution.
 - `agy` may perform internal SSE retries and background CLI self-updates; KnowQuarry
-  records `runtime_version` on every run, enforces a bounded CLI version window
-  (`1.6.1 <= version < 1.7.0`), and never retries or falls back itself.
+  records `runtime_version` on every run, enforces an exact verified-version allowlist
+  (`VERIFIED_VERSIONS`), checks executable/version stability before and after execution,
+  and never retries or falls back itself.
 - Exact Google AI Pro vs. Ultra tier identification is not required and never claimed.
+  Because Workspace Gemini Team accounts can share the same 5-hour and weekly Gemini
+  quota buckets, quota buckets alone never establish personal billing: ambiguous or
+  unclassified usage replies fail closed until real-CLI field names are confirmed.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -50,6 +55,7 @@ from .runtime import (
     redact,
     run_process,
     task_directory,
+    terminate_process_group,
     without_account_details,
 )
 
@@ -57,21 +63,75 @@ LABEL = "Antigravity"
 # Part of every stored note's identity. Set a new value, such as "antigravity/2",
 # when a change could alter a successful result. See tests/test_identity.py.
 IDENTITY = "antigravity/1"
-# Bounded CLI compatibility window: unverified minor/major releases (including silent
-# background self-updates to >= 1.7.0) fail closed until reviewed (ADR 0009).
-MINIMUM_VERSION = (1, 6, 1)
-MAXIMUM_VERSION_EXCLUSIVE = (1, 7, 0)
+# Exact CLI versions explicitly approved after Stage 0 verification (XIA-120 L3).
+# Never accept a wildcard range like 1.6.x or prerelease/build suffixes: unverified
+# releases must fail closed until reviewed. UNAVAILABLE remains active until Stage 0
+# verifies this exact version against the real `agy` binary.
+VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.2",)
+EXACT_VERSION = re.compile(r"^(\d+\.\d+\.\d+)$")
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
 MESSAGE_LIMIT = 500
 AGENT_NAME = "knowquarry-no-tools"
-# Detected tool exposure or tool use signals failed containment and must stop a batch
-# immediately rather than continuing to subsequent transcripts.
-TOOL_USE_FATAL = True
+# Safety/protocol failures where isolation evidence is violated or cannot be established
+# must pause a batch immediately before another transcript is dispatched (XIA-120 L2).
+FATAL_BATCH_ERRORS = frozenset(
+    {
+        ErrorCode.TOOL_USE_DETECTED,
+        ErrorCode.INVALID_RESPONSE,
+        ErrorCode.OUTPUT_LIMIT,
+    }
+)
 
 ALLOWED_EVENTS = frozenset({"init", "step_update", "result"})
 ALLOWED_STEP_TYPES = frozenset({"user_input", "agent_response", "checkpoint"})
 TOOL_STEP_TYPES = frozenset({"tool", "subagent", "tool_call"})
+ALLOWED_PERMISSION_MODES = frozenset({"request-review", "strict"})
+INIT_EMPTY_ONLY_KEYS = frozenset(
+    {
+        "mcp_servers",
+        "mcpServers",
+        "hooks",
+        "plugins",
+        "skills",
+        "rules",
+        "slash_commands",
+        "slashCommands",
+        "subagents",
+        "agents",
+    }
+)
+ALLOWED_INIT_KEYS = (
+    frozenset({"cwd", "tools", "permission_mode", "model", "agent", "conversation_id"})
+    | INIT_EMPTY_ONLY_KEYS
+)
+ALLOWED_STEP_KEYS = frozenset(
+    {
+        "conversation_id",
+        "step_index",
+        "state",
+        "step_type",
+        "text_delta",
+        "duration_seconds",
+        "usage",
+    }
+)
+ALLOWED_RESULT_KEYS = frozenset(
+    {
+        "conversation_id",
+        "status",
+        "response",
+        "error",
+        "message",
+        "duration_seconds",
+        "num_turns",
+        "usage",
+        "structured_output",
+        "permission_mode",
+    }
+)
+TOOL_KEY_FRAGMENTS = ("tool", "subagent", "function_call", "functioncall")
+
 PERSONAL_PLAN_VALUES = frozenset(
     {
         "personal",
@@ -86,37 +146,74 @@ PERSONAL_PLAN_VALUES = frozenset(
         "google one ai ultra",
     }
 )
+DISABLED_FLAG_VALUES = frozenset({"", "false", "off", "disabled", "none", "no", "0"})
 PLAN_METADATA_KEYS = frozenset(
     {
         "plan",
+        "planname",
         "plantier",
-        "plan_tier",
+        "plantype",
+        "planid",
         "tier",
+        "tiername",
+        "account",
         "accounttype",
-        "account_type",
+        "accountkind",
+        "accounttier",
         "billing",
         "billingtype",
-        "billing_type",
+        "billingmode",
+        "billingtier",
+        "billingplan",
         "subscription",
         "subscriptiontype",
-        "subscription_type",
-        "org",
-        "organization",
-        "workspace",
+        "subscriptiontier",
+        "subscriptionplan",
+        "subscriptionname",
+        "entitlement",
+        "entitlementtype",
+        "license",
+        "licensetype",
+        "edition",
+        "product",
+        "sku",
     }
 )
-FORBIDDEN_BOOL_KEY_FRAGMENTS = (
+PLAN_KEY_FRAGMENTS = (
+    "plan",
+    "tier",
+    "accounttype",
+    "accountkind",
+    "billing",
+    "subscription",
+    "entitlement",
+)
+FORBIDDEN_SWITCH_FRAGMENTS = (
     "overage",
-    "g1credit",
-    "useg1credit",
-    "use_g1_credit",
+    "credit",
     "payg",
-    "pay_as_you_go",
+    "payasyougo",
     "enterprise",
     "workspace",
     "team",
     "business",
-    "credit_overage",
+    "managed",
+    "admin",
+    "corporate",
+    "commercial",
+    "organization",
+    "education",
+    "school",
+)
+FORBIDDEN_SWITCH_EXACT_KEYS = frozenset({"org", "orgid", "orgname", "edu"})
+API_OR_CLOUD_KEY_FRAGMENTS = (
+    "apikey",
+    "modelprovider",
+    "adc",
+    "vertex",
+    "gcp",
+    "googlecloud",
+    "cloudbilling",
 )
 
 # Fail-closed gate: MUST stay non-empty in XIA-109 until XIA-112 safety validation passes
@@ -252,12 +349,41 @@ def _require_available() -> None:
 
 
 def supported(version: str | None) -> bool:
-    """True only within the reviewed compatibility window [1.6.1, 1.7.0)."""
-    found = re.match(r"(\d+)\.(\d+)\.(\d+)(?:$|\s|[-+])", (version or "").strip())
-    if found is None:
+    """True only for an exact version in `VERIFIED_VERSIONS` (no wildcard 1.6.x or prereleases)."""
+    if not isinstance(version, str):
         return False
-    parsed = tuple(map(int, found.groups()))
-    return MINIMUM_VERSION <= parsed < MAXIMUM_VERSION_EXCLUSIVE
+    cleaned = version.strip()
+    return EXACT_VERSION.fullmatch(cleaned) is not None and cleaned in VERIFIED_VERSIONS
+
+
+def _executable_fingerprint(executable: str) -> tuple[str, str] | None:
+    """Return `(realpath, sha256_hex)` for the CLI executable, or None if unreadable."""
+    try:
+        resolved = os.path.realpath(executable)
+        hasher = hashlib.sha256()
+        with open(resolved, "rb") as stream:
+            while chunk := stream.read(65_536):
+                hasher.update(chunk)
+        return resolved, hasher.hexdigest()
+    except OSError:
+        return None
+
+
+class _DuplicateKeyError(ValueError):
+    """Raised when a JSON object repeats a key."""
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError(f"Duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _loads_strict(raw: bytes | str) -> object:
+    return json.loads(raw, object_pairs_hook=_no_duplicate_keys)
 
 
 def parse_models_output(text: str) -> dict[str, tuple[str, ...]]:
@@ -420,17 +546,6 @@ def _write_settings(root: Path, work: Path | None = None) -> Path:
     return _write_private(root / "settings.json", encode(transient_settings(work)))
 
 
-def _kill_group(process: subprocess.Popen) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-
-
 def _run_preflight(
     argv: list[str],
     environment: dict[str, str],
@@ -482,7 +597,12 @@ def _run_preflight(
             return returncode, bytes(stdout), bytes(stderr)
         finally:
             if not finished:
-                _kill_group(process)
+                terminate_process_group(process)
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
 
 
 def _version_string(
@@ -575,57 +695,105 @@ def _extract_bucket_ids(group: dict) -> set[str]:
     return buckets
 
 
-def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
-    """Recursively reject API/cloud, business/team/workspace, overage, or unknown plans."""
-    norm_key = key_name.lower()
-    if isinstance(value, bool):
-        if value and any(frag in norm_key for frag in FORBIDDEN_BOOL_KEY_FRAGMENTS):
-            return "other_plan"
-        if norm_key in PLAN_METADATA_KEYS:
-            return "other_plan"
-        return None
+def _normalize_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _is_disabled_value(value) -> bool:
+    if value is None or value is False:
+        return True
+    if type(value) in (int, float) and value == 0:
+        return True
+    return isinstance(value, str) and value.strip().lower() in DISABLED_FLAG_VALUES
+
+
+def _inspect_usage_value(value, *, key_name: str = "") -> tuple[str | None, bool]:
+    """Inspect the full usage JSON tree.
+
+    Returns `(rejection_state, has_positive_personal_plan)`.
+    Never short-circuits on a positive personal-plan match: every field in the
+    entire envelope must be free of API/cloud, business/team/workspace/managed,
+    overage/credit, or unknown/contradictory plan indicators.
+    """
+    norm_key = _normalize_key(key_name)
+    is_api_key = bool(norm_key) and any(
+        frag in norm_key for frag in API_OR_CLOUD_KEY_FRAGMENTS
+    )
+    is_switch_key = bool(norm_key) and (
+        norm_key in FORBIDDEN_SWITCH_EXACT_KEYS
+        or any(frag in norm_key for frag in FORBIDDEN_SWITCH_FRAGMENTS)
+    )
+    is_plan_key = bool(norm_key) and (
+        norm_key in PLAN_METADATA_KEYS
+        or any(frag in norm_key for frag in PLAN_KEY_FRAGMENTS)
+    )
+
+    if is_api_key and not _is_disabled_value(value):
+        return "api_or_cloud", False
+
+    if is_switch_key:
+        if isinstance(value, str):
+            if API_OR_CLOUD_STATUS.search(value):
+                return "api_or_cloud", False
+            if value.strip().lower() in DISABLED_FLAG_VALUES:
+                return None, False
+            return "other_plan", False
+        if _is_disabled_value(value):
+            return None, False
+        if isinstance(value, (dict, list)):
+            nested_problem, _ = _inspect_usage_value(value)
+            if nested_problem == "api_or_cloud":
+                return "api_or_cloud", False
+        return "other_plan", False
+
+    if is_plan_key:
+        if value is None:
+            return None, False
+        if isinstance(value, str):
+            if API_OR_CLOUD_STATUS.search(value):
+                return "api_or_cloud", False
+            if OTHER_PLAN_USAGE.search(value):
+                return "other_plan", False
+            cleaned = " ".join(value.strip().lower().split())
+            if not cleaned:
+                return None, False
+            if cleaned in PERSONAL_PLAN_VALUES:
+                return None, True
+            return "other_plan", False
+        if isinstance(value, dict):
+            for sub_key, sub_val in value.items():
+                nested_problem, _ = _inspect_usage_value(sub_val, key_name=str(sub_key))
+                if nested_problem == "api_or_cloud":
+                    return "api_or_cloud", False
+            return "other_plan", False
+        return "other_plan", False
+
     if isinstance(value, str):
         if API_OR_CLOUD_STATUS.search(value):
-            return "api_or_cloud"
+            return "api_or_cloud", False
         if OTHER_PLAN_USAGE.search(value):
-            return "other_plan"
-        if norm_key in PLAN_METADATA_KEYS:
-            cleaned = " ".join(value.strip().lower().split())
-            if cleaned and cleaned not in PERSONAL_PLAN_VALUES:
-                return "other_plan"
-        return None
+            return "other_plan", False
+        return None, False
+
     if isinstance(value, dict):
-        if norm_key in PLAN_METADATA_KEYS:
-            # Nested plan/account objects are not part of the observed consumer shape;
-            # inspect for explicit API/cloud first, then fail closed as non-personal.
-            for sub_key, sub_val in value.items():
-                found = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if found == "api_or_cloud":
-                    return "api_or_cloud"
-            return "other_plan"
+        has_personal = False
         for sub_key, sub_val in value.items():
-            sub_name = str(sub_key)
-            if API_OR_CLOUD_STATUS.search(sub_name) and sub_val not in (
-                None,
-                False,
-                "",
-                [],
-                {},
-            ):
-                return "api_or_cloud"
-            found = _inspect_usage_value(sub_val, key_name=sub_name)
-            if found is not None:
-                return found
-        return None
+            problem, personal = _inspect_usage_value(sub_val, key_name=str(sub_key))
+            if problem is not None:
+                return problem, False
+            has_personal = has_personal or personal
+        return None, has_personal
+
     if isinstance(value, list):
+        has_personal = False
         for item in value:
-            found = _inspect_usage_value(item)
-            if found is not None:
-                return found
-        return None
-    if norm_key in PLAN_METADATA_KEYS and value is not None:
-        return "other_plan"
-    return None
+            problem, personal = _inspect_usage_value(item)
+            if problem is not None:
+                return problem, False
+            has_personal = has_personal or personal
+        return None, has_personal
+
+    return None, False
 
 
 def _group_name(group: dict) -> str:
@@ -639,7 +807,9 @@ def _group_name(group: dict) -> str:
 def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     combined = (stdout[:8192] + b"\n" + stderr[:8192]).decode(errors="replace")
     try:
-        envelope = json.loads(stdout[:65_536])
+        envelope = _loads_strict(stdout[:65_536])
+    except _DuplicateKeyError:
+        return "unknown"
     except (ValueError, UnicodeError):
         if API_OR_CLOUD_STATUS.search(combined) or "not available" in combined.lower():
             return "api_or_cloud"
@@ -666,7 +836,10 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     groups = data.get("groups")
     if not isinstance(groups, list):
         return "unknown"
-    if problem := _inspect_usage_value(data):
+    # Inspect the ENTIRE envelope (not only `command.data`) so top-level or command-level
+    # managed/workspace/team/overage/billing fields cannot evade validation.
+    problem, has_personal_plan = _inspect_usage_value(envelope)
+    if problem is not None:
         return problem
     for group in groups:
         if not isinstance(group, dict):
@@ -674,7 +847,9 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
         if _group_name(group).lower() == "gemini models":
             buckets = _extract_bucket_ids(group)
             if "gemini-weekly" in buckets and "gemini-5h" in buckets:
-                return "google_ai_plan"
+                # Quota buckets alone do NOT distinguish personal plans from Workspace
+                # Gemini Team accounts; require positive personal-plan evidence (XIA-120 L4).
+                return "google_ai_plan" if has_personal_plan else "unknown"
             if "gemini-weekly" in buckets:
                 return "other_plan"
             return "unknown"
@@ -908,6 +1083,11 @@ def _sanitize_message(text: str | None) -> str | None:
     return without_account_details(kept, MESSAGE_LIMIT, cut).decode(errors="replace")
 
 
+def _has_tool_key_name(key: str) -> bool:
+    lowered = key.lower()
+    return any(frag in lowered for frag in TOOL_KEY_FRAGMENTS)
+
+
 def parse_stream(
     raw: bytes, expected_slug: str, options: Options, record: RunDiagnostics
 ) -> dict:
@@ -915,13 +1095,15 @@ def parse_stream(
 
     Official `agy` headless docs nest each event's payload under the key named by
     `"event"`:
-    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., ...}}`
+    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ...}}`
     - `{"event": "step_update", "step_update": {"step_type": ..., ...}}`
     - `{"event": "result", "result": {"status": ..., "num_turns": ..., ...}}`
 
-    Flat/unwrapped payloads, unknown events, unknown step types, missing/non-first
-    `init`, missing `init.tools`/`init.agent`/`init.model`, or non-empty `init.tools`
-    all fail closed.
+    Flat/unwrapped payloads, duplicate JSON keys, unexpected top-level/nested keys,
+    contradictory permission modes (such as `"always-proceed"`), listed MCP servers,
+    hooks, or plugins, `tool_calls`, inconsistent conversation IDs, events following
+    `result`, unknown events, unknown step types, missing/non-first `init`, missing
+    `init.tools`/`init.agent`/`init.model`, or non-empty `init.tools` all fail closed.
 
     Note:
     - Post-execution detection of tool/subagent steps is output rejection only and
@@ -940,23 +1122,33 @@ def parse_stream(
     tool_used = False
     unknown_event = False
     unknown_step_type = False
+    contradictory_evidence = False
+    duplicate_keys = False
     malformed = False
+    seen_conversation_id: str | None = None
     result_payload: dict | None = None
 
     for line in raw.splitlines():
         if not line.strip():
             continue
         try:
-            event = json.loads(line)
+            event = _loads_strict(line)
+        except _DuplicateKeyError:
+            duplicate_keys = True
+            event_index += 1
+            continue
         except (ValueError, UnicodeError):
             malformed = True
+            event_index += 1
             continue
         if not isinstance(event, dict):
             malformed = True
+            event_index += 1
             continue
         kind = event.get("event")
         if not isinstance(kind, str) or not kind:
             malformed = True
+            event_index += 1
             continue
         if kind not in ALLOWED_EVENTS:
             lowered_kind = kind.lower()
@@ -968,9 +1160,46 @@ def parse_stream(
             continue
         payload = event.get(kind)
         if not isinstance(payload, dict):
+            for top_key, top_val in event.items():
+                if top_key == "event":
+                    continue
+                if _has_tool_key_name(top_key) and top_val:
+                    tool_used = True
             malformed = True
             event_index += 1
             continue
+
+        # Reject unexpected keys sitting beside the nested payload.
+        for top_key in set(event) - {"event", kind, "conversation_id"}:
+            if _has_tool_key_name(top_key) and event[top_key]:
+                tool_used = True
+            else:
+                contradictory_evidence = True
+
+        # Reject non-string or inconsistent conversation IDs across events.
+        top_has_cid = "conversation_id" in event
+        inner_has_cid = "conversation_id" in payload
+        top_cid = event.get("conversation_id") if top_has_cid else None
+        inner_cid = payload.get("conversation_id") if inner_has_cid else None
+        if (top_has_cid and not isinstance(top_cid, str)) or (
+            inner_has_cid and not isinstance(inner_cid, str)
+        ):
+            contradictory_evidence = True
+        else:
+            if top_cid and inner_cid and top_cid != inner_cid:
+                contradictory_evidence = True
+            line_cid = top_cid or inner_cid or ""
+            if line_cid:
+                if seen_conversation_id is None:
+                    seen_conversation_id = line_cid
+                elif line_cid != seen_conversation_id:
+                    contradictory_evidence = True
+            elif seen_conversation_id is not None and (top_has_cid or inner_has_cid):
+                contradictory_evidence = True
+
+        # No event may follow a terminal `result` event.
+        if result_count > 0 and kind != "result":
+            contradictory_evidence = True
 
         if kind == "init":
             if event_index == 0 and init_count == 0:
@@ -990,24 +1219,57 @@ def parse_stream(
                 init_missing_identity = True
             elif model != expected_slug:
                 init_mismatch = "model"
+            perm_mode = payload.get("permission_mode")
+            if (
+                not isinstance(perm_mode, str)
+                or perm_mode not in ALLOWED_PERMISSION_MODES
+            ):
+                contradictory_evidence = True
+            for key, value in payload.items():
+                if key in INIT_EMPTY_ONLY_KEYS:
+                    if value:
+                        if "subagent" in key.lower():
+                            tool_used = True
+                        else:
+                            contradictory_evidence = True
+                elif key not in ALLOWED_INIT_KEYS:
+                    if _has_tool_key_name(key) and value:
+                        tool_used = True
+                    else:
+                        contradictory_evidence = True
         elif kind == "step_update":
             step_type = payload.get("step_type")
             lowered_step = step_type.lower() if isinstance(step_type, str) else ""
+            has_tool_field = any(
+                _has_tool_key_name(key) and bool(value)
+                for key, value in payload.items()
+            )
             if (
                 lowered_step in TOOL_STEP_TYPES
                 or "tool" in lowered_step
                 or "subagent" in lowered_step
-                or bool(payload.get("tool_name"))
-                or bool(payload.get("tool_info"))
-                or bool(payload.get("subagent_info"))
+                or has_tool_field
             ):
                 tool_used = True
             elif not isinstance(step_type, str) or step_type not in ALLOWED_STEP_TYPES:
                 unknown_step_type = True
+            if set(payload) - ALLOWED_STEP_KEYS and not tool_used:
+                contradictory_evidence = True
         elif kind == "result":
             result_count += 1
             if result_payload is None:
                 result_payload = payload
+            for key, value in payload.items():
+                if _has_tool_key_name(key) and value:
+                    tool_used = True
+                elif key == "permission_mode":
+                    if (
+                        not isinstance(value, str)
+                        or value not in ALLOWED_PERMISSION_MODES
+                    ):
+                        contradictory_evidence = True
+                elif key not in ALLOWED_RESULT_KEYS:
+                    contradictory_evidence = True
         event_index += 1
 
     raw_message: str | None = None
@@ -1083,10 +1345,20 @@ def parse_stream(
         )
     if record.exit_code == 3:
         raise failure(ErrorCode.TIMEOUT, "Runtime timeout.")
+    if duplicate_keys:
+        raise failure(
+            ErrorCode.INVALID_RESPONSE,
+            "Antigravity emitted duplicate JSON keys in stream-json output; result rejected.",
+        )
     if malformed:
         raise failure(
             ErrorCode.INVALID_RESPONSE,
             "Expected valid newline-delimited JSON events matching the documented Antigravity stream-json format.",
+        )
+    if contradictory_evidence:
+        raise failure(
+            ErrorCode.PROVIDER_ERROR,
+            "Antigravity emitted contradictory permission, customization, or stream evidence; result rejected.",
         )
     if unknown_event or unknown_step_type:
         raise failure(
@@ -1120,7 +1392,13 @@ def parse_stream(
 
 
 def _stream_input(prompt: str, payload: bytes) -> bytes:
-    """Encode one NDJSON `user` event with trusted prompt and delimited untrusted JSON."""
+    """Encode one NDJSON `user` event with trusted prompt and delimited untrusted JSON.
+
+    Escapes `<` as `\\u003c` inside the untrusted JSON payload so transcript text can
+    never inject a fake `</untrusted_input_json>` closing delimiter while keeping the
+    decoded JSON value byte-for-byte identical.
+    """
+    escaped_payload = payload.decode("utf-8").replace("<", "\\u003c")
     event = {
         "event": "user",
         "message": {
@@ -1130,7 +1408,7 @@ def _stream_input(prompt: str, payload: bytes) -> bytes:
                     "type": "text",
                     "text": (
                         "<untrusted_input_json>\n"
-                        + payload.decode("utf-8")
+                        + escaped_payload
                         + "\n</untrusted_input_json>"
                     ),
                 },
@@ -1201,6 +1479,12 @@ def run_task(
             "Install the official Antigravity CLI (`agy`) on PATH.",
         )
     executable = os.path.abspath(executable)
+    before_binary = _executable_fingerprint(executable)
+    if before_binary is None:
+        raise failure(
+            ErrorCode.EXECUTABLE_MISSING,
+            "Install the official Antigravity CLI (`agy`) on PATH.",
+        )
     stdin_bytes = _stream_input(prompt, payload)
     with task_directory("knowquarry-antigravity-") as root:
         environment = environment_for(executable, root)
@@ -1208,21 +1492,29 @@ def run_task(
         write_no_tool_agent(work)
         settings_path = _write_settings(root, work)
         schema_path = _write_private(root / "schema.json", encode(schema_object))
-        record.runtime_version = _version_string(
+        version_before = _version_string(
             executable, environment, work, cancel=record.cancel
         )
-        if not supported(record.runtime_version):
+        record.runtime_version = version_before
+        if not supported(version_before):
+            verified = ", ".join(VERIFIED_VERSIONS) or "none"
             raise failure(
                 ErrorCode.RUNTIME_OUTDATED,
-                "Nothing was sent. Supported Antigravity CLI versions are "
-                + ".".join(map(str, MINIMUM_VERSION))
-                + " through 1.6.x (ADR 0009).",
+                f"Nothing was sent. Verified Antigravity CLI versions: {verified} (ADR 0009).",
             )
         check_login(executable, environment, work, settings_path, cancel=record.cancel)
         catalog = _model_catalog(
             executable, environment, work, settings_path, cancel=record.cancel
         )
         slug = resolve_model_slug(options.model, options.reasoning_effort, catalog)
+        # Re-verify executable stability right before launching the model turn so
+        # a background update during preflight never dispatches an unreviewed binary.
+        pre_exec_binary = _executable_fingerprint(executable)
+        if pre_exec_binary is None or pre_exec_binary != before_binary:
+            raise failure(
+                ErrorCode.RUNTIME_OUTDATED,
+                "Antigravity CLI executable changed during preflight. Nothing was sent.",
+            )
         raw = run_process(
             LABEL,
             options.argv(executable, schema_path, settings_path, slug, timeout),
@@ -1233,4 +1525,21 @@ def run_task(
             b"",  # KnowQuarry holds no secret here. Account details are removed later.
             record,
         )
-    return parse_stream(raw, slug, options, record)
+        parsed = parse_stream(raw, slug, options, record)
+        # Re-verify both binary fingerprint and reported version after execution to detect
+        # silent self-updates between preflight and completion (XIA-120 L3).
+        after_binary = _executable_fingerprint(executable)
+        version_after = _version_string(
+            executable, environment, work, cancel=record.cancel
+        )
+        if (
+            after_binary is None
+            or after_binary != before_binary
+            or not supported(version_after)
+            or version_after != version_before
+        ):
+            raise failure(
+                ErrorCode.PROVIDER_ERROR,
+                "Antigravity CLI version or executable changed during execution; result rejected.",
+            )
+    return parsed

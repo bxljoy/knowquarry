@@ -1284,6 +1284,29 @@ def _agy_usage_with(groups, **extra):
                 },
             }
         },
+        {
+            "usage_payload": {
+                **copy.deepcopy(DEFAULT_USAGE),
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "groups": DEFAULT_USAGE["command"]["data"]["groups"],
+                    },
+                },
+            }
+        },
+        {
+            "usage_payload": {
+                **copy.deepcopy(DEFAULT_USAGE),
+                "is_managed": True,
+            }
+        },
+        {
+            "usage_payload": {
+                **copy.deepcopy(DEFAULT_USAGE),
+                "overages": "on",
+            }
+        },
     ],
 )
 def test_antigravity_login_and_billing_ambiguity_blocks_dispatch(

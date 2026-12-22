@@ -221,6 +221,91 @@ def task_directory(prefix):
         yield root
 
 
+def _descendant_pids(root_pid: int) -> tuple[set[int], set[int]]:
+    """Best-effort snapshot of live descendant PIDs and own-session PGIDs.
+
+    Captures children/grandchildren still attached to `root_pid` (including those
+    that called `setsid()` while `root_pid` is still alive). Already-reparented
+    orphans in their own session cannot be reliably attributed in POSIX user space.
+    """
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,pgid="],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set(), set()
+    if result.returncode != 0:
+        return set(), set()
+    children: dict[int, list[int]] = {}
+    pgid_of: dict[int, int] = {}
+    same_group: set[int] = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        try:
+            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        if pid <= 1:
+            continue
+        children.setdefault(ppid, []).append(pid)
+        pgid_of[pid] = pgid
+        if pgid == root_pid and pid != root_pid:
+            same_group.add(pid)
+    descendants: set[int] = set(same_group)
+    stack = [root_pid, *same_group]
+    seen = {root_pid, *same_group}
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child not in seen:
+                seen.add(child)
+                descendants.add(child)
+                stack.append(child)
+    descendants.discard(os.getpid())
+    own_groups = {pid for pid in descendants if pgid_of.get(pid) == pid}
+    return descendants, own_groups
+
+
+def terminate_process_group(process: subprocess.Popen) -> None:
+    """Best-effort SIGKILL of `process`, its process group, and live descendants.
+
+    Never raises ProcessLookupError or PermissionError (which macOS can return
+    from `killpg` on an exited session leader), so callers preserve `CANCELLED`
+    or `TIMEOUT` errors cleanly.
+    """
+    descendants, own_groups = _descendant_pids(process.pid)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    for pgid in own_groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for pid in descendants:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if process.poll() is None:
+        try:
+            process.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _remaining(deadline: float) -> float:
     return max(0.0, deadline - monotonic())
 
@@ -316,11 +401,14 @@ def run_process(
                     label, ErrorCode.TIMEOUT, "Runtime timeout."
                 ) from None
             finally:
-                # A child may retain stdout even if its parent has already exited.
-                if not finished and process.returncode is None:
+                # Kill the process group and any live descendants on abnormal exit,
+                # and reap same-group survivors that closed stdout/stderr on normal exit.
+                if not finished:
+                    terminate_process_group(process)
+                else:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except (ProcessLookupError, PermissionError):
                         pass
 
 

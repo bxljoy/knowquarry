@@ -31,6 +31,9 @@ DEFAULT_MODELS = (
     "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)"
 )
 
+# Synthetic offline usage fixture. Includes `"plan": "personal"` as a placeholder for
+# positive personal-plan identification; exact real-CLI field names must be observed
+# during Stage 0 (XIA-118 / XIA-120 L4).
 DEFAULT_USAGE = {
     "status": "SUCCESS",
     "num_turns": 0,
@@ -44,6 +47,7 @@ DEFAULT_USAGE = {
     "command": {
         "name": "usage",
         "data": {
+            "plan": "personal",
             "groups": [
                 {
                     "name": "Gemini Models",
@@ -61,7 +65,7 @@ DEFAULT_USAGE = {
                         {"id": "3p-weekly", "remaining_fraction": 1.0},
                     ],
                 },
-            ]
+            ],
         },
     },
 }
@@ -145,6 +149,21 @@ if "login" in args and "--status" in args:
     if state["login_status_spawn_grandchild"]:
         code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
         subprocess.Popen([sys.executable, "-c", code, state["login_status_spawn_grandchild"]])
+    if state["login_status_spawn_session_child"]:
+        code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
+        subprocess.Popen(
+            [sys.executable, "-c", code, state["login_status_spawn_session_child"]],
+            start_new_session=True,
+        )
+    if state["login_status_orphan_hold_stdout"]:
+        # Spawn a brief new-session child that inherits stdout and exit the parent at once
+        # to reproduce macOS EPERM when killpg targets an already-exited session leader.
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(0.8)"],
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        sys.exit(0)
     if state["login_status_seconds"]:
         time.sleep(state["login_status_seconds"])
     if any(k in os.environ for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH")):
@@ -168,6 +187,9 @@ if "usage" in args and "--json" in args:
 
 if "models" in args:
     log(base | {{"kind": "models"}})
+    if state["mutate_self_on_models"]:
+        with (here / "agy").open("a") as self_file:
+            self_file.write("\\n# updated-during-models\\n")
     if state["models_text"]:
         print(state["models_text"])
     sys.exit(state["models_rc"])
@@ -208,6 +230,23 @@ if "--input-format" in args and "--output-format" in args:
         code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
         subprocess.Popen([sys.executable, "-c", code, call_cfg["spawn_grandchild"]])
 
+    if call_cfg["spawn_detached_same_group"]:
+        code = "import sys,time;from pathlib import Path;time.sleep(0.4);Path(sys.argv[1]).touch()"
+        subprocess.Popen(
+            [sys.executable, "-c", code, call_cfg["spawn_detached_same_group"]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    if call_cfg["version_after_stream"]:
+        state["version"] = call_cfg["version_after_stream"]
+        (here / "state.json").write_text(json.dumps(state))
+
+    if call_cfg["mutate_self_on_stream"]:
+        with (here / "agy").open("a") as self_file:
+            self_file.write("\\n# updated-during-stream\\n")
+
     if call_cfg["seconds"]:
         time.sleep(call_cfg["seconds"])
 
@@ -221,6 +260,8 @@ if "--input-format" in args and "--output-format" in args:
         sys.exit(call_cfg["exit_code"])
 
     if call_cfg["raw_stdout_bytes"]:
+        if call_cfg["raw_stdout_prefix"]:
+            sys.stdout.write(call_cfg["raw_stdout_prefix"])
         chunk = json.dumps(
             {{
                 "event": "step_update",
@@ -366,12 +407,17 @@ def _default_state() -> dict:
         "login_status_rc": 0,
         "login_status_seconds": 0,
         "login_status_spawn_grandchild": None,
+        "login_status_spawn_session_child": None,
+        "login_status_orphan_hold_stdout": False,
         "usage_payload": DEFAULT_USAGE,
         "usage_raw": None,
         "usage_stderr": "",
         "usage_rc": 0,
         "models_text": DEFAULT_MODELS,
         "models_rc": 0,
+        "mutate_self_on_models": False,
+        "mutate_self_on_stream": False,
+        "version_after_stream": None,
         "pre_init_events": [],
         "init_event": None,
         "extra_init_events": [],
@@ -381,11 +427,13 @@ def _default_state() -> dict:
         "extra_result_events": [],
         "omit_result": False,
         "raw_stdout": None,
+        "raw_stdout_prefix": "",
         "raw_stdout_bytes": 0,
         "stderr_text": "",
         "exit_code": 0,
         "seconds": 0,
         "spawn_grandchild": None,
+        "spawn_detached_same_group": None,
         "answer": UNSET,
         "problems": [],
     }
