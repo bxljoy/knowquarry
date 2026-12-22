@@ -734,12 +734,10 @@ def _work(root, batch, reviewed, adapter, options, control, save):
         except (ValueError, RuntimeError, KeyError, TypeError):
             code = "unexpected"
         _settle(root, item, code)
+        fatal_errors = getattr(adapter, "FATAL_BATCH_ERRORS", ())
         if code is None:
             rejected = 0
-        elif code in RESULT_PROBLEMS and not (
-            code == ErrorCode.TOOL_USE_DETECTED
-            and getattr(adapter, "TOOL_USE_FATAL", False)
-        ):
+        elif code in RESULT_PROBLEMS and code not in fatal_errors:
             rejected += 1
             if rejected == MAX_REJECTED:
                 return _pause(batch, "repeated")

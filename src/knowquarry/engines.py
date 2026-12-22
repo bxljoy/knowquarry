@@ -5,7 +5,6 @@ billing, defaults and readiness here. Nothing in this module runs a model, signs
 switches from one engine to another.
 """
 
-import inspect
 from dataclasses import dataclass
 
 from . import antigravity, claude_code, claude_plan, codex, config
@@ -255,10 +254,11 @@ def _antigravity(facts):
             "(https://antigravity.google/docs/install/?tab=cli), then sign in with `agy login`.",
         )
     if not facts.get("supported"):
+        verified = ", ".join(antigravity.VERIFIED_VERSIONS) or "none"
         return Readiness(
             False,
-            "Antigravity CLI version isn't supported, or couldn't be read.",
-            "Install a supported version (1.6.1 through 1.6.x; ADR 0009).",
+            "Antigravity CLI version isn't on the verified list, or couldn't be read.",
+            f"Install a verified Antigravity CLI version ({verified}; ADR 0009).",
         )
     unknown = Readiness(
         False,
@@ -341,25 +341,10 @@ def list_models(key):
 
 
 def probe_models(probes, key):
-    """Call `probes.models(key)` (or a zero-argument legacy Codex test double)."""
+    """Call `probes.models(key)` when this engine discovers models dynamically."""
     if not has_model_catalog(key):
         return None
-    fn = probes.models
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        params = None
-    if params is not None and not any(
-        param.kind
-        in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.VAR_POSITIONAL,
-        )
-        for param in params.values()
-    ):
-        return fn() if key == "codex" else None
-    return fn(key)
+    return probes.models(key)
 
 
 def recommended_model(key, listed=None):

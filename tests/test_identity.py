@@ -51,12 +51,25 @@ RELEASED = {
 # [1.6.1, 1.7.0) (L3), and hardened preflight cancel/group-kill/`--no-server` (L7).
 # Still unreleased behind `UNAVAILABLE`; prior `codex`, `claude-plan/1`, and `claude-code`
 # identities and fingerprints remain untouched. Previous fingerprint: 725ea48a…f22685.
+# 2026-12-22, XIA-120 offline dispatch blockers: added exact `VERIFIED_VERSIONS` allowlist
+# plus pre/post-run executable and version checks (L3), rejected contradictory permission,
+# customization, duplicate-key, conversation-ID, and post-result stream evidence (L9),
+# escaped `<` as `\u003c` inside untrusted input JSON (Section D), and kept `UNAVAILABLE`
+# active (zero published Antigravity notes exist). Prior `codex`, `claude-plan/1`, and
+# `claude-code` identities and fingerprints remain byte-identical. Previous fingerprint:
+# 35b315f6…6d120ea.
+# 2026-12-22, XIA-120 corrective revision (PR #69 review): accepted documented
+# `json_schema` object in `init` and `result` (matching `expected_schema`, B1),
+# removed unsafe post-reap `killpg` cleanup (B2), and narrowed provisional billing
+# matching to reject upgrade/marketing text (deferred to Stage 0A). Still unreleased
+# behind `UNAVAILABLE`; prior `codex`, `claude-plan/1`, and `claude-code` identities
+# and fingerprints remain byte-identical. Previous fingerprint: 016adfa8…d0eb22.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "35b315f64cbe581d5d7cf956fea5fb38e66bb57169469504992f97ea66d120ea",
+    "antigravity/1": "d6483de77eecb62f579571d72328fe7c01bbc66dd6ac1e92fe987eecc05e6482",
 }
 
 

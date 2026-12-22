@@ -478,7 +478,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "google_ai_plan",
             },
             False,
-            ("version isn't supported", "1.6.1 through 1.6.x", "ADR 0009"),
+            ("verified list", "1.6.2", "ADR 0009"),
         ),
         (
             {

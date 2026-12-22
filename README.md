@@ -35,7 +35,7 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 | None for now | Nothing. Import, read, search and collect subtitles without AI | None | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
 | Claude Code | The official [Claude Code](https://code.claude.com/docs/en/overview), signed in with `claude auth login` using a Claude Pro or Max plan | Your Claude plan and its limits; usage credits may apply if you turned them on | Claude Opus 5.5 at Medium |
-| Antigravity *(currently disabled)* | The official [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) (`agy` 1.6.1+), signed in with `agy login` using a personal Google AI plan | Your Google AI plan and its limits; AI credit overages may apply if enabled in your account or settings | Dynamically discovered first-party Gemini models (recommended: Gemini Neon at Medium) |
+| Antigravity *(currently disabled)* | The official [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) (verified `agy` version), signed in with `agy login` using a personal Google AI plan | Your Google AI plan and its limits; AI credit overages may apply if enabled in your account or settings | Dynamically discovered first-party Gemini models (recommended: Gemini Neon at Medium) |
 
 KnowQuarry runs the official command-line tool on your computer. It never installs it or stores its credentials, and it asks before sending anything.
 
