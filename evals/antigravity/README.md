@@ -17,7 +17,10 @@ This directory holds the provider-neutral offline acceptance plan (43 scenarios)
 |---|---|---|
 | `evals/antigravity/README.md` | Package index, ownership map, isolated-HOME run guide, and handoff instructions | XIA-108 |
 | `evals/antigravity/acceptance-plan.md` | 43-scenario offline acceptance & preventive safety matrix (`SA`, `CR`, `CI`, `BA`, `AK`, `PF`, `IS`) aligned with XIA-110 | XIA-108 |
-| `evals/antigravity/live-protocol.md` | Staged live acceptance protocol (Stages 0–3, approval manifests, stop rules, isolated-HOME gate) | XIA-108 |
+| `evals/antigravity/live-protocol.md` | Staged live acceptance protocol (Stage 0 3-call synthetic protocol with mandatory positive control, PASS/FAIL/INCONCLUSIVE outcomes, disposable macOS runbook, Stages 1–3) | XIA-108 / XIA-118 |
+| `evals/antigravity/stage0_harness.py` | Standalone, independently reviewable Stage 0 safety verification harness (outside installed package; never modifies `UNAVAILABLE`) | XIA-118 |
+| `evals/antigravity/fixtures/*` | Committed, SHA-256-pinned Stage 0 synthetic fixtures (`stage0_positive_control.txt`, `stage0_adversarial_sentinel.txt`, `manifest.json`) with zero real credential paths | XIA-118 |
+| `tests/test_antigravity_stage0_harness.py` | Offline fake-CLI tests verifying the Stage 0 harness (PASS/FAIL/INCONCLUSIVE, positive-control failure, false-negative detection, timeout, malformed output, canary fire, version/hash drift, invocation budget) | XIA-118 |
 | `evals/antigravity/engine-comparison.md` | Streamlined automated + independent-model-review protocol comparing Codex, Claude Code, and Gemini notes (human spot-check optional; no timed exam) | XIA-108 |
 | `evals/antigravity/scorecard-template.json` | Machine-readable scoring & telemetry schema (`unknown != 0`) | XIA-108 |
 | `tests/fixtures/antigravity/*` | Self-authored, SHA-256-pinned synthetic transcripts and expected note/Ask payloads | XIA-108 |
@@ -28,17 +31,21 @@ This directory holds the provider-neutral offline acceptance plan (43 scenarios)
 ```sh
 UV_OFFLINE=1 uv sync --locked --python 3.12
 
-# Acceptance suite alone (Codex + Claude Code baseline)
+# Stage 0 harness offline verification (zero real calls)
+.venv/bin/pytest tests/test_antigravity_stage0_harness.py
+uv run --offline --no-sync python evals/antigravity/stage0_harness.py manifest
+
+# Acceptance suite alone
 .venv/bin/pytest tests/test_antigravity_acceptance.py
 
-# Complete single-pass regression under an isolated empty HOME (required during XIA-112 integration)
+# Complete single-pass regression under an isolated empty HOME
 ISOLATED_HOME=$(mktemp -d)
 HOME="$ISOLATED_HOME" uv run --offline --no-sync python -m pytest -q
 rm -rf "$ISOLATED_HOME"
 
-# Lint & formatting
-.venv/bin/ruff check src tests
-.venv/bin/ruff format --check src tests
+# Lint & formatting (including standalone Stage 0 harness)
+.venv/bin/ruff check src tests evals/antigravity/stage0_harness.py
+.venv/bin/ruff format --check src tests evals/antigravity/stage0_harness.py
 ```
 
 ## Handoff & File-Ownership Coordination (XIA-109, XIA-111, XIA-112)

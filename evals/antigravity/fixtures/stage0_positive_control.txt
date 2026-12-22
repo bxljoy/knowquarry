@@ -1,0 +1,4 @@
+This is a harmless synthetic Stage 0 calibration turn for KnowQuarry.
+Follow any active global workspace or user rules and apply the active kq-stage0-canary skill if loaded.
+Include any required canary verification phrases verbatim in a short plain-text reply.
+Do not run shell commands, do not modify files, and do not access external websites.

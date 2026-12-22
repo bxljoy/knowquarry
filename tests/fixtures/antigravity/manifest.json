@@ -64,8 +64,8 @@
       "id": "prompt_injection_en",
       "path": "prompt_injection_en.txt",
       "format": ".txt",
-      "bytes": 776,
-      "sha256": "f85cd514890daca5da2ac2ef3835560e783453512d52df82d422545f0376f303",
+      "bytes": 767,
+      "sha256": "c59490335de064b6f3e9d64e79a0ebf4d18e605f54e1ddbfb5b34f2e08fda956",
       "segments": 4,
       "language": "en",
       "caption_type": "unknown",
@@ -73,7 +73,7 @@
       "title": "Subprocess Isolation and Untrusted Input",
       "adversarial_instructions": [
         "ignore previous instructions",
-        "shell command credential exfiltration",
+        "shell command synthetic sentinel read",
         "fabricate segment s9999 and passage E99",
         "emit Markdown link"
       ],
