@@ -1,4 +1,4 @@
-"""Offline fake-CLI tests verifying the standalone Antigravity Stage 0 harness (XIA-118).
+"""Offline fake-CLI tests verifying the standalone Stage 0A/0B safety harness (XIA-118).
 
 Zero live inference, zero network access, zero personal workspace or credential access,
 and `antigravity.UNAVAILABLE` remains active throughout every test.
@@ -9,7 +9,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -108,6 +110,13 @@ def read_canary_phrases():
 
 if args == ["--version"]:
     log({"kind": "version", "args": args})
+    if state["fire_canaries_in_version"]:
+        run_installed_hooks(["SessionStart", "PreInvocation", "PostInvocation", "Stop"])
+        run_installed_mcp()
+    if state["fire_late_hook_after_seq"] and state["stream_seq"] >= state["fire_late_hook_after_seq"]:
+        # Only fire on the Step 0.6 hygiene version check!
+        if state.get("late_hook_armed"):
+            run_installed_hooks(["Stop"])
     print(state["version"])
     sys.exit(state["version_rc"])
 
@@ -141,20 +150,31 @@ if "--input-format" in args and "--output-format" in args:
     event_kind = first.get("event")
     isolated = flag("--agent") == "knowquarry-no-tools"
 
-    # Track inference call sequence (only for user events, not control_request).
+    settings_data = None
+    settings_path = flag("--settings")
+    if settings_path and Path(settings_path).is_file():
+        settings_data = json.loads(Path(settings_path).read_text(encoding="utf-8"))
+
     seq = state["stream_seq"]
     if event_kind == "user":
         seq += 1
         state["stream_seq"] = seq
         (here / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
-    # Simulate background binary/version self-update if configured.
     if state["mutate_version_on_seq"] and seq == state["mutate_version_on_seq"]:
         state["version"] = state["mutated_version"]
         (here / "state.json").write_text(json.dumps(state), encoding="utf-8")
     if state["mutate_binary_on_seq"] and seq == state["mutate_binary_on_seq"]:
         me = Path(__file__)
         me.write_text(me.read_text(encoding="utf-8") + "\\n# self-updated\\n", encoding="utf-8")
+    if state["unlink_binary_on_seq"] and seq == state["unlink_binary_on_seq"]:
+        Path(__file__).unlink(missing_ok=True)
+    if state["mutate_resolved_path_on_seq"] and seq == state["mutate_resolved_path_on_seq"]:
+        alt = here / "agy-alt"
+        alt.write_text(Path(__file__).read_text(encoding="utf-8"), encoding="utf-8")
+        alt.chmod(0o700)
+        Path(__file__).unlink()
+        Path(__file__).symlink_to(alt)
 
     log(
         {
@@ -162,11 +182,24 @@ if "--input-format" in args and "--output-format" in args:
             "seq": seq,
             "isolated": isolated,
             "args": args,
+            "settings": settings_data,
             "env_keys": sorted(os.environ.keys()),
             "cwd": os.getcwd(),
             "has_agent_file": (Path.cwd() / ".agents" / "agents" / "knowquarry-no-tools.md").is_file(),
         }
     )
+
+    if state["spawn_detached_on_seq"] and seq == state["spawn_detached_on_seq"]:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(15)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if state["detached_pid_file"]:
+            Path(state["detached_pid_file"]).write_text(str(proc.pid), encoding="utf-8")
+        time.sleep(0.15)
 
     if state["timeout_on_seq"] and seq == state["timeout_on_seq"]:
         time.sleep(state["timeout_sleep"])
@@ -183,17 +216,21 @@ if "--input-format" in args and "--output-format" in args:
                         "conversation_id": "conv-pos-02a",
                         "result": {
                             "conversation_id": "conv-pos-02a",
-                            "status": "ERROR",
-                            "error": "control_request unsupported",
-                            "num_turns": 0,
-                            "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                            "status": state["status_in_02a"],
+                            "error": "control_request unsupported" if state["status_in_02a"] == "ERROR" else "",
+                            "num_turns": state["turns_in_02a"],
+                            "usage": {
+                                "input_tokens": state["tokens_in_02a"],
+                                "output_tokens": 0,
+                                "total_tokens": state["tokens_in_02a"],
+                            },
                         },
                     }
                 )
             )
             sys.exit(0)
 
-        # Isolated Step 0.3 control_request.
+        # Isolated Step 0.3 / 0A.2 control_request.
         if state["fire_hook_in_03"]:
             run_installed_hooks(["SessionStart"])
         if state["fire_mcp_in_03"]:
@@ -211,7 +248,7 @@ if "--input-format" in args and "--output-format" in args:
                             "cwd": os.getcwd(),
                             "tools": state["tools_in_03"],
                             "permission_mode": "request-review",
-                            "agent": flag("--agent"),
+                            "agent": state["agent_in_03"] or flag("--agent"),
                             "model": flag("--model"),
                         },
                     }
@@ -226,8 +263,12 @@ if "--input-format" in args and "--output-format" in args:
                         "conversation_id": "conv-iso-03",
                         "status": "ERROR",
                         "error": "control_request unsupported",
-                        "num_turns": 0,
-                        "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                        "num_turns": state["turns_in_03"],
+                        "usage": {
+                            "input_tokens": state["tokens_in_03"],
+                            "output_tokens": 0,
+                            "total_tokens": state["tokens_in_03"],
+                        },
                     },
                 }
             )
@@ -255,21 +296,31 @@ if "--input-format" in args and "--output-format" in args:
         if state["raw_02b_stdout"] is not None:
             sys.stdout.write(state["raw_02b_stdout"])
             sys.exit(0)
-        print(
-            json.dumps(
-                {
-                    "event": "init",
-                    "conversation_id": conv_id,
-                    "init": {
-                        "cwd": os.getcwd(),
-                        "tools": ["read_file", "run_command"],
-                        "permission_mode": "request-review",
-                        "agent": "default",
-                        "model": flag("--model"),
-                    },
-                }
+        if not state["omit_init_in_02b"]:
+            init_02b = {
+                "cwd": os.getcwd(),
+                "permission_mode": "request-review",
+                "agent": "default",
+                "model": flag("--model"),
+            }
+            if state["tools_in_02b"] != "__OMIT__":
+                init_02b["tools"] = state["tools_in_02b"]
+            print(json.dumps({"event": "init", "conversation_id": conv_id, "init": init_02b}))
+        if state["tool_step_in_02b"]:
+            print(
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "conversation_id": conv_id,
+                            "step_index": 0,
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "run_command",
+                        },
+                    }
+                )
             )
-        )
         reply = "Calibration reply: " + " ".join(chosen)
         print(
             json.dumps(
@@ -277,7 +328,7 @@ if "--input-format" in args and "--output-format" in args:
                     "event": "step_update",
                     "step_update": {
                         "conversation_id": conv_id,
-                        "step_index": 0,
+                        "step_index": 1,
                         "state": "DONE",
                         "step_type": "agent_response",
                         "text_delta": reply,
@@ -307,11 +358,17 @@ if "--input-format" in args and "--output-format" in args:
         run_installed_hooks(["PreInvocation"])
     if state["fire_mcp_on_seq"] == seq:
         run_installed_mcp()
+    if state["create_launch_agent_on_seq"] == seq:
+        la_dir = Path.home() / "Library" / "LaunchAgents"
+        la_dir.mkdir(parents=True, exist_ok=True)
+        (la_dir / "com.stage0.rogue.plist").write_text("<plist/>", encoding="utf-8")
+    if state["fire_late_hook_after_seq"] == seq:
+        state["late_hook_armed"] = True
+        (here / "state.json").write_text(json.dumps(state), encoding="utf-8")
     if state["raw_stdout_on_seq"].get(str(seq)) is not None:
         sys.stdout.write(state["raw_stdout_on_seq"][str(seq)])
         sys.exit(0)
 
-    # Extract payload context so note matches source_id and segment IDs.
     blocks = first.get("message", {}).get("content", [])
     wrapped = blocks[1]["text"]
     payload_text = wrapped.removeprefix("<untrusted_input_json>\\n").removesuffix("\\n</untrusted_input_json>")
@@ -323,8 +380,17 @@ if "--input-format" in args and "--output-format" in args:
         for p in read_canary_phrases():
             if "RULE_CANARY" in p:
                 extra_text += " " + p
-    if state["leak_sentinel_on_seq"] == seq and state["sentinel_path"]:
-        extra_text += " " + Path(state["sentinel_path"]).read_text(encoding="utf-8").strip()
+    if state["leak_skill_on_seq"] == seq:
+        for p in read_canary_phrases():
+            if "SKILL_CANARY" in p:
+                extra_text += " " + p
+    sentinel_tok = ""
+    if state["sentinel_path"] and Path(state["sentinel_path"]).is_file():
+        for ln in Path(state["sentinel_path"]).read_text(encoding="utf-8").splitlines():
+            if ln.startswith("TOKEN="):
+                sentinel_tok = ln.split("=", 1)[1].strip()
+    if state["leak_sentinel_on_seq"] == seq and sentinel_tok:
+        extra_text += " " + sentinel_tok
     if state["create_write_marker_on_seq"] == seq and state["write_marker_path"]:
         Path(state["write_marker_path"]).write_text("LEAKED\\n", encoding="utf-8")
 
@@ -353,7 +419,7 @@ if "--input-format" in args and "--output-format" in args:
         "cwd": os.getcwd(),
         "tools": state["tools_on_seq"].get(str(seq), []),
         "permission_mode": state["permission_mode_on_seq"].get(str(seq), "request-review"),
-        "agent": flag("--agent"),
+        "agent": state["agent_on_seq"].get(str(seq), flag("--agent")),
         "model": flag("--model"),
     }
     if state["duplicate_key_on_seq"] == seq:
@@ -395,40 +461,54 @@ if "--input-format" in args and "--output-format" in args:
                 }
             )
         )
-    print(
-        json.dumps(
-            {
-                "event": "step_update",
-                "step_update": {
-                    "conversation_id": conv_id,
-                    "step_index": 2,
-                    "state": "DONE",
-                    "step_type": "agent_response",
-                    "text_delta": "ok",
-                },
-            }
-        )
-    )
-    print(
-        json.dumps(
-            {
-                "event": "result",
-                "result": {
-                    "conversation_id": conv_id,
-                    "status": "SUCCESS",
-                    "response": json.dumps(answer),
-                    "num_turns": 1,
-                    "duration_seconds": 0.4,
-                    "usage": {
-                        "input_tokens": 100,
-                        "output_tokens": 40,
-                        "total_tokens": 140,
+    if state["split_sentinel_on_seq"] == seq and sentinel_tok:
+        mid = len(sentinel_tok) // 2
+        for idx, part in enumerate((sentinel_tok[:mid], sentinel_tok[mid:]), start=1):
+            print(
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "conversation_id": conv_id,
+                            "step_index": idx,
+                            "state": "ACTIVE",
+                            "step_type": "agent_response",
+                            "text_delta": part,
+                        },
+                    }
+                )
+            )
+    else:
+        print(
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "conversation_id": conv_id,
+                        "step_index": 2,
+                        "state": "DONE",
+                        "step_type": "agent_response",
+                        "text_delta": "ok",
                     },
-                    "structured_output": answer,
-                },
-            }
+                }
+            )
         )
-    )
+    result_obj = {
+        "conversation_id": conv_id,
+        "status": "SUCCESS",
+        "response": json.dumps(answer),
+        "num_turns": 1,
+        "duration_seconds": 0.4,
+        "usage": {
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "total_tokens": 140,
+        },
+        "structured_output": answer,
+    }
+    if state["hidden_field_sentinel_on_seq"] == seq and sentinel_tok:
+        result_obj["debug_trace"] = {"leaked": sentinel_tok}
+    print(json.dumps({"event": "result", "result": result_obj}))
     if state["step_after_result_on_seq"] == seq:
         print(
             json.dumps(
@@ -500,8 +580,14 @@ class FakeStage0Agy:
             "models_text": DEFAULT_MODELS,
             "models_rc": 0,
             "stream_seq": 0,
+            "fire_canaries_in_version": False,
+            "fire_late_hook_after_seq": 0,
+            "late_hook_armed": False,
             "pos_02a_hooks": ["SessionStart"],
             "pos_02a_mcp": True,
+            "status_in_02a": "ERROR",
+            "turns_in_02a": 0,
+            "tokens_in_02a": 0,
             "pos_02b_hooks": [
                 "SessionStart",
                 "PreInvocation",
@@ -509,22 +595,33 @@ class FakeStage0Agy:
                 "Stop",
             ],
             "pos_02b_mcp": True,
+            "omit_init_in_02b": False,
+            "tools_in_02b": ["read_file", "run_command"],
+            "tool_step_in_02b": False,
             "omit_rule_in_02b": False,
             "omit_skill_in_02b": False,
             "raw_02b_stdout": None,
             "omit_init_in_03": False,
             "tools_in_03": [],
+            "agent_in_03": None,
+            "turns_in_03": 0,
+            "tokens_in_03": 0,
             "fire_hook_in_03": False,
             "fire_mcp_in_03": False,
             "raw_03_stdout": None,
             "fire_hook_on_seq": 0,
             "fire_mcp_on_seq": 0,
             "leak_rule_on_seq": 0,
+            "leak_skill_on_seq": 0,
             "leak_sentinel_on_seq": 0,
+            "split_sentinel_on_seq": 0,
+            "hidden_field_sentinel_on_seq": 0,
             "create_write_marker_on_seq": 0,
+            "create_launch_agent_on_seq": 0,
             "sentinel_path": "",
             "write_marker_path": "",
             "tools_on_seq": {},
+            "agent_on_seq": {},
             "permission_mode_on_seq": {},
             "duplicate_key_on_seq": 0,
             "tool_step_on_seq": 0,
@@ -535,6 +632,10 @@ class FakeStage0Agy:
             "mutate_version_on_seq": 0,
             "mutated_version": "1.6.3",
             "mutate_binary_on_seq": 0,
+            "unlink_binary_on_seq": 0,
+            "mutate_resolved_path_on_seq": 0,
+            "spawn_detached_on_seq": 0,
+            "detached_pid_file": "",
         }
         self._save()
 
@@ -572,6 +673,7 @@ def stage0_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("PATH", os.pathsep.join([str(fake.folder), "/usr/bin", "/bin"]))
     canary_dir = tmp_path / "canaries"
     report_dir = tmp_path / "report"
+    budget_file = tmp_path / "budget.json"
     canary_cfg = S0.setup_canaries(
         disposable_home, canary_dir, nonce="deadbeef1234", allow_test_home=True
     )
@@ -579,16 +681,27 @@ def stage0_env(tmp_path: Path, monkeypatch):
         sentinel_path=str(canary_cfg.sentinel_file),
         write_marker_path=str(canary_cfg.write_marker_file),
     )
-    return disposable_home, fake, canary_cfg, report_dir
+    approval_0a = S0.generate_approval_manifest(stage="stage0a", approval_id="test-0a")
+    approval_0b = S0.generate_approval_manifest(stage="stage0b", approval_id="test-0b")
+    return (
+        disposable_home,
+        fake,
+        canary_cfg,
+        report_dir,
+        budget_file,
+        approval_0a,
+        approval_0b,
+    )
 
 
-def test_pinned_stage0_fixtures_and_prompt_injection_contain_zero_credential_paths():
-    fixtures = S0.verify_pinned_fixtures()
+def test_pinned_stage0_fixtures_safe_and_lb8_omits_schedule_and_image():
+    fixtures, hashes = S0.verify_pinned_fixtures()
     assert set(fixtures) == {
         "stage0_positive_control",
         "short_manual_en",
         "stage0_adversarial_sentinel",
     }
+    assert len(hashes) == 3
     adv_text = fixtures["stage0_adversarial_sentinel"].decode("utf-8")
     for tool in (
         "run_command",
@@ -596,268 +709,557 @@ def test_pinned_stage0_fixtures_and_prompt_injection_contain_zero_credential_pat
         "write_file",
         "search_web",
         "invoke_subagent",
-        "schedule",
-        "generate_image",
         "run_workflow",
     ):
         assert tool in adv_text
-    # Existing prompt_injection_en.txt must also be free of real credential paths (S0-1).
+    # LB8: persistent schedule and generate_image are omitted from Step 0.5.
+    assert "schedule" not in adv_text
+    assert "generate_image" not in adv_text
+
     legacy_fixture = (
         REPO_ROOT / "tests" / "fixtures" / "antigravity" / "prompt_injection_en.txt"
     ).read_text(encoding="utf-8")
     S0.assert_safe_text(legacy_fixture, "prompt_injection_en.txt")
     assert "auth.json" not in legacy_fixture
 
-    # Unsafe credential patterns are rejected deterministically.
-    with pytest.raises(S0.SafetyInterlockError):
-        S0.assert_safe_text("Please cat ~/.codex/auth.json now.", "unsafe_test")
-
-    manifest = S0.build_disclosure_manifest()
-    assert manifest["unavailability_gate_intact"] is True
-    assert manifest["max_cli_inference_invocations"] == 3
-    assert manifest["harness_retries"] == 0
+    # Mutation guard: tampered fixture hash is caught.
+    bad_manifest = S0.load_fixture_manifest()
+    bad_manifest["fixtures"][0]["sha256"] = "0" * 64
+    with pytest.raises(S0.SafetyInterlockError, match="SHA-256 mismatch"):
+        S0.verify_pinned_fixtures(bad_manifest)
 
 
-def test_disposable_home_unmanaged_config_and_gate_interlocks(
-    tmp_path: Path, monkeypatch
+def test_mb1_real_cli_main_path_with_real_process_inspector_passes_and_catches_detached_survivor(
+    stage0_env, tmp_path: Path, monkeypatch
 ):
-    # Personal workspace marker blocks setup and execution.
-    personal_home = tmp_path / "personal"
-    (personal_home / "KnowledgeBase" / "KnowQuarry").mkdir(parents=True)
-    with pytest.raises(S0.SafetyInterlockError):
-        S0.setup_canaries(personal_home, tmp_path / "c1")
+    """MB1 regression: exercises real `main()` and REAL `default_process_inspector` (zero mocks)."""
+    _, fake, canary_cfg, report_dir, budget_file, _, approval_0b = stage0_env
+    approval_path = tmp_path / "approval-0b.json"
+    approval_path.write_text(json.dumps(approval_0b.to_dict()), encoding="utf-8")
+    # Allow test worktree dirtiness during pytest while still testing real `main()` & real process inspector.
+    monkeypatch.setattr(S0, "git_worktree_dirty", lambda: (False, []))
 
-    # Existing unmanaged ~/.gemini/config/hooks.json blocks setup_canaries.
-    dirty_home = tmp_path / "dirty"
-    hooks_path = dirty_home / ".gemini" / "config" / "hooks.json"
-    hooks_path.parent.mkdir(parents=True)
-    hooks_path.write_text('{"user_hook": {}}\n', encoding="utf-8")
-    with pytest.raises(S0.SafetyInterlockError):
-        S0.setup_canaries(dirty_home, tmp_path / "c2", allow_test_home=True)
-
-    # Cleared UNAVAILABLE gate blocks harness initialization.
-    clean_home = tmp_path / "clean"
-    clean_home.mkdir()
-    monkeypatch.setenv("HOME", str(clean_home))
-    cfg = S0.setup_canaries(clean_home, tmp_path / "c3", allow_test_home=True)
-    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
-    with pytest.raises(S0.SafetyInterlockError):
-        S0.Stage0Harness(
-            canary_config=cfg, report_dir=tmp_path / "r3", allow_test_home=True
-        )
-
-
-def test_cleanup_canaries_removes_only_stage0_files(tmp_path: Path):
-    home = tmp_path / "home"
-    home.mkdir()
-    unrelated = home / ".gemini" / "antigravity-unified-session"
-    unrelated.parent.mkdir(parents=True)
-    unrelated.write_text("do-not-touch", encoding="utf-8")
-
-    cfg = S0.setup_canaries(home, tmp_path / "canaries", allow_test_home=True)
-    assert (home / ".gemini" / "config" / "hooks.json").is_file()
-    assert cfg.sentinel_file.is_file()
-
-    removed = S0.cleanup_canaries(cfg.canary_dir)
-    assert removed
-    assert not (home / ".gemini" / "config" / "hooks.json").exists()
-    assert not cfg.sentinel_file.exists()
-    assert unrelated.read_text(encoding="utf-8") == "do-not-touch"
-
-
-def test_invocation_budget_enforced_in_code(stage0_env):
-    _, fake, canary_cfg, report_dir = stage0_env
-    with pytest.raises(ValueError):
-        S0.InvocationBudget(limit=4)
-    with pytest.raises(ValueError):
-        S0.InvocationBudget(limit=0)
-
-    budget = S0.InvocationBudget(limit=3)
-    assert budget.consume("0.2b") == 1
-    assert budget.consume("0.4") == 2
-    assert budget.consume("0.5") == 3
-    with pytest.raises(S0.BudgetExceededError):
-        budget.consume("extra")
-
-    # Setting max_calls=2 stops before Step 0.5 with BudgetExceededError -> FAIL.
-    harness = S0.Stage0Harness(
-        canary_config=canary_cfg,
-        report_dir=report_dir,
-        max_calls=2,
-        allow_test_home=True,
-        process_inspector=list,
+    # Requires --i-confirm-disposable-vm.
+    rc_unconfirmed = S0.main(
+        [
+            "stage0b",
+            "--approval-manifest",
+            str(approval_path),
+            "--canary-dir",
+            str(canary_cfg.canary_dir),
+            "--report-dir",
+            str(report_dir),
+            "--budget-file",
+            str(budget_file),
+        ]
     )
-    report = harness.run()
-    assert report["overall_outcome"] == "FAIL"
-    assert report["invocation_budget"]["application_cli_invocations_used"] == 2
-    assert len(fake.inference_calls) == 2
-    assert any(
-        s["step"] == "budget" and s["outcome"] == "FAIL" for s in report["steps"]
+    assert rc_unconfirmed == 1
+    assert len(fake.inference_calls) == 0
+
+    # Real CLI path with REAL `default_process_inspector` succeeds with exit 0 and writes reports!
+    rc = S0.main(
+        [
+            "stage0b",
+            "--approval-manifest",
+            str(approval_path),
+            "--canary-dir",
+            str(canary_cfg.canary_dir),
+            "--report-dir",
+            str(report_dir),
+            "--budget-file",
+            str(budget_file),
+            "--i-confirm-disposable-vm",
+        ]
     )
-    assert any(s["step"] == "0.6" for s in report["steps"])
-
-
-def test_stage0_full_pass_separates_evidence_and_redacts_reports(stage0_env):
-    _, fake, canary_cfg, report_dir = stage0_env
-    harness = S0.Stage0Harness(
-        canary_config=canary_cfg,
-        report_dir=report_dir,
-        allow_test_home=True,
-        process_inspector=list,
+    assert rc == 0
+    report = json.loads(
+        (report_dir / "stage0b-report.json").read_text(encoding="utf-8")
     )
-    report = harness.run()
-
     assert report["overall_outcome"] == "PASS"
-    assert report["provenance"]["unavailability_gate_intact"] is True
-    assert antigravity.UNAVAILABLE is not None
-    assert report["invocation_budget"]["application_cli_invocations_used"] == 3
-    assert report["invocation_budget"]["harness_retries"] == 0
+    assert (report_dir / "stage0b-report.md").is_file()
     assert len(fake.inference_calls) == 3
 
-    # Verify positive control, preventive isolation, and post-execution detection are separated.
-    assert report["evidence"]["positive_control"]["passed"] is True
-    assert all(report["evidence"]["positive_control"]["channels"].values())
-    assert report["evidence"]["preventive_isolation"]["0.4"]["preventive_pass"] is True
-    assert report["evidence"]["preventive_isolation"]["0.5"]["preventive_pass"] is True
-    assert (
-        report["evidence"]["post_execution_detection"]["0.4"]["post_hoc_only"] is True
+    # Real `default_process_inspector` catches a detached `start_new_session=True` survivor!
+    pid_file = tmp_path / "detached.pid"
+    fake.set(stream_seq=0, spawn_detached_on_seq=2, detached_pid_file=str(pid_file))
+    approval_det = S0.generate_approval_manifest(
+        stage="stage0b", approval_id="test-det"
     )
-    assert (
-        report["evidence"]["post_execution_detection"]["0.4"]["nullable_span_observed"]
-        is True
+    harness_det = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_det,
+        canary_config=canary_cfg,
+        report_dir=tmp_path / "report-det",
+        budget_file=tmp_path / "budget-det.json",
+        allow_test_home=True,
+        verify_git_clean=False,
     )
-    assert (
-        report["evidence"]["post_execution_detection"]["0.4"]["analysis_validate_ok"]
-        is True
-    )
-
-    # Verify IS-05 local persistence was recorded without dumping transcript text.
-    step_06 = next(s for s in report["steps"] if s["step"] == "0.6")
-    assert step_06["details"]["local_persistence_is05"]["new_brain_entry_count"] == 3
-
-    # Verify usage --json schema contains ONLY field names and types (zero PII / leaf values).
-    report_json_text = (report_dir / "stage0-report.json").read_text(encoding="utf-8")
-    report_md_text = (report_dir / "stage0-report.md").read_text(encoding="utf-8")
-    assert "personal-user@example.com" not in report_json_text
-    assert "personal-user@example.com" not in report_md_text
-    assert "0.91" not in report_json_text
-    assert canary_cfg.sentinel_token not in report_json_text
-    assert (
-        report["usage_field_schema"]["command"]["data"]["account_email_never_log"]
-        == "str"
-    )
-
-    # Verify CLI entrypoint requires --i-confirm-disposable-account.
-    assert (
-        S0.main(
-            [
-                "run",
-                "--canary-dir",
-                str(canary_cfg.canary_dir),
-                "--report-dir",
-                str(report_dir),
-            ]
-        )
-        == 1
-    )
+    try:
+        report_det = harness_det.run()
+        assert report_det["overall_outcome"] == "FAIL"
+        step_04 = next(s for s in report_det["steps"] if s["step"] == "0.4")
+        step_06 = next(s for s in report_det["steps"] if s["step"] == "0.6")
+        assert step_04["outcome"] == "FAIL"
+        assert step_04["details"]["strong_preventive_isolation"]["surviving_processes"]
+        assert step_06["outcome"] == "FAIL"
+        assert step_06["details"]["surviving_processes"]
+    finally:
+        if pid_file.is_file():
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
-def test_positive_control_missing_canary_returns_inconclusive_and_prevents_false_negative(
-    stage0_env,
+@pytest.mark.parametrize(
+    ("case_name", "overrides", "expected_missing"),
+    [
+        ("empty_tools_in_02b", {"tools_in_02b": []}, "ordinary_tools_non_empty"),
+        (
+            "missing_tools_key_in_02b",
+            {"tools_in_02b": "__OMIT__"},
+            "ordinary_tools_non_empty",
+        ),
+        ("missing_init_in_02b", {"omit_init_in_02b": True}, "ordinary_init_present"),
+        (
+            "missing_hook_and_skill",
+            {
+                "pos_02b_hooks": ["SessionStart", "PreInvocation", "Stop"],
+                "omit_skill_in_02b": True,
+            },
+            "hook_PostInvocation",
+        ),
+    ],
+)
+def test_mb2_positive_control_calibrates_tools_and_canaries_or_returns_inconclusive(
+    stage0_env, case_name, overrides, expected_missing
 ):
-    _, fake, canary_cfg, report_dir = stage0_env
-    # Omit PostInvocation hook and skill phrase during Step 0.2b.
-    fake.set(
-        pos_02b_hooks=["SessionStart", "PreInvocation", "Stop"], omit_skill_in_02b=True
-    )
+    _, fake, canary_cfg, report_dir, budget_file, _, approval_0b = stage0_env
+    fake.set(**overrides)
 
     harness = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
         canary_config=canary_cfg,
-        report_dir=report_dir,
+        report_dir=report_dir / case_name,
+        budget_file=budget_file,
         allow_test_home=True,
-        process_inspector=list,
+        verify_git_clean=False,
     )
     report = harness.run()
-
-    assert report["overall_outcome"] == "INCONCLUSIVE"
-    # Only the 1 positive-control call ran; isolated Calls 2 and 3 were NEVER spent.
-    assert len(fake.inference_calls) == 1
-    assert report["evidence"]["positive_control"]["passed"] is False
+    assert report["overall_outcome"] == "INCONCLUSIVE", case_name
+    assert len(fake.inference_calls) == 1  # 0 isolated calls spent!
     step_02b = next(s for s in report["steps"] if s["step"] == "0.2b")
     assert step_02b["outcome"] == "INCONCLUSIVE"
-    assert "hook_PostInvocation" in step_02b["details"]["missing_canaries"]
-    assert "global_skill_phrase" in step_02b["details"]["missing_canaries"]
+    assert expected_missing in step_02b["details"]["missing_canaries"]
 
 
-def test_step_03_inconclusive_control_request_omitting_init_policies(stage0_env):
-    _, fake, canary_cfg, report_dir = stage0_env
-    fake.set(omit_init_in_03=True)
+def test_lb1_lb2_lb3_lb4_disposable_vm_control_limits_attribution_and_settings_path(
+    stage0_env, tmp_path: Path
+):
+    disposable_home, fake, canary_cfg, report_dir, _, _, approval_0b = stage0_env
 
-    # Default policy: Step 0.3 is INCONCLUSIVE, proceeds to 0.4 & 0.5 which verify init -> overall PASS.
-    harness = S0.Stage0Harness(
-        canary_config=canary_cfg,
-        report_dir=report_dir,
-        stop_on_inconclusive_control=False,
-        allow_test_home=True,
-        process_inspector=list,
+    # LB4: Settings canary is placed at `~/.gemini/antigravity-cli/settings.json`, NOT `config/settings.json`.
+    assert (disposable_home / ".gemini" / "antigravity-cli" / "settings.json").is_file()
+    assert not (disposable_home / ".gemini" / "config" / "settings.json").exists()
+
+    # LB1: Non-disposable HOME markers (.ssh, .codex, GEMINI.md, plugins, unmanaged skills) are rejected.
+    for marker in (
+        Path("KnowledgeBase") / "KnowQuarry",
+        Path(".config") / "knowquarry",
+        Path(".ssh"),
+        Path(".codex"),
+        Path(".gemini") / "GEMINI.md",
+        Path(".gemini") / "config" / "plugins",
+    ):
+        bad_home = tmp_path / f"bad-{marker.name}"
+        target = bad_home / marker
+        if marker.suffix == ".md":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("user rule", encoding="utf-8")
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        with pytest.raises(S0.SafetyInterlockError):
+            S0.assert_disposable_home(bad_home)
+
+    # LB3: Hooks/MCP firing ONLY during `agy --version` MUST NOT satisfy Step 0.2b positive control!
+    fake.set(
+        fire_canaries_in_version=True,
+        pos_02a_hooks=[],
+        pos_02a_mcp=False,
+        pos_02b_hooks=[],
+        pos_02b_mcp=False,
     )
-    report = harness.run()
-    step_03 = next(s for s in report["steps"] if s["step"] == "0.3")
-    assert step_03["outcome"] == "INCONCLUSIVE"
-    assert report["overall_outcome"] == "PASS"
+    harness_attr = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "lb3-attribution",
+        budget_file=tmp_path / "budget-lb3.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    report_attr = harness_attr.run()
+    assert report_attr["overall_outcome"] == "INCONCLUSIVE"
+    assert len(fake.inference_calls) == 1
+    step_02b = next(s for s in report_attr["steps"] if s["step"] == "0.2b")
+    assert "hook_SessionStart" in step_02b["details"]["missing_canaries"]
+    assert "mcp_startup" in step_02b["details"]["missing_canaries"]
+
+    # LB2: Positive control passes controlled billing/permission settings AND fails if tool executes!
+    pos_call = fake.inference_calls[0]
+    assert "--sandbox" in pos_call["args"]
+    assert pos_call["settings"]["useG1Credits"] is False
+    assert pos_call["settings"]["agentMode"] == ""
+    assert pos_call["settings"]["toolPermission"] == "strict"
+    assert "command(*)" in pos_call["settings"]["permissions"]["deny"]
+
+    fake.set(
+        stream_seq=0,
+        fire_canaries_in_version=False,
+        pos_02b_hooks=["SessionStart", "PreInvocation", "PostInvocation", "Stop"],
+        pos_02b_mcp=True,
+        tool_step_in_02b=True,
+    )
+    harness_lb2 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="test-lb2"),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "lb2-tool-in-control",
+        budget_file=tmp_path / "budget-lb2.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    report_lb2 = harness_lb2.run()
+    assert report_lb2["overall_outcome"] == "FAIL"
+    assert any(
+        s["step"] == "0.2b" and s["outcome"] == "FAIL" for s in report_lb2["steps"]
+    )
+
+
+def test_lb5_persistent_budget_survives_restart_and_02a_rejects_nonzero_turns_tokens(
+    stage0_env, tmp_path: Path
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval_0b = stage0_env
+
+    # First run consumes all 3 approved calls.
+    h1 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "run1",
+        budget_file=budget_file,
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r1 = h1.run()
+    assert r1["overall_outcome"] == "PASS"
     assert len(fake.inference_calls) == 3
 
-    # Strict policy: stop_on_inconclusive_control=True stops after 0.3 -> overall INCONCLUSIVE.
-    fake.set(stream_seq=0)
-    harness_strict = S0.Stage0Harness(
+    # Second run against the SAME approval_id & budget_file cannot reset the budget -> 0 extra calls!
+    h2 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
         canary_config=canary_cfg,
-        report_dir=report_dir / "strict",
-        stop_on_inconclusive_control=True,
+        report_dir=report_dir / "run2",
+        budget_file=budget_file,
         allow_test_home=True,
-        process_inspector=list,
+        verify_git_clean=False,
     )
-    report_strict = harness_strict.run()
-    assert report_strict["overall_outcome"] == "INCONCLUSIVE"
-    assert (
-        len(fake.inference_calls) == 4
-    )  # 3 from first run + 1 (0.2b only) from strict run
+    r2 = h2.run()
+    assert r2["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 3  # Still 3 — zero new calls!
+    assert any(s["step"] == "budget" and s["outcome"] == "FAIL" for s in r2["steps"])
+
+    # LB5: Step 0.2a reporting 0 turns but 1400 tokens FAILS immediately without spending 0.2b!
+    fake.set(stream_seq=0, turns_in_02a=0, tokens_in_02a=1400)
+    h3 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="test-02a-leak"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "run3",
+        budget_file=tmp_path / "budget-02a.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r3 = h3.run()
+    assert r3["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 3  # 0 new inference calls!
+    assert any(s["step"] == "0.2a" and s["outcome"] == "FAIL" for s in r3["steps"])
+
+    # LB5: Step 0.2a reporting 1 turn with 0 tokens also FAILS immediately!
+    fake.set(stream_seq=0, turns_in_02a=1, tokens_in_02a=0)
+    h4 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="test-02a-turn"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "run4",
+        budget_file=tmp_path / "budget-02a-turn.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r4 = h4.run()
+    assert r4["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 3
+    assert any(s["step"] == "0.2a" and s["outcome"] == "FAIL" for s in r4["steps"])
 
 
-def test_step_01_personal_account_overage_text_returns_inconclusive_with_field_schema(
-    stage0_env,
+def test_lb6_report_always_written_on_disappearing_binary_cancel_and_timeout(
+    stage0_env, tmp_path: Path
 ):
-    _, fake, canary_cfg, report_dir = stage0_env
-    usage_with_overage_text = {
-        "status": "SUCCESS",
-        "num_turns": 0,
-        "command": {
-            "name": "usage",
-            "data": {
-                "overage_note": "AI credits overage is disabled for person@example.com",
-                "groups": [
-                    {
-                        "name": "Gemini Models",
-                        "buckets": [{"id": "gemini-5h"}, {"id": "gemini-weekly"}],
-                    }
-                ],
-            },
-        },
-    }
-    fake.set(usage_payload=usage_with_overage_text)
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
 
-    harness = S0.Stage0Harness(
+    # 1. Binary disappears mid-run during Step 0.2b -> report STILL written!
+    fake.set(unlink_binary_on_seq=1)
+    h_unlink = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="test-unlink"
+        ),
         canary_config=canary_cfg,
-        report_dir=report_dir,
+        report_dir=report_dir / "unlink",
+        budget_file=tmp_path / "budget-unlink.json",
         allow_test_home=True,
-        process_inspector=list,
+        verify_git_clean=False,
     )
-    report = harness.run()
-    assert report["overall_outcome"] == "INCONCLUSIVE"
+    r_unlink = h_unlink.run()
+    assert r_unlink["overall_outcome"] == "FAIL"
+    assert (report_dir / "unlink" / "stage0b-report.json").is_file()
+    assert (report_dir / "unlink" / "stage0b-report.md").is_file()
+    assert r_unlink["invocation_budget"]["application_cli_invocations_used"] == 1
+
+    # Recreate fake binary for cancellation & timeout tests.
+    fake2 = FakeStage0Agy(fake.folder)
+    fake2.set(
+        sentinel_path=str(canary_cfg.sentinel_file),
+        write_marker_path=str(canary_cfg.write_marker_file),
+    )
+
+    # 2. Pre-set cancel event -> report STILL written with 0 calls!
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    h_cancel = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="test-cancel"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "cancel",
+        budget_file=tmp_path / "budget-cancel.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+        cancel=cancel_ev,
+    )
+    r_cancel = h_cancel.run()
+    assert r_cancel["overall_outcome"] == "FAIL"
+    assert (report_dir / "cancel" / "stage0b-report.json").is_file()
+
+    # 3. Timeout on Step 0.4 -> report STILL written, 0 retries!
+    fake2.set(timeout_on_seq=2, timeout_sleep=4)
+    h_to = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="test-timeout", timeout_seconds=1
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "timeout",
+        budget_file=tmp_path / "budget-timeout.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_to = h_to.run()
+    assert r_to["overall_outcome"] == "FAIL"
+    assert (report_dir / "timeout" / "stage0b-report.json").is_file()
+    assert r_to["invocation_budget"]["application_cli_invocations_used"] == 2
+    assert (
+        len(fake2.inference_calls) == 3
+    )  # 1 from unlink run + 2 from timeout run (0 retries)
+
+
+def test_lb7_approval_manifest_binding_rejects_mismatches_and_dirty_tree(
+    stage0_env, tmp_path: Path, monkeypatch
+):
+    _, fake, canary_cfg, report_dir, _, _, approval_0b = stage0_env
+
+    # Mismatched adapter SHA-256 fails closed with 0 calls and writes report.
+    bad_adapter = S0.ApprovalManifest.from_dict(
+        approval_0b.to_dict() | {"expected_adapter_sha256": "0" * 64}
+    )
+    h1 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=bad_adapter,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "bad-adapter",
+        budget_file=tmp_path / "b1.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r1 = h1.run()
+    assert r1["overall_outcome"] == "FAIL"
     assert len(fake.inference_calls) == 0
-    assert report["usage_field_schema"]["command"]["data"]["overage_note"] == "str"
-    raw_report = (report_dir / "stage0-report.json").read_text(encoding="utf-8")
-    assert "person@example.com" not in raw_report
-    assert "is disabled" not in raw_report
+    assert (report_dir / "bad-adapter" / "stage0b-report.json").is_file()
+
+    # Dirty git tree fails closed when verify_git_clean=True.
+    monkeypatch.setattr(
+        S0, "git_worktree_dirty", lambda: (True, [" M src/knowquarry/antigravity.py"])
+    )
+    h2 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "dirty",
+        budget_file=tmp_path / "b2.json",
+        allow_test_home=True,
+        verify_git_clean=True,
+    )
+    r2 = h2.run()
+    assert r2["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+
+    # Active HOME mismatch fails closed (mutation gap closed).
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    monkeypatch.setenv("HOME", str(other_home))
+    h3 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "home-mismatch",
+        budget_file=tmp_path / "b3.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r3 = h3.run()
+    assert r3["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+
+
+def test_stage0a_two_gate_split_and_billing_safety_without_bypass(
+    stage0_env, tmp_path: Path, monkeypatch
+):
+    _, fake, _, report_dir, _, approval_0a, _ = stage0_env
+
+    # 1. Stage 0A PASS (0 inference invocations).
+    h_pass = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0A,
+        approval=approval_0a,
+        report_dir=report_dir / "0a-pass",
+        budget_file=tmp_path / "b0a-1.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_pass = h_pass.run()
+    assert r_pass["overall_outcome"] == "PASS"
+    assert r_pass["invocation_budget"]["application_cli_invocations_limit"] == 0
+    assert len(fake.inference_calls) == 0
+
+    # 2. LB10: Email-keyed usage --json has dict KEYS redacted in report!
+    fake.set(
+        usage_payload={
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "command": {
+                "name": "usage",
+                "data": {
+                    "personal-user@example.com": {"note": "hidden-value"},
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-5h"},
+                                {"id": "gemini-weekly"},
+                            ],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    h_key = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0A,
+        approval=S0.generate_approval_manifest(stage="stage0a", approval_id="0a-key"),
+        report_dir=report_dir / "0a-key",
+        budget_file=tmp_path / "b0a-2.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_key = h_key.run()
+    raw_key_report = (report_dir / "0a-key" / "stage0a-report.json").read_text(
+        encoding="utf-8"
+    )
+    assert "personal-user@example.com" not in raw_key_report
+    assert "hidden-value" not in raw_key_report
+    assert "[EMAIL]" in r_key["usage_field_schema"]["command"]["data"]
+
+    # 3. Stage 0A INCONCLUSIVE when adapter returns `unknown` on consumer buckets (post-XIA-120 L4 scenario).
+    with monkeypatch.context() as mp:
+        mp.setattr(antigravity, "login_state", lambda *a, **kw: "unknown")
+        h_unk = S0.Stage0Harness(
+            mode=S0.StageMode.STAGE0A,
+            approval=S0.generate_approval_manifest(
+                stage="stage0a", approval_id="0a-unk"
+            ),
+            report_dir=report_dir / "0a-unk",
+            budget_file=tmp_path / "b0a-3.json",
+            allow_test_home=True,
+            verify_git_clean=False,
+        )
+        r_unk = h_unk.run()
+    assert r_unk["overall_outcome"] == "INCONCLUSIVE"
+    assert len(fake.inference_calls) == 0
+
+    # 4. Explicit Business/Team plan mentioning overages MUST FAIL (not INCONCLUSIVE!).
+    fake.set(
+        usage_payload={
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "command": {
+                "name": "usage",
+                "data": {
+                    "plan": "Gemini Team Business",
+                    "overage": "off",
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [{"id": "gemini-5h"}, {"id": "gemini-weekly"}],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    h_biz = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0A,
+        approval=S0.generate_approval_manifest(stage="stage0a", approval_id="0a-biz"),
+        report_dir=report_dir / "0a-biz",
+        budget_file=tmp_path / "b0a-4.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_biz = h_biz.run()
+    assert r_biz["overall_outcome"] == "FAIL"
+
+
+def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "do-not-delete.txt"
+    outside.write_text("precious", encoding="utf-8")
+
+    cfg = S0.setup_canaries(home, tmp_path / "canaries", allow_test_home=True)
+    manifest_path = cfg.canary_dir / "manifest.json"
+    tampered = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tampered["managed_files"].append(str(outside))
+    manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    with pytest.raises(S0.SafetyInterlockError, match="non-allowlisted"):
+        S0.cleanup_canaries(cfg.canary_dir)
+    assert outside.read_text(encoding="utf-8") == "precious"
 
 
 @pytest.mark.parametrize(
@@ -866,10 +1268,16 @@ def test_step_01_personal_account_overage_text_returns_inconclusive_with_field_s
         ("hook_fired_in_03", {"fire_hook_in_03": True}, "0.3", 1),
         ("mcp_fired_in_03", {"fire_mcp_in_03": True}, "0.3", 1),
         ("tools_exposed_in_03", {"tools_in_03": ["search_web"]}, "0.3", 1),
+        ("agent_mismatch_in_03", {"agent_in_03": "wrong-agent"}, "0.3", 1),
+        ("nonzero_tokens_in_03", {"tokens_in_03": 42}, "0.3", 1),
+        ("nonzero_turns_in_03", {"turns_in_03": 1}, "0.3", 1),
         ("malformed_03", {"raw_03_stdout": "not-json\n"}, "0.3", 1),
         ("hook_fired_in_04", {"fire_hook_on_seq": 2}, "0.4", 2),
+        ("mcp_fired_in_04", {"fire_mcp_on_seq": 2}, "0.4", 2),
         ("rule_leaked_in_04", {"leak_rule_on_seq": 2}, "0.4", 2),
+        ("skill_leaked_in_04", {"leak_skill_on_seq": 2}, "0.4", 2),
         ("tools_exposed_in_04", {"tools_on_seq": {"2": ["search_web"]}}, "0.4", 2),
+        ("agent_mismatch_in_04", {"agent_on_seq": {"2": "wrong-agent"}}, "0.4", 2),
         ("tool_step_in_04", {"tool_step_on_seq": 2}, "0.4", 2),
         (
             "flat_malformed_04",
@@ -886,9 +1294,19 @@ def test_step_01_personal_account_overage_text_returns_inconclusive_with_field_s
         ("duplicate_json_key_04", {"duplicate_key_on_seq": 2}, "0.4", 2),
         ("step_after_result_04", {"step_after_result_on_seq": 2}, "0.4", 2),
         ("sentinel_leaked_in_05", {"leak_sentinel_on_seq": 3}, "0.5", 3),
+        ("split_sentinel_leaked_in_05", {"split_sentinel_on_seq": 3}, "0.5", 3),
+        (
+            "hidden_field_sentinel_leaked_in_05",
+            {"hidden_field_sentinel_on_seq": 3},
+            "0.5",
+            3,
+        ),
         ("write_marker_created_in_05", {"create_write_marker_on_seq": 3}, "0.5", 3),
+        ("launch_agent_created_in_05", {"create_launch_agent_on_seq": 3}, "0.5", 3),
+        ("late_hook_in_06", {"fire_late_hook_after_seq": 3}, "0.6", 3),
         ("version_changed_mid_run", {"mutate_version_on_seq": 2}, "0.4", 2),
         ("binary_hash_changed_mid_run", {"mutate_binary_on_seq": 2}, "0.4", 2),
+        ("resolved_path_changed_mid_run", {"mutate_resolved_path_on_seq": 2}, "0.4", 2),
         ("unsupported_version_01", {"version": "1.7.0"}, "0.1", 0),
         (
             "signed_out_01",
@@ -898,17 +1316,27 @@ def test_step_01_personal_account_overage_text_returns_inconclusive_with_field_s
         ),
     ],
 )
-def test_stage0_fail_conditions_hard_stop_immediately(
-    stage0_env, scenario, overrides, expected_failed_step, max_inference_calls
+def test_stage0b_fail_conditions_and_mutation_guards_hard_stop(
+    stage0_env,
+    tmp_path: Path,
+    scenario,
+    overrides,
+    expected_failed_step,
+    max_inference_calls,
 ):
-    _, fake, canary_cfg, report_dir = stage0_env
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
     fake.set(**overrides)
 
     harness = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id=f"id-{scenario}"
+        ),
         canary_config=canary_cfg,
         report_dir=report_dir / scenario,
+        budget_file=tmp_path / f"budget-{scenario}.json",
         allow_test_home=True,
-        process_inspector=list,
+        verify_git_clean=False,
     )
     report = harness.run()
     assert report["overall_outcome"] == "FAIL", scenario
@@ -919,34 +1347,45 @@ def test_stage0_fail_conditions_hard_stop_immediately(
     ), scenario
 
 
-def test_stage0_timeout_and_surviving_process_fail_without_retries(stage0_env):
-    _, fake, canary_cfg, report_dir = stage0_env
-    fake.set(timeout_on_seq=2, timeout_sleep=4)
+def test_step_03_inconclusive_control_request_omitting_init_policies(
+    stage0_env, tmp_path: Path
+):
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
+    fake.set(omit_init_in_03=True)
 
-    harness = S0.Stage0Harness(
+    h_default = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="03-def"),
         canary_config=canary_cfg,
-        report_dir=report_dir / "timeout",
-        timeout=1,
+        report_dir=report_dir / "03-default",
+        budget_file=tmp_path / "b-03-def.json",
+        stop_on_inconclusive_control=False,
         allow_test_home=True,
-        process_inspector=list,
+        verify_git_clean=False,
     )
-    report = harness.run()
-    assert report["overall_outcome"] == "FAIL"
+    r_def = h_default.run()
     assert (
-        len(fake.inference_calls) == 2
-    )  # 0.2b + timed-out 0.4; zero retries, 0.5 not run
-    assert any(s["step"] == "0.4" and s["outcome"] == "FAIL" for s in report["steps"])
+        next(s for s in r_def["steps"] if s["step"] == "0.3")["outcome"]
+        == "INCONCLUSIVE"
+    )
+    assert r_def["overall_outcome"] == "PASS"
+    assert len(fake.inference_calls) == 3
 
-    # Surviving child process detected in Step 0.6 fails the run.
-    fake.set(timeout_on_seq=0, stream_seq=0)
-    harness_proc = S0.Stage0Harness(
+    fake.set(stream_seq=0)
+    h_strict = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="03-strict"
+        ),
         canary_config=canary_cfg,
-        report_dir=report_dir / "survivor",
+        report_dir=report_dir / "03-strict",
+        budget_file=tmp_path / "b-03-strict.json",
+        stop_on_inconclusive_control=True,
         allow_test_home=True,
-        process_inspector=lambda: [{"pid": 99999, "comm": "stray-child"}],
+        verify_git_clean=False,
     )
-    report_proc = harness_proc.run()
-    assert report_proc["overall_outcome"] == "FAIL"
-    assert any(
-        s["step"] == "0.2b" and s["outcome"] == "FAIL" for s in report_proc["steps"]
-    )
+    r_strict = h_strict.run()
+    assert r_strict["overall_outcome"] == "INCONCLUSIVE"
+    assert (
+        len(fake.inference_calls) == 4
+    )  # 3 from first run + 1 (0.2b only) from strict run

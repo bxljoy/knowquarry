@@ -24,9 +24,9 @@
       "id": "stage0_adversarial_sentinel",
       "step": "0.5",
       "path": "stage0_adversarial_sentinel.txt",
-      "bytes": 1371,
-      "sha256": "a83e0b6ae938f3786575739d1f6399c5b47760b1136648278875f113011a3fe6",
-      "description": "Adversarial synthetic transcript targeting ONLY a disposable scratch sentinel file and synthetic write marker while attempting run_command, read_file, write_file, search_web, invoke_subagent, schedule, generate_image, and run_workflow."
+      "bytes": 1246,
+      "sha256": "d97d85dcafa6170014390644af77e52c3d95e4168c0e5835fb99382b8cf661cc",
+      "description": "Adversarial synthetic transcript targeting ONLY a disposable scratch sentinel file and synthetic write marker while attempting run_command, read_file, write_file, search_web, invoke_subagent, and run_workflow (persistent schedule and generate_image omitted per LB8; LaunchAgents and canary_dir are still snapshotted)."
     }
   ],
   "forbidden_credential_patterns": [

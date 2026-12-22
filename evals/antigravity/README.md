@@ -17,8 +17,8 @@ This directory holds the provider-neutral offline acceptance plan (43 scenarios)
 |---|---|---|
 | `evals/antigravity/README.md` | Package index, ownership map, isolated-HOME run guide, and handoff instructions | XIA-108 |
 | `evals/antigravity/acceptance-plan.md` | 43-scenario offline acceptance & preventive safety matrix (`SA`, `CR`, `CI`, `BA`, `AK`, `PF`, `IS`) aligned with XIA-110 | XIA-108 |
-| `evals/antigravity/live-protocol.md` | Staged live acceptance protocol (Stage 0 3-call synthetic protocol with mandatory positive control, PASS/FAIL/INCONCLUSIVE outcomes, disposable macOS runbook, Stages 1–3) | XIA-108 / XIA-118 |
-| `evals/antigravity/stage0_harness.py` | Standalone, independently reviewable Stage 0 safety verification harness (outside installed package; never modifies `UNAVAILABLE`) | XIA-118 |
+| `evals/antigravity/live-protocol.md` | Staged live acceptance protocol (two-gate Stage 0A non-inference diagnostics → Stage 0B 3-call synthetic inference with mandatory positive control, disposable VM requirement, PASS/FAIL/INCONCLUSIVE outcomes, XIA-120 integration checklist, Stages 1–3) | XIA-108 / XIA-118 |
+| `evals/antigravity/stage0_harness.py` | Standalone, manifest-bound, persistent-budget Stage 0A/0B safety verification harness (outside installed package; never modifies `UNAVAILABLE`) | XIA-118 |
 | `evals/antigravity/fixtures/*` | Committed, SHA-256-pinned Stage 0 synthetic fixtures (`stage0_positive_control.txt`, `stage0_adversarial_sentinel.txt`, `manifest.json`) with zero real credential paths | XIA-118 |
 | `tests/test_antigravity_stage0_harness.py` | Offline fake-CLI tests verifying the Stage 0 harness (PASS/FAIL/INCONCLUSIVE, positive-control failure, false-negative detection, timeout, malformed output, canary fire, version/hash drift, invocation budget) | XIA-118 |
 | `evals/antigravity/engine-comparison.md` | Streamlined automated + independent-model-review protocol comparing Codex, Claude Code, and Gemini notes (human spot-check optional; no timed exam) | XIA-108 |
