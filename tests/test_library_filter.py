@@ -12,6 +12,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 
 from knowquarry import archive, config, services
 from knowquarry.analysis import analyze
+from knowquarry.batch_ui import ChooseBatch
 from knowquarry.library_filter import (
     ALL,
     LOCAL,
@@ -27,6 +28,7 @@ from knowquarry.library_filter import (
 )
 from knowquarry.library_filter_ui import FilterLibrary, parse_day
 from knowquarry.library_ui import NO_MATCH, LibraryScreen
+from knowquarry.search_ui import SearchScreen
 from knowquarry.transcript_ui import TranscriptReader
 from knowquarry.ui import KnowQuarryApp
 
@@ -424,3 +426,71 @@ def test_a_new_import_clears_filters_that_would_hide_it(mixed, tmp_path):
         )
 
     asyncio.run(drive(KnowQuarryApp(config_path=location, probes=probes()[0]), steps))
+
+
+@pytest.mark.parametrize("size", [(90, 34), (60, 20)])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Dev [Talks]",  # Brackets that look like a style.
+        "[bold red]Loud[/bold red]",  # Valid markup.
+        "[@click=app.quit]Quit[/]",  # Markup that would run an action.
+        "Dev [/talks]",  # A closing tag without an opening one.
+        "[red",  # Never closed.
+        "a]b[[c]] \\[d]",
+        "50% & <b>$x</b> *y* `z`",
+        "机器学习【讲座】",
+        "Café [é] 🎙️ العربية",
+    ],
+)
+def test_channel_names_are_shown_as_written_and_can_be_chosen(tmp_path, name, size):
+    root = (tmp_path / "ws").resolve()
+    root.mkdir()
+    store(root, "a", language="en", video=video("a", name))
+    store(root, "b", language="en", video=video("b", "Other"))
+    location = tmp_path / "config.toml"
+    config.save(config.Config(workspace=root, runtime="codex", model="m"), location)
+
+    def label(app, control):
+        return str(app.screen.query_one(f"{control} #label", Static).render())
+
+    async def steps(app, pilot):
+        app.screen.action_library()
+        await pilot.pause()
+        library = app.screen
+        await pilot.press("f")
+        control = app.screen.query_one("#filter-channel", Select)
+        control.expanded = True  # Draws every name in the open list.
+        await pilot.pause()
+        control.expanded = False
+        await choose(app, pilot, channel=name)
+        assert label(app, "#filter-channel") == f"{name} (1)"
+        app.screen.query_one("#filter-apply", Button).press()
+        await pilot.pause()
+        assert app.screen is library and rows(library) == ["Talk a"]
+        assert shown_line(app) == f"1 of 2 transcripts · {name}"
+        await pilot.press("f")  # Opened again, it still shows the choice.
+        await pilot.pause()
+        assert label(app, "#filter-channel") == f"{name} (1)"
+        await pilot.press("escape")
+        # The other places to choose a channel.
+        library.open_batch()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, ChooseBatch)
+        app.screen.query_one("#choose-channel", Select).value = name
+        await pilot.pause()
+        assert label(app, "#choose-channel") == name
+        await pilot.press("escape")
+        app.push_screen(SearchScreen(root))
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        app.screen.show_channels([name, "Other"], name)
+        app.screen.query_one("#search-channel", Select).value = name
+        await pilot.pause()
+        assert label(app, "#search-channel") == name
+
+    asyncio.run(
+        drive(KnowQuarryApp(config_path=location, probes=probes()[0]), steps, size)
+    )
