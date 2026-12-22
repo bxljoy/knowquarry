@@ -67,6 +67,8 @@ class FindEvidenceScreen(Screen):
     FindEvidenceScreen #evidence-actions Button { width: auto; min-width: 0; margin-right: 1; }
     """
 
+    INTRO = "Find passages in your notes and transcripts. Nothing is sent anywhere."
+
     def __init__(self, workspace, question=""):
         super().__init__()
         self.workspace = workspace
@@ -88,17 +90,16 @@ class FindEvidenceScreen(Screen):
             compact=True,
             id="evidence-terms",
         )
-        yield Static(
-            "Find passages in your notes and transcripts. Nothing is sent anywhere.",
-            id="evidence-status",
-            markup=False,
-        )
+        yield Static(self.INTRO, id="evidence-status", markup=False)
         yield OptionList(id="evidence-passages", markup=False)
         with Horizontal(id="evidence-actions"):
-            yield Button("Back", id="evidence-back")
-            yield Button("Open", id="evidence-open", variant="primary", disabled=True)
-            yield Button("Include / leave out", id="evidence-toggle", disabled=True)
+            yield from self.actions()
         yield Footer()
+
+    def actions(self):
+        yield Button("Back", id="evidence-back")
+        yield Button("Open", id="evidence-open", variant="primary", disabled=True)
+        yield Button("Include / leave out", id="evidence-toggle", disabled=True)
 
     def on_mount(self):
         self.query_one("#evidence-question").focus()

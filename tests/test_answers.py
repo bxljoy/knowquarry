@@ -7,6 +7,8 @@ maintainer's workspace.
 import json
 import os
 import shutil
+import threading
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -14,7 +16,16 @@ from fake_claude import FakeClaude
 from fake_codex import FakeCodex
 from test_evidence import note, store
 
-from knowquarry import answers, batch, claude_plan, codex, search, services
+from knowquarry import (
+    analysis,
+    answers,
+    batch,
+    claude_plan,
+    codex,
+    runtime,
+    search,
+    services,
+)
 from knowquarry.answers import (
     Freshness,
     InvalidAnswer,
@@ -708,3 +719,318 @@ def test_an_answer_too_large_to_save_is_refused_and_nothing_written(library, pac
         saved_id(root, huge)
     folder = root / ".knowquarry" / "answers"
     assert not folder.exists() or not list(folder.iterdir())
+
+
+# Review and send (used by the Ask screen).
+
+
+def settings(provider="codex", model="codex-test", effort=None, timeout=10):
+    return services.AnalysisSettings(
+        provider, model, effort, "general", "source", timeout
+    )
+
+
+def test_review_shows_exactly_what_send_dispatches(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    reviewed = answers.review(packet, settings())
+    assert reviewed.prompt == codex.TASK_RULES + answers.INSTRUCTIONS
+    assert reviewed.payload == encode(packet.payload())
+    assert reviewed.size == len(reviewed.prompt.encode()) + len(
+        json.dumps(answers.SCHEMA, separators=(",", ":")).encode()
+    ) + len(reviewed.payload)
+    outcome = answers.send(root, reviewed, RunDiagnostics())
+    (sent,) = fake.sent
+    assert (
+        sent["stdin"].encode() == reviewed.payload
+        and sent["argv"][-1] == reviewed.prompt
+    )
+    assert outcome.saved.id is not None and outcome.problem == ""
+    assert answers.read(root, outcome.saved.id).packet == packet
+
+
+def test_a_tampered_review_is_refused_before_anything_is_sent(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    reviewed = answers.review(packet, settings())
+    for changed in (
+        answers.Reviewed(
+            packet, reviewed.settings, reviewed.prompt + " ", reviewed.payload
+        ),
+        answers.Reviewed(
+            packet, reviewed.settings, reviewed.prompt, reviewed.payload + b" "
+        ),
+    ):
+        with pytest.raises(Failure, match="Nothing was sent"):
+            answers.send(root, changed, RunDiagnostics())
+    assert fake.calls == []
+
+
+def test_retired_engines_and_paid_modes_are_refused(library, packet):
+    with pytest.raises(Failure, match="Nothing was sent"):
+        answers.review(packet, settings("claude-code", OPUS))
+    adapter = answers.adapter_for(settings())
+    assert answers.options_for(adapter, settings()).auth_mode == "chatgpt"
+
+
+def test_an_answer_that_cannot_be_saved_is_still_returned(engines, library, packet):
+    root, _, _ = library
+    fake, _ = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    (root / ".knowquarry").mkdir(exist_ok=True)
+    (root / ".knowquarry" / "answers").write_text("not a folder")
+    outcome = answers.send(root, answers.review(packet, settings()), RunDiagnostics())
+    assert outcome.saved.id is None and "could not be saved" in outcome.problem
+    assert outcome.saved.answer.status is Status.ANSWERED and len(fake.sent) == 1
+
+
+def test_a_cited_note_statement_is_found_within_its_section(library, packet):
+    root, _, _ = library
+    for item in packet.items:
+        if isinstance(item.ref, NoteRef):
+            ordinal = answers.note_ordinal(root, item.ref)
+            assert ordinal == item.ref.item  # All statements here are Concepts.
+            assert answers.note_file(root, item.ref).is_file()
+
+
+def test_send_records_run_diagnostics_and_does_not_skew_batch_usage(
+    engines, library, packet
+):
+    root, _, _ = library
+    fake, claude = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    record = RunDiagnostics()
+    outcome = answers.send(root, answers.review(packet, settings()), record)
+    assert outcome.saved.id is not None
+    (run_file,) = (root / ".knowquarry" / "codex").glob("run-*/run.json")
+    data = json.loads(run_file.read_text())
+    assert data["provider"] == "codex"
+    assert data["state"] == "published"
+    assert data["task"] == "ask"
+    assert data["source_id"] == "ask"
+    assert data["auth_mode"] == "chatgpt"
+    assert data["telemetry"]["cost_usd"] is None
+    assert data["local_wall_ms"] >= 0
+    assert packet.question not in run_file.read_text()
+    assert record.telemetry is not None and record.exit_code == 0
+    # Batch timing estimates must ignore Ask runs.
+    assert batch.past_usage(root, "codex") is None
+
+    # FakeClaude via send() writes its own ADR 0005 run record and preserves isolation.
+    claude.set(answer=answer())
+    reviewed = answers.review(packet, settings("claude-plan", OPUS, "medium"))
+    outcome = answers.send(root, reviewed, RunDiagnostics())
+    assert outcome.saved.id is not None
+    (sent,) = claude.sent
+    assert "--restricted" in sent["args"] and "--safe-mode" in sent["args"]
+    assert "ANTHROPIC_API_KEY" not in sent["env"]
+    assert (claude.folder / "stdin.txt").read_bytes() == reviewed.payload
+    (c_run,) = (root / ".knowquarry" / "claude-plan").glob("run-*/run.json")
+    c_data = json.loads(c_run.read_text())
+    assert c_data["provider"] == "claude-plan"
+    assert c_data["state"] == "published"
+    assert c_data["task"] == "ask"
+    assert c_data["telemetry"].get("total_cost_usd") is None
+    assert c_data["telemetry"].get("cost_usd") is None
+    assert batch.past_usage(root, "claude-plan") is None
+
+
+def test_send_respects_workspace_exclusive_lock_in_both_directions(
+    engines, library, packet
+):
+    root, ids, _ = library
+    fake, _ = engines
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    reviewed = answers.review(packet, settings())
+
+    # 1. Another active remote task blocks Ask with zero CLI calls and no run record.
+    with runtime.exclusive_run(root, "Batch"):
+        with pytest.raises(Failure) as exc:
+            answers.send(root, reviewed, RunDiagnostics())
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+    assert fake.calls == []
+    assert not list((root / ".knowquarry").glob("codex/run-*/run.json"))
+
+    # 2. While Ask is running, another remote analysis is blocked by the same lock.
+    fake.mode("slow")
+    cancel = threading.Event()
+    errors = []
+
+    def run_ask():
+        try:
+            answers.send(root, reviewed, RunDiagnostics(cancel=cancel))
+        except Failure as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_ask)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not fake.sent and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert fake.sent
+        with pytest.raises(Failure) as exc:
+            analysis.analyze(root, settings().request(ids["c"]))
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+    finally:
+        cancel.set()
+        worker.join(timeout=5)
+    assert len(errors) == 1
+    assert getattr(errors[0], "code", None) == ErrorCode.CANCELLED
+    (cancel_run,) = (root / ".knowquarry" / "codex").glob("run-*/run.json")
+    assert json.loads(cancel_run.read_text())["state"] == ErrorCode.CANCELLED
+
+    # 3. Lock is released after cancel, so a subsequent Ask succeeds.
+    fake.mode("ok")
+    outcome = answers.send(root, reviewed, RunDiagnostics())
+    assert outcome.saved.id is not None
+
+
+def test_send_records_timeout_quota_and_invalid_answer_and_releases_lock(
+    engines, library, packet
+):
+    root, _, _ = library
+    fake, _ = engines
+
+    # Timeout.
+    fake.mode("slow")
+    with pytest.raises(Failure) as exc:
+        answers.send(
+            root, answers.review(packet, settings(timeout=0.3)), RunDiagnostics()
+        )
+    assert getattr(exc.value, "code", None) == ErrorCode.TIMEOUT
+
+    # Quota.
+    fake.mode("quota")
+    with pytest.raises(Failure) as exc:
+        answers.send(root, answers.review(packet, settings()), RunDiagnostics())
+    assert getattr(exc.value, "code", None) == ErrorCode.QUOTA_EXHAUSTED
+
+    # Invalid answer preserves InvalidAnswer type and records rejected state.
+    fake.mode("ok")
+    (fake.folder / "answer.json").write_text(json.dumps({"bad": True}))
+    with pytest.raises(InvalidAnswer):
+        answers.send(root, answers.review(packet, settings()), RunDiagnostics())
+
+    states = sorted(
+        json.loads(p.read_text())["state"]
+        for p in (root / ".knowquarry" / "codex").glob("run-*/run.json")
+    )
+    assert states == [ErrorCode.QUOTA_EXHAUSTED, "rejected", ErrorCode.TIMEOUT]
+    # Lock was released after every failure.
+    with runtime.exclusive_run(root, "Check"):
+        pass
+
+
+def test_send_rejects_symlinked_workspace_with_zero_calls(
+    engines, library, packet, tmp_path
+):
+    root, _, _ = library
+    fake, _ = engines
+    link = tmp_path / "ws-link"
+    link.symlink_to(root)
+    reviewed = answers.review(packet, settings())
+    with pytest.raises(Failure, match="Unsafe workspace path"):
+        answers.send(link, reviewed, RunDiagnostics())
+    assert fake.calls == []
+    assert not list((root / ".knowquarry").glob("codex/run-*/run.json"))
+
+
+def test_selected_sources_preserves_order_kinds_and_counts(packet):
+    summary = answers.selected_sources(packet)
+    assert len(summary) == 3
+    by_title = {title: (from_note, count) for title, from_note, count in summary}
+    assert by_title["Retrieval basics"][0] is True
+    assert by_title["Ranking talk"][0] is True
+    assert by_title["Raw interview"] == (False, 1)
+    assert sum(count for _, _, count in summary) == len(packet.items)
+
+
+def test_send_respects_active_batch_during_item_and_between_items(
+    engines, library, packet
+):
+    """Genuine batch.run synchronization: during item 1 and in the inter-item gap."""
+    root, _, _ = library
+    fake, _ = engines
+    # Two fresh unanalyzed sources for a real 2-item batch.
+    t1 = store(root, "Batch Talk 1", ["First batch talk."], video="batch1")
+    t2 = store(root, "Batch Talk 2", ["Second batch talk."], video="batch2")
+    batch_settings = settings()
+    batch_reviewed = batch.review(root, [t1, t2], batch_settings)
+    assert len(batch_reviewed.send) == 2
+    ask_reviewed = answers.review(packet, batch_settings)
+
+    item1_running = threading.Event()
+    release_item1 = threading.Event()
+    between_items = threading.Event()
+    release_between = threading.Event()
+    finished = []
+
+    def on_progress(snapshot):
+        states = [item.state for item in snapshot.items]
+        if (
+            states == [batch.ItemState.RUNNING, batch.ItemState.PENDING]
+            and not item1_running.is_set()
+        ):
+            item1_running.set()
+            release_item1.wait(timeout=10)
+        elif (
+            states == [batch.ItemState.COMPLETED, batch.ItemState.PENDING]
+            and not between_items.is_set()
+        ):
+            between_items.set()
+            release_between.wait(timeout=10)
+
+    def run_batch():
+        finished.append(
+            batch.run(root, batch_reviewed, authorized=True, progress=on_progress)
+        )
+
+    worker = threading.Thread(target=run_batch)
+    worker.start()
+    try:
+        # 1. While item 1 is active: Ask is refused with BUSY and zero Ask calls.
+        assert item1_running.wait(timeout=10)
+        with pytest.raises(Failure) as exc:
+            answers.send(root, ask_reviewed, RunDiagnostics())
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+        release_item1.set()
+
+        # 2. In the exact gap between item 1 and item 2: .batch.lock is held,
+        #    .runtime.lock is free. Ask must still refuse without taking .runtime.lock
+        #    or pausing the batch.
+        assert between_items.wait(timeout=10)
+        with runtime.exclusive_run(root, "Probe"):
+            pass  # Confirms .runtime.lock is indeed free in the inter-item gap.
+        with pytest.raises(Failure) as exc:
+            answers.send(root, ask_reviewed, RunDiagnostics())
+        assert getattr(exc.value, "code", None) == ErrorCode.BUSY
+        release_between.set()
+    finally:
+        release_item1.set()
+        release_between.set()
+        worker.join(timeout=15)
+
+    # Batch completed both items without pausing or reconfirming.
+    assert len(finished) == 1
+    assert finished[0].state is batch.BatchState.COMPLETED
+    assert [item.state for item in finished[0].items] == [
+        batch.ItemState.COMPLETED,
+        batch.ItemState.COMPLETED,
+    ]
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert ask_calls == []
+    ask_runs = [
+        p
+        for p in (root / ".knowquarry" / "codex").glob("run-*/run.json")
+        if json.loads(p.read_text()).get("task") == "ask"
+    ]
+    assert ask_runs == []
+
+    # 3. After the batch completes, normal Ask succeeds once.
+    (fake.folder / "answer.json").write_text(json.dumps(answer()))
+    outcome = answers.send(root, ask_reviewed, RunDiagnostics())
+    assert outcome.saved.id is not None
+    ask_calls = [c for c in fake.sent if "question" in json.loads(c["stdin"])]
+    assert len(ask_calls) == 1

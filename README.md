@@ -127,6 +127,16 @@ Search needs every word to appear. To see what your library says about a questio
 - Press **Enter** to open a passage: a note at its section, or a transcript at its first segment. **Esc** returns to the same passage. **Space** leaves a passage out or puts it back.
 - No AI engine is needed. Nothing is sent anywhere, and no file changes.
 
+### Ask your library
+
+Press **a** on the Dashboard or in the Library, choose **Ask**, or find **Ask your library** in the command palette. Type a question and press **Enter**: the evidence is found across your whole library as above, on your computer. Then press **g** or choose **Answer with AI…**.
+
+- **One review, one send.** The **Generate an answer?** review shows the question, selected sources and evidence kinds, the request size, and the editable engine, model and effort alongside provider, sign-in and billing, with **Exactly what is sent** one step away. Nothing leaves your computer until you choose **Generate answer**, and then exactly what you reviewed is sent, once, under the workspace's single-task lock with a private run record. If the question or the chosen passages change, it must be reviewed again. Nothing is retried, and no other engine is tried.
+- **Answers keep to the evidence.** Each statement cites its passages with compact IDs such as **[E1]**, **[E2]**, marks inference, disagreements and gaps, and lists statements whose citations don't hold apart under **Unverified**. A valid citation only means the passage was sent: it is not checked for meaning, so open it to confirm.
+- **Read first, evidence on demand.** Scroll the answer with **Up**/**Down** or **PageUp**/**PageDown**; move between citations with **Left**/**Right** or **Tab**; press **Enter** on a citation to open the note at that statement or the transcript at that paragraph, and **Esc** to return to the same position. Press **i** or choose **Evidence** to inspect full titles, metadata, excerpts and the complete citation disclosure on demand.
+- **Saved answers.** Every answer is saved privately in `.knowquarry/answers/` in your workspace. Press **v** on the Ask screen to reopen or delete one. Reopening sends nothing; passages that changed or are gone since are marked, never replaced. Saved answers are not notes: search, the Library and batches ignore them.
+- Without an AI engine, finding evidence still works, and **Answer with AI…** points you to Settings. **Esc** while an answer is being prepared stops it.
+
 ## Get started from source
 
 On macOS or Linux, install Python 3.11 or newer and clone the GitHub repository. Then install into a fresh environment and run the [offline demo](examples/local-library.sh).

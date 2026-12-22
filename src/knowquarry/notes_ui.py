@@ -161,13 +161,16 @@ class NoteReader(Screen):
     EvidenceScreen VerticalScroll { height: 1fr; padding: 0 2; }
     """
 
-    def __init__(self, workspace, path, section=None):
-        """Open at the top, or at one section of the note."""
+    def __init__(self, workspace, path, section=None, ordinal=None):
+        """Open at the top, at one section of the note, or at one of its statements:
+        the `ordinal`-th (from 0) of that section."""
         super().__init__()
         self.workspace = workspace
         self.path = path
         self.section = section
+        self.ordinal = ordinal
         self.document = None
+        self.shown = None  # The block scrolled to.
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -202,9 +205,23 @@ class NoteReader(Screen):
 
     def show_section(self):
         heading = HEADINGS.get(self.section)
-        for _, title, block in self.query_one(Markdown).table_of_contents:
+        toc = self.query_one(Markdown).table_of_contents
+        toc_ids = {b for _, _, b in toc}
+        for _, title, block in toc:
             if title == heading:
-                self.query_one(f"#{block}").scroll_visible(top=True, animate=False)
+                target = self.query_one(f"#{block}")
+                if self.ordinal is not None:
+                    blocks = list(target.parent.children)
+                    after = blocks[blocks.index(target) + 1 :]
+                    statements = []
+                    for found in after:
+                        if found.id in toc_ids:
+                            break  # The next section.
+                        statements.append(found)
+                    if self.ordinal < len(statements):
+                        target = statements[self.ordinal]
+                self.shown = target
+                target.scroll_visible(top=True, animate=False)
                 return
 
     @on(Button.Pressed, "#reader-back")

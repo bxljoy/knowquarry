@@ -17,7 +17,7 @@ from typing import ClassVar
 
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
@@ -49,6 +49,7 @@ from . import (
     youtube,
 )
 from .archive import Failure
+from .ask_ui import AskScreen
 from .batch_ui import PROBLEMS, Ask, BatchChanged, BatchScreen, Session, brief
 from .engines import MODEL_CUSTOM, MODEL_DEFAULT
 from .evidence_ui import FindEvidenceScreen
@@ -741,6 +742,7 @@ class DashboardScreen(Screen):
     BINDINGS: ClassVar = [
         Binding("l", "library", "Library"),
         Binding("slash", "app.search", "Search", key_display="/"),
+        Binding("a", "app.ask", "Ask"),
         Binding("e", "app.evidence", "Find evidence"),
         Binding("b", "batch", "Batch", show=False),
         Binding("c", "subscriptions", "Subscriptions"),
@@ -756,6 +758,7 @@ class DashboardScreen(Screen):
             yield Button("Open Library", id="dashboard-library", variant="primary")
             yield Button("YouTube subscriptions", id="dashboard-subscriptions")
             yield Button("Search", id="dashboard-search")
+            yield Button("Ask", id="dashboard-ask")
         with VerticalScroll():
             yield Plain("", id="settings")
             yield Plain("", id="counts")
@@ -839,6 +842,10 @@ class DashboardScreen(Screen):
     @on(Button.Pressed, "#dashboard-search")
     def open_search(self):
         self.app.action_search()
+
+    @on(Button.Pressed, "#dashboard-ask")
+    def open_ask(self):
+        self.app.action_ask()
 
     @on(Button.Pressed, "#dashboard-subscriptions")
     def action_subscriptions(self):
@@ -970,6 +977,50 @@ class KnowQuarryApp(App):
 
     def action_evidence(self):
         self.push_screen(FindEvidenceScreen(self.config.workspace))
+
+    @property
+    def ask_sending(self):
+        return any(
+            isinstance(screen, AskScreen) and screen.sending is not None
+            for screen in self.screen_stack
+        )
+
+    def action_ask(self, *, from_filtered=False):
+        if self.ask_sending:
+            self.notify("Wait for the current question to finish, or cancel it first.")
+            return
+        self.push_screen(
+            AskScreen(self.config.workspace, self.config, from_filtered=from_filtered),
+            self.after_ask,
+        )
+
+    def after_ask(self, result):
+        if result != "settings":
+            return
+        if self.batch_running:
+            self.notify("Stop the batch before changing Settings.")
+            return
+        # Return to Dashboard so SetupScreen always sits directly above it.
+        popped_library = False
+        while len(self.screen_stack) > 1 and not isinstance(
+            self.screen, DashboardScreen
+        ):
+            if isinstance(self.screen, LibraryScreen):
+                popped_library = True
+            self.pop_screen()
+        if isinstance(self.screen, DashboardScreen):
+            if popped_library:
+                self.screen.refresh_summary()
+            self.screen.action_setup()
+
+    def get_system_commands(self, screen):
+        yield from super().get_system_commands(screen)
+        if self.config is not None and not self.ask_sending:
+            yield SystemCommand(
+                "Ask your library",
+                "Find evidence for a question and answer it with your AI engine",
+                self.action_ask,
+            )
 
     def batch_for(self, workspace):
         session = self.batch_session
