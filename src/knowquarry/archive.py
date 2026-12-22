@@ -3,6 +3,7 @@
 import html
 import json
 import re
+import stat
 import tempfile
 from hashlib import sha256
 from pathlib import Path
@@ -13,10 +14,22 @@ YOUTUBE_VTT = "youtube-vtt-1"
 YOUTUBE_ASR_VTT = "youtube-asr-vtt-1"
 NORMALIZERS = (None, YOUTUBE_VTT, YOUTUBE_ASR_VTT)
 TAG = re.compile(r"<[^>]*>")
+# What the folders hold, as named in messages about access.
+TRANSCRIPTS, NOTES = "transcripts", "learning notes"
 
 
 class Failure(Exception):
     """Only fixed, user-safe diagnostics belong here."""
+
+
+class Unavailable(Failure):
+    """Something may well be there, but it can't be read. Never treat it as missing."""
+
+    def __init__(self, what):
+        super().__init__(
+            f"KnowQuarry could not read the {what}. Check access to the workspace "
+            "folder, then try again."
+        )
 
 
 def digest(raw):
@@ -30,8 +43,55 @@ def encode(data):
     ).encode()
 
 
+def _mode(path):
+    """The type of what is here, or None if there is nothing. Refused access raises.
+
+    Not exists() or is_dir(): since Python 3.14 they call a refusal "nothing there".
+    """
+    try:
+        return path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def is_folder(path, what):
+    """Whether this is a folder. `what` names its contents if that can't be told."""
+    try:
+        return stat.S_ISDIR(_mode(path) or 0)
+    except OSError as exc:
+        raise Unavailable(what) from exc
+
+
+def exists(path, what):
+    """Whether anything is here, usable or not. A file on the way to it is a Failure."""
+    try:
+        path.stat()
+        return True
+    except FileNotFoundError:
+        return False
+    except NotADirectoryError:
+        raise Failure(f"The place for the {what} is not a folder.") from None
+    except OSError as exc:
+        raise Unavailable(what) from exc
+
+
+def entries(folder, what):
+    """What is in this folder, sorted. A missing folder is empty, a refused one is not.
+
+    Not glob(): it finds nothing in a folder it may not read.
+    """
+    try:
+        return sorted(folder.iterdir())
+    except FileNotFoundError:
+        return []
+    except NotADirectoryError:
+        raise Failure(f"The place for the {what} is not a folder.") from None
+    except OSError as exc:
+        raise Unavailable(what) from exc
+
+
 def bounded(path, limit=2_000_000):
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink() or not stat.S_ISREG(_mode(path) or 0):
         raise Failure("Expected a regular local file")
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)

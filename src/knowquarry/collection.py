@@ -310,24 +310,25 @@ def _archives(root):
     """Index checked source metadata; archive identity remains the raw content hash."""
     directory = archive.inside(root, "sources", "local")
     by_source, by_video = {}, defaultdict(set)
-    if directory.is_dir():
-        for folder in directory.iterdir():
-            try:
-                raw = archive.checked_bundle(
-                    archive.inside(directory, folder.name), "metadata.json"
-                )
-                metadata = json.loads(raw["metadata.json"])
-                sid = metadata["source_id"]
-                if sid != f"local:{folder.name}":
-                    continue
-                by_source[sid] = metadata
-                video = metadata.get("video") or {}
-                if video.get("provider") == "youtube" and youtube.VIDEO_ID.fullmatch(
-                    video.get("id", "")
-                ):
-                    by_video[video["id"]].add(sid)
-            except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+    for folder in archive.entries(directory, archive.TRANSCRIPTS):
+        try:
+            raw = archive.checked_bundle(
+                archive.inside(directory, folder.name), "metadata.json"
+            )
+            metadata = json.loads(raw["metadata.json"])
+            sid = metadata["source_id"]
+            if sid != f"local:{folder.name}":
                 continue
+            by_source[sid] = metadata
+            video = metadata.get("video") or {}
+            if video.get("provider") == "youtube" and youtube.VIDEO_ID.fullmatch(
+                video.get("id", "")
+            ):
+                by_video[video["id"]].add(sid)
+        except OSError as exc:  # It may be any video, so don't fetch that one again.
+            raise archive.Unavailable(archive.TRANSCRIPTS) from exc
+        except (Failure, ValueError, TypeError, KeyError, AttributeError):
+            continue
     return by_source, by_video
 
 

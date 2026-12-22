@@ -5,11 +5,13 @@ from pathlib import Path
 
 from . import antigravity, claude_code, claude_plan, codex, resources, runtime
 from .archive import (
+    NOTES,
     Failure,
     bounded,
     checked_bundle,
     digest,
     encode,
+    exists,
     inside,
     load,
     publish,
@@ -121,7 +123,7 @@ class Prepared:
 
     def cached(self):
         """The stored result for exactly this request, verified, or None."""
-        if not self.target.exists():
+        if not exists(self.target, NOTES):
             return None
         # Reuse immutable artifacts, including notes produced by an old renderer.
         files = checked_bundle(self.target, *BUNDLE)

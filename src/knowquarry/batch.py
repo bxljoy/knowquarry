@@ -22,7 +22,18 @@ from enum import StrEnum
 from time import monotonic
 
 from . import analysis, engines, services
-from .archive import Failure, bounded, checked_bundle, digest, encode, inside, load
+from .archive import (
+    NOTES,
+    Failure,
+    Unavailable,
+    bounded,
+    checked_bundle,
+    digest,
+    encode,
+    entries,
+    inside,
+    load,
+)
 from .runtime import ErrorCode, RuntimeFailure, exclusive_run
 from .transcript_view import publisher
 
@@ -112,6 +123,7 @@ REASONS = {
     "too_large": "Too large for one analysis.",
     "unavailable": "The transcript is missing or damaged.",
     "note_damaged": "Its saved note is damaged.",
+    "no_access": "It or its notes could not be read. Check access to the workspace.",
     "has_note": "It already has a note made with other settings.",
     "unprepared": "KnowQuarry could not prepare the analysis request.",
     "user": "You stopped the batch.",
@@ -339,9 +351,8 @@ def _title(root, source_id):
 def _has_note(root, source_id, rows):
     """Whether any complete, intact note of this exact transcript exists."""
     folder = inside(root, "analyses", source_id[6:])
-    if not folder.is_dir():
-        return False
-    for target in folder.iterdir():
+    refused = None
+    for target in entries(folder, NOTES):
         if not KEY.fullmatch(target.name):
             continue
         try:
@@ -357,8 +368,12 @@ def _has_note(root, source_id, rows):
                 and files["validation.json"] == encode(report)
             ):
                 return True
+        except OSError as exc:
+            refused = exc
         except UNREADABLE:
             continue
+    if refused:  # It may be the note that makes sending this again unnecessary.
+        raise Unavailable(NOTES) from refused
     return False
 
 
@@ -366,9 +381,10 @@ def _inspect(root, settings, adapter, options, source_id, policy):
     try:
         meta, rows = load(root, source_id)
         title = meta["title"]
-    except UNREADABLE:
+    except UNREADABLE as exc:
         title = _title(root, source_id)
-        return ReviewItem(source_id, title, "excluded", code="unavailable")
+        code = "no_access" if isinstance(exc, OSError) else "unavailable"
+        return ReviewItem(source_id, title, "excluded", code=code)
     try:
         prepared = analysis.prepare(root, settings.request(source_id), adapter, options)
     except analysis.InputTooLarge:
@@ -380,9 +396,16 @@ def _inspect(root, settings, adapter, options, source_id, policy):
     try:
         if prepared.cached():
             return ReviewItem(source_id, title, "cached", key, noted=True)
+    except (Unavailable, OSError):
+        return ReviewItem(source_id, title, "excluded", key, "no_access")
     except UNREADABLE:
         outcome, code = "excluded", "note_damaged"
-    noted = _has_note(root, source_id, rows)
+    try:
+        noted = _has_note(root, source_id, rows)
+    except Unavailable:
+        return ReviewItem(source_id, title, "excluded", key, "no_access")
+    except Failure:  # Something else is in the place of its notes.
+        return ReviewItem(source_id, title, "excluded", key, "note_damaged")
     if noted and policy is Policy.MISSING:
         outcome = code = "has_note"
     return ReviewItem(source_id, title, outcome, key, code, noted)
@@ -486,17 +509,18 @@ def _open_batch(root):
     folder = _folder(root)
     unreadable = 0
     newest = None
-    if folder.is_dir():
-        for path in sorted(folder.glob("*.json")):
-            if not BATCH_ID.fullmatch(path.stem):
-                continue
-            try:
-                batch = _read(inside(folder, path.name))
-            except UNREADABLE:
-                unreadable += 1
-                continue
-            if batch.open:
-                newest = batch
+    for path in entries(folder, "saved batches"):
+        if path.suffix != ".json" or not BATCH_ID.fullmatch(path.stem):
+            continue
+        try:
+            batch = _read(inside(folder, path.name))
+        except OSError as exc:  # It may be unfinished, so nothing new may start.
+            raise Unavailable("saved batches") from exc
+        except UNREADABLE:
+            unreadable += 1
+            continue
+        if batch.open:
+            newest = batch
     return newest, unreadable
 
 
@@ -684,6 +708,8 @@ def _work(root, batch, reviewed, adapter, options, control, save):
             )
         except Failure:
             return _pause(batch, "unprepared")
+        if found.code == "no_access":  # Keep it and the rest for later.
+            return _pause(batch, "workspace")
         if found.outcome in ("excluded", "has_note"):
             item.state, item.code = ItemState.SKIPPED, found.code
             save()

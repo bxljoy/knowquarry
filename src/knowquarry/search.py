@@ -18,7 +18,16 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import engines, note_access, services, transcript_view
-from .archive import Failure, inside, segment_id, stamp
+from .archive import (
+    NOTES,
+    TRANSCRIPTS,
+    Failure,
+    entries,
+    inside,
+    is_folder,
+    segment_id,
+    stamp,
+)
 from .note_render import HEADINGS
 
 LOCAL = "Local imports"
@@ -377,18 +386,17 @@ class Index:
     def _scan(self, root, scope):
         sources = inside(root, "sources", "local")
         base = sources if scope is Scope.TRANSCRIPTS else inside(root, "analyses")
-        if not base.is_dir():
-            return
-        for folder in sorted(base.iterdir()):
-            if not services.HEX.fullmatch(folder.name) or not folder.is_dir():
+        what = TRANSCRIPTS if scope is Scope.TRANSCRIPTS else NOTES
+        for folder in entries(base, what):
+            if not services.HEX.fullmatch(folder.name) or not is_folder(folder, what):
                 continue
             if scope is Scope.TRANSCRIPTS:
                 yield folder.name, tuple(_stat(folder / name) for name in SOURCE_FILES)
                 continue
             bundles = tuple(
                 (bundle.name, *(_stat(bundle / name) for name in NOTE_FILES))
-                for bundle in sorted(folder.iterdir())
-                if services.HEX.fullmatch(bundle.name) and bundle.is_dir()
+                for bundle in entries(folder, NOTES)
+                if services.HEX.fullmatch(bundle.name) and is_folder(bundle, NOTES)
             )
             if bundles:
                 source = sources / folder.name
