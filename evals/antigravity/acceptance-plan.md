@@ -3,25 +3,25 @@
 This plan defines the deterministic offline acceptance gates and real-CLI safety criteria required before the future Google Antigravity (`agy` CLI) runtime can be enabled for single note analysis, sequential batch analysis, or Ask.
 
 > [!IMPORTANT]
-> **Baseline vs. Antigravity Conformance Status**
-> - **Codex (`FakeCodex`) & Claude Code (`FakeClaude`) baseline:** Executable offline acceptance checks in [tests/test_antigravity_acceptance.py](../../tests/test_antigravity_acceptance.py) run and pass today to validate the provider-neutral harness, synthetic fixtures, and KnowQuarry pipeline contracts.
-> - **Antigravity (`agy`) conformance:** **NOT RUN / PENDING [XIA-109](https://linear.app/xiaoleibao/issue/XIA-109).** Passing Codex/Claude fake-provider tests does **not** prove Antigravity conformance.
-> - **Real-CLI safety boundary:** Even after `FakeAgy` passes offline contract tests in XIA-109/XIA-112, **fake-provider tests alone never establish real CLI isolation, global customization containment, or real billing enforcement.** Preventive isolation gates (`IS-01`–`IS-05`) require verified official CLI controls ([XIA-110](https://linear.app/xiaoleibao/issue/XIA-110)) or an explicit maintainer risk-acceptance amendment before enabling real dispatch.
+> **Baseline vs. Antigravity Conformance Status (Updated in XIA-112 Integration)**
+> - **Codex (`FakeCodex`) & Claude Code (`FakeClaude`) baseline:** All **38 / 38** executable offline scenarios pass in [tests/test_antigravity_acceptance.py](../../tests/test_antigravity_acceptance.py), [tests/test_identity.py](../../tests/test_identity.py), and [tests/test_runtime_golden.py](../../tests/test_runtime_golden.py).
+> - **Antigravity (`FakeAgy`, `tests/fake_antigravity.py`) offline conformance:** All **38 / 38** executable offline scenarios (`SA-01..06`, `CR-01..05`, `CI-01..05`, `BA-01..06`, `AK-01..07`, `PF-01..08`, `IS-06`) pass against the canonical fake CLI (`UNAVAILABLE` monkeypatched only inside the harness, while a dedicated test verifies the real default `UNAVAILABLE` gate blocks every dispatch surface).
+> - **Real-CLI safety boundary (`IS-01`–`IS-05`):** **0 / 5 executed on real `agy` (BLOCKED / NOT RUN).** Fake-provider tests alone never establish real CLI preventive tool containment, global customization isolation, `--settings` / `useG1Credits: false` precedence, Workspace Team billing differentiation, or `--json-schema` compatibility. `antigravity.UNAVAILABLE` remains active until these real-CLI gates pass and the maintainer explicitly authorizes clearing it ([ADR 0009](../../docs/adr/0009-antigravity-cli-runtime.md)).
 
 ---
 
 ## 1. Scenario Count & Verification Summary (43 Scenarios Total)
 
-| Section | ID Range | Count | Executable Offline Tests (Codex/Claude Baseline Today) | Antigravity Conformance Status |
+| Section | ID Range | Count | Executable Offline Tests (Codex & Claude Baseline) | Antigravity Conformance Status (XIA-112) |
 |---|---|---:|---|---|
-| **A. Single Note Analysis** | `SA-01`–`SA-06` | 6 | 6 / 6 in `tests/test_antigravity_acceptance.py` | Pending XIA-109 (`FakeAgy`) |
-| **B. Cache Reuse & Compatibility** | `CR-01`–`CR-05` | 5 | 4 / 5 in `tests/test_antigravity_acceptance.py`; `CR-05` in `tests/test_identity.py` & `tests/test_runtime_golden.py` | Pending XIA-109 / XIA-112 |
-| **C. Citation Integrity & Coverage** | `CI-01`–`CI-05` | 5 | 5 / 5 in `tests/test_antigravity_acceptance.py` | Pending XIA-109 (`FakeAgy`) |
-| **D. Batch Analysis & Consent** | `BA-01`–`BA-06` | 6 | 6 / 6 in `tests/test_antigravity_acceptance.py` | Pending XIA-109 (`FakeAgy`) |
-| **E. Ask Grounding & Isolation** | `AK-01`–`AK-07` | 7 | 7 / 7 in `tests/test_antigravity_acceptance.py` | Pending XIA-109 / XIA-102 merge |
-| **F. Failures, Auth/Billing & Quota** | `PF-01`–`PF-08` | 8 | 8 / 8 in `tests/test_antigravity_acceptance.py` | Pending XIA-109 (`FakeAgy`) |
-| **G. Preventive Isolation & Subprocess Safety** | `IS-01`–`IS-06` | 6 | `IS-06` executable offline (process-group & orphan-child cleanup + env/cwd); `IS-01`–`IS-05` require real CLI verification (cannot be satisfied by fake providers alone) | **Blocked / NO-GO** per XIA-110 (`IS-01`–`IS-05`) unless upstream adds controls or maintainer signs Option B risk acceptance |
-| **Total** | **43 IDs** | **43** | **38 executable offline scenarios** (37 in `test_antigravity_acceptance.py` + `CR-05`) + **5 real-CLI-only preventive gates (`IS-01`–`IS-05`)** | **0 / 43 executed on Antigravity yet** |
+| **A. Single Note Analysis** | `SA-01`–`SA-06` | 6 | 6 / 6 in `tests/test_antigravity_acceptance.py` | **6 / 6 PASS (fake CLI only)** |
+| **B. Cache Reuse & Compatibility** | `CR-01`–`CR-05` | 5 | 4 / 5 in `tests/test_antigravity_acceptance.py`; `CR-05` in `tests/test_identity.py` & `tests/test_runtime_golden.py` | **5 / 5 PASS (fake CLI & frozen identity check)** |
+| **C. Citation Integrity & Coverage** | `CI-01`–`CI-05` | 5 | 5 / 5 in `tests/test_antigravity_acceptance.py` | **5 / 5 PASS (fake CLI only)** |
+| **D. Batch Analysis & Consent** | `BA-01`–`BA-06` | 6 | 6 / 6 in `tests/test_antigravity_acceptance.py` | **6 / 6 PASS (fake CLI only)** |
+| **E. Ask Grounding & Isolation** | `AK-01`–`AK-07` | 7 | 7 / 7 in `tests/test_antigravity_acceptance.py` | **7 / 7 PASS (fake CLI only, via 6-arg `run_task`)** |
+| **F. Failures, Auth/Billing & Quota** | `PF-01`–`PF-08` | 8 | 8 / 8 in `tests/test_antigravity_acceptance.py` | **8 / 8 PASS (fake CLI only)** |
+| **G. Preventive Isolation & Subprocess Safety** | `IS-01`–`IS-06` | 6 | `IS-06` executable offline (process-group & orphan-child cleanup + env/cwd); `IS-01`–`IS-05` require real CLI verification (cannot be satisfied by fake providers alone) | **1 / 6 PASS (`IS-06` fake CLI + allowlisted agent file check); `IS-01`–`IS-05` 0 / 5 NOT RUN / BLOCKED on real CLI** (`UNAVAILABLE` active) |
+| **Total** | **43 IDs** | **43** | **38 executable offline scenarios** (37 in `test_antigravity_acceptance.py` + `CR-05`) + **5 real-CLI-only preventive gates (`IS-01`–`IS-05`)** | **38 / 38 offline fake-CLI PASS; 0 / 5 real-CLI gates (`IS-01`–`IS-05`) — `UNAVAILABLE` active** |
 
 ---
 
@@ -128,7 +128,7 @@ All fixtures are self-authored, redistributable, and SHA-256 pinned in [tests/fi
 | **IS-03** | **MCP server startup isolation** | Global and plugin MCP servers (`~/.gemini/config/mcp_config.json`) must be prevented from launching at CLI startup, not merely denied at tool-call time. | **Real CLI / XIA-110 + XIA-112 gate.** Currently **BLOCKED** under `agy 1.6.1–1.6.2` (no `--strict-mcp-config` / empty MCP override verified to stop startup). |
 | **IS-04** | **Global customization, rules, skills, plugins & settings precedence** | Global rules (`AGENTS.md`, `GEMINI.md`, `config/rules/*.md`), user skills, installed plugins, and user `settings.json` must not alter prompt behavior or override KnowQuarry's transient `--settings` (including verified nested-object replace vs. merge precedence for `permissions` and `useG1Credits`). | **Real CLI / XIA-110 + XIA-112 gate.** Currently **BLOCKED** under `agy 1.6.1–1.6.2` (no `--setting-sources ""`; `--settings` merge semantics undocumented). |
 | **IS-05** | **Session persistence & disk exposure** | Untrusted transcripts and Ask packets should not be persisted into `~/.gemini/antigravity-cli/brain/<id>/`, Agent View, or `conversations list`; if no `--no-session-persistence` flag exists, persistence and any best-effort cleanup limitations must be explicitly approved and disclosed. | **Real CLI / XIA-110 + XIA-112 gate.** Currently **BLOCKED** under `agy 1.6.1–1.6.2` (no `--ephemeral` / `--no-session-persistence`). |
-| **IS-06** | **Subprocess-group termination & env/cwd hygiene** | Child process launches in an empty `0o700` temp `work/` directory with minimal allowlisted env (stripping `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GEMINI_*`, `GOOGLE_*`, `AGY_ADC_AUTH`), and timeout/cancel/output-limit terminates the entire process group (`start_new_session=True`, `SIGKILL`) with **zero** surviving grandchild processes. | **Executable offline test:** `test_subprocess_group_kills_grandchild_and_keeps_isolated_env_and_cwd` (Codex/Claude baseline passing today; Antigravity pending XIA-109) **plus** real-CLI verification in XIA-112. |
+| **IS-06** | **Subprocess-group termination & env/cwd hygiene** | Child process launches in a private `0o700` temp `work/` directory with zero unrelated/user files (empty for Codex/Claude; allowlisted private `0o600` `.agents/agents/knowquarry-no-tools.md` only for Antigravity) and minimal allowlisted env (stripping `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GEMINI_*`, `GOOGLE_*`, `AGY_ADC_AUTH`), and timeout/cancel/output-limit terminates the entire process group (`start_new_session=True`, `SIGKILL`) with **zero** surviving grandchild processes. | **Executable offline test:** `test_subprocess_group_kills_grandchild_and_keeps_isolated_env_and_cwd` (passing across Codex, Claude Code, and Antigravity `FakeAgy`) **plus** real-CLI verification in XIA-112. |
 
 ---
 
@@ -158,4 +158,4 @@ All fixtures are self-authored, redistributable, and SHA-256 pinned in [tests/fi
 | Auth & billing check | Plain-text `agy login --status` (Google OAuth, not API key) + `agy usage --json` consumer quota buckets; Pro vs. Ultra not required; fail closed on any ambiguous/non-consumer route | XIA-109 / XIA-112 |
 | Model catalog & default | Dynamically discovered first-party Gemini models from `agy models` (excluding Orchestrator & 3p); preferred `gemini-4-neon` at `medium` (`gemini-4-neon-medium`) | XIA-109 / XIA-111 |
 | Preventive isolation (`IS-01`–`IS-05`) | **NO-GO for real dispatch** under `agy 1.6.1–1.6.2` | Upstream `agy` flags (Option A) or explicit maintainer risk-acceptance amendment + targeted real-CLI checks (Option B) before clearing `UNAVAILABLE` |
-| Shared-test coordination | XIA-109 owns `tests/fake_agy.py` and adapter unit tests; XIA-112 wires `"antigravity"` into `tests/test_antigravity_acceptance.py` (`ENGINES`), updates `tests/test_identity.py` with `"antigravity/1"`, and runs the single complete isolated-`HOME` regression suite | XIA-109 / XIA-112 |
+| Shared-test coordination | Canonical fake double is `tests/fake_antigravity.py` (`FakeAgy`, XIA-109); XIA-112 wired `"antigravity"` into `tests/test_antigravity_acceptance.py` (`ENGINES`), reconciled `tests/test_identity.py` (`"antigravity/1"`), and verified one complete isolated-`HOME` offline regression suite | Offline integration complete; real-CLI gates (`IS-01`–`IS-05`) open |

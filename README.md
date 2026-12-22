@@ -35,6 +35,7 @@ The wizard checks this computer and asks for a workspace folder, an AI engine, a
 | None for now | Nothing. Import, read, search and collect subtitles without AI | None | None |
 | Codex | The official [Codex CLI](https://github.com/openai/codex), signed in with `codex login` using ChatGPT | Your ChatGPT plan and usage limits; additional credits may apply | Codex's own defaults |
 | Claude Code | The official [Claude Code](https://code.claude.com/docs/en/overview), signed in with `claude auth login` using a Claude Pro or Max plan | Your Claude plan and its limits; usage credits may apply if you turned them on | Claude Opus 5.5 at Medium |
+| Antigravity *(currently disabled)* | The official [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) (`agy` 1.6.1+), signed in with `agy login` using a personal Google AI plan | Your Google AI plan and its limits; AI credit overages may apply if enabled in your account or settings | Dynamically discovered first-party Gemini models (recommended: Gemini Neon at Medium) |
 
 KnowQuarry runs the official command-line tool on your computer. It never installs it or stores its credentials, and it asks before sending anything.
 
@@ -44,6 +45,7 @@ KnowQuarry runs the official command-line tool on your computer. It never instal
 - **Codex** needs a ChatGPT sign-in here. KnowQuarry doesn't pass your OpenAI API keys to it in this mode, so it can't fall back to API billing. Using an API key with Codex is possible only [from the command line](docs/CODEX_ADAPTER.md).
 - **Claude Code** needs a Claude Pro or Max sign-in, checked before every analysis. KnowQuarry doesn't pass your Anthropic API keys or Claude Code settings to it, so it can't fall back to API billing. The API-key mode of v0.3.0 and earlier was removed: its notes stay readable, and you choose an engine again in Settings.
 - **Claude plan terms:** Anthropic has not reviewed or endorsed this use. Its [terms](https://code.claude.com/docs/en/legal-and-compliance) allow you to sign in to the unmodified Claude Code with your own plan, but restrict what other products may do with plan sign-ins. Read them and decide for yourself. See [ADR 0005](docs/adr/0005-runtime-authentication.md).
+- **Antigravity (disabled pending validation):** The Antigravity CLI adapter and engine UX are integrated offline behind a fail-closed `UNAVAILABLE` gate and cannot send live requests yet. Real-CLI preventive tool containment, global customization isolation, credit-overage precedence, Workspace Team billing differentiation, and schema compatibility remain open pre-dispatch gates. Antigravity also saves headless runs locally in its CLI conversation history (not ephemeral), may use AI credits after plan limits if overages are enabled in your account, and may perform internal retries or background CLI self-updates. See [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) and the [Antigravity adapter](docs/ANTIGRAVITY_ADAPTER.md).
 
 ### 4. Add YouTube support (optional)
 
@@ -226,6 +228,7 @@ The summary reports work done this run, recent candidates still to check, and a 
 - Batch analysis has no command, takes up to 20 transcripts, runs one at a time and stops at any provider problem, including a timeout, even if it affects a single transcript. Usage for a call that was stopped or interrupted may already have been counted. If KnowQuarry is killed during a batch, a provider call that has already started may finish on its own; its result is not saved.
 - Claude Code itself can repeat a request that was refused for safety reasons, and some rejected requests, on the same model. A batch that was paused with the removed API-key mode can't continue: its finished notes are kept, and you can discard the rest.
 - KnowQuarry doesn't retry failed analyses. Codex's own connection retries have not been measured.
+- Antigravity live dispatch is disabled by default (`UNAVAILABLE` gate active) pending real-CLI preventive isolation and billing-route verification ([ADR 0009](docs/adr/0009-antigravity-cli-runtime.md)). Headless `agy` runs persist conversations locally under `~/.gemini/antigravity-cli/` (not ephemeral), and `agy` may perform provider-internal retries or background self-updates.
 - Scheduled collection, saved Library filters, tags and collections are not included. Library filters are forgotten when you quit KnowQuarry.
 
 ## Development
@@ -237,7 +240,7 @@ and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workf
 uses the same lockfile and runs synthetic tests without provider credentials.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
-The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) describes the Claude plan mode, its isolation and what remains of the earlier API-key mode. [ADR 0005](docs/adr/0005-runtime-authentication.md) records which login modes are supported and why.
+The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) describes the Claude plan mode, its isolation and what remains of the earlier API-key mode. [Antigravity](docs/ANTIGRAVITY_ADAPTER.md) describes the fail-closed Antigravity CLI adapter, its offline verification and remaining real-CLI isolation blockers. [ADR 0005](docs/adr/0005-runtime-authentication.md) and [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) record which login modes are supported and why.
 
 See [contributing](CONTRIBUTING.md), [review status](STATUS.md), [standalone skill setup](docs/SKILL_SETUP.md) and the [source policy](THIRD_PARTY_NOTICES.md).
 

@@ -76,4 +76,8 @@ Publishing is therefore a separate decision that has to consider the second row.
 
 The supported sign-in modes are now Codex with ChatGPT, Codex with an explicit API key from the command line only, and Claude Code with a Claude Pro or Max plan. See the [adapter review](../CLAUDE_CODE_ADAPTER.md) for the isolation and its measurements.
 
+## Cross-reference, 2026-12-22: Antigravity CLI runtime (ADR 0009)
+
+A third native subscription engine—Google Antigravity (`agy` CLI with a personal Google AI plan, engine key `antigravity`, cache identity `antigravity/1`)—is governed by [ADR 0009](0009-antigravity-cli-runtime.md) and documented in the [Antigravity adapter review](../ANTIGRAVITY_ADAPTER.md). Its offline adapter and engine UX are integrated behind a fail-closed `UNAVAILABLE` gate; live dispatch remains disabled pending real-CLI preventive isolation, global customization isolation, credit-overage precedence, Workspace Team differentiation, and schema compatibility verification. Existing Codex and Claude Code sign-in modes, cache identities, and notes are unchanged.
+
 Sources: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), [Codex authentication](https://developers.openai.com/codex/auth), [non-interactive mode](https://developers.openai.com/codex/noninteractive), [CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth.md), [pricing](https://developers.openai.com/codex/pricing).

@@ -6,10 +6,9 @@ This directory holds the provider-neutral offline acceptance plan (43 scenarios)
 
 - **Independent deliverable ([XIA-108](https://linear.app/xiaoleibao/issue/XIA-108)):** Offline acceptance matrix, reproducible synthetic fixtures, provider-neutral acceptance tests, staged live verification protocol, and Codex vs. Claude Code vs. Gemini comparison protocol.
 - **No production runtime or UI edits:** Nothing in `src/knowquarry/`, shared ADRs, `CHANGELOG.md`, `README.md`, or existing adapter/UI test files is modified by this branch.
-- **Baseline vs. Antigravity conformance:**
-  - The executable tests in `tests/test_antigravity_acceptance.py` currently pass against **Codex (`FakeCodex`) and Claude Code (`FakeClaude`) only** to verify the provider-neutral harness, fixtures, and KnowQuarry contracts.
-  - **Antigravity (`agy`) conformance is NOT RUN yet** (pending [XIA-109](https://linear.app/xiaoleibao/issue/XIA-109)).
-  - **Fake-provider tests alone do NOT establish real CLI isolation.** Preventive isolation criteria (`IS-01`–`IS-05`: uncovered built-in tools, global hooks, MCP startup, global customizations/settings precedence, session persistence) are currently **BLOCKED / NO-GO** per [XIA-110](https://linear.app/xiaoleibao/issue/XIA-110) (`agy 1.6.1–1.6.2`) and cannot be satisfied by `FakeAgy` or post-execution tool detection (`TOOL_USE_DETECTED`) alone.
+- **Baseline vs. Antigravity conformance (XIA-112 integration):**
+  - The executable tests in `tests/test_antigravity_acceptance.py` now run across **Codex (`FakeCodex`), Claude Code (`FakeClaude`), and Antigravity (`FakeAgy` from canonical `tests/fake_antigravity.py`)**, passing all **38 / 38** offline scenarios (with `antigravity.UNAVAILABLE` unlocked only inside the test harness and a dedicated test verifying the real fail-closed `UNAVAILABLE` gate stays active).
+  - **Fake-provider tests alone do NOT establish real CLI isolation.** Preventive isolation criteria (`IS-01`–`IS-05`: uncovered built-in tools, global hooks, MCP startup, global customizations/settings precedence, session persistence) remain **0 / 5 NOT RUN / BLOCKED** on real `agy` per [XIA-110](https://linear.app/xiaoleibao/issue/XIA-110) / [ADR 0009](../../docs/adr/0009-antigravity-cli-runtime.md) and cannot be satisfied by `FakeAgy` or post-execution tool detection (`TOOL_USE_DETECTED`) alone.
 - **No live inference or personal workspace access:** Zero real model calls and zero reads/writes against any personal KnowQuarry library or `~/.config/knowquarry` were performed.
 
 ## Deliverables and File Ownership
@@ -34,7 +33,7 @@ UV_OFFLINE=1 uv sync --locked --python 3.12
 
 # Complete single-pass regression under an isolated empty HOME (required during XIA-112 integration)
 ISOLATED_HOME=$(mktemp -d)
-HOME="$ISOLATED_HOME" .venv/bin/pytest
+HOME="$ISOLATED_HOME" uv run --offline --no-sync python -m pytest -q
 rm -rf "$ISOLATED_HOME"
 
 # Lint & formatting
@@ -45,6 +44,6 @@ rm -rf "$ISOLATED_HOME"
 ## Handoff & File-Ownership Coordination (XIA-109, XIA-111, XIA-112)
 
 1. **XIA-110 (CLI Feasibility — frozen 2026-12-22):** Froze `"antigravity"` / `IDENTITY = "antigravity/1"` / `MINIMUM_VERSION = (1, 6, 1)` / plain-text `agy login --status` + `agy usage --json` / dynamically discovered `gemini-4-neon-medium`, and recorded **NO-GO for real dispatch** pending Option A (upstream isolation flags) or Option B (explicit maintainer risk-acceptance amendment).
-2. **XIA-109 (Antigravity Adapter):** Owns `src/knowquarry/antigravity.py`, `tests/fake_agy.py`, and adapter unit tests. Should **not** edit `tests/test_antigravity_acceptance.py` concurrently if XIA-112 is integrating shared tests; instead expose `FakeAgy` matching `EngineHarness`'s `set_answer` / `set_failure` / `sent_calls` hooks.
+2. **XIA-109 (Antigravity Adapter):** Owns `src/knowquarry/antigravity.py`, canonical `tests/fake_antigravity.py` (`FakeAgy`), and adapter unit tests (`tests/test_antigravity.py`).
 3. **XIA-111 (Engine UX):** Owns TUI/settings/setup integration and 60×20 / 90×34 layout tests against the frozen interface; leaves `evals/antigravity/` and `tests/test_antigravity_acceptance.py` untouched.
 4. **XIA-112 (Integration & Independent Review):** Coordinates shared-test wiring (`ENGINES` in `tests/test_antigravity_acceptance.py` adding `"antigravity"`, `CONTRACTS` in `tests/test_identity.py` adding `"antigravity/1"`), executes **one complete regression pass under an isolated `HOME`**, verifies preventive isolation gates (`IS-01`–`IS-05`) per Option A or approved Option B, and presents Stage 1 disclosure for separate maintainer approval before any live call.

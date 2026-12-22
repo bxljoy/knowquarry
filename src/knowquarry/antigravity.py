@@ -912,15 +912,14 @@ def call(
     """
     _require_available()
     prompt, payload = task.prepared(LABEL, rules)
-    return run_task(
-        options, _stream_input(prompt, payload), task.schema, timeout, record
-    )
+    return run_task(options, prompt, task.schema, payload, timeout, record)
 
 
 def run_task(
     options: Options,
-    stdin_bytes: bytes,
+    prompt: str,
     schema_object: dict,
+    payload: bytes,
     timeout: float,
     record: RunDiagnostics,
 ) -> dict:
@@ -933,6 +932,7 @@ def run_task(
             "Install the official Antigravity CLI (`agy`) on PATH.",
         )
     executable = os.path.abspath(executable)
+    stdin_bytes = _stream_input(prompt, payload)
     with task_directory("knowquarry-antigravity-") as root:
         environment = environment_for(executable, root)
         work = root / "work"

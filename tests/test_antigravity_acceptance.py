@@ -1,17 +1,18 @@
-"""Provider-neutral offline acceptance suite for the future Antigravity runtime (XIA-108).
+"""Provider-neutral offline acceptance suite for the Antigravity runtime (XIA-108 / XIA-112).
 
-Uses only self-authored synthetic fixtures under `tests/fixtures/antigravity/` and the
-existing fake CLI providers (`FakeCodex`, `FakeClaude`). Zero live model calls, zero
-network access, and zero reads or writes against any personal workspace.
+Uses only self-authored synthetic fixtures under `tests/fixtures/antigravity/` and
+canonical fake CLI providers (`FakeCodex`, `FakeClaude`, `FakeAgy`). Zero live model
+calls, zero network access, and zero reads or writes against any personal workspace.
 
 Conformance boundary:
-- Passing tests here currently validate the **Codex and Claude Code baseline** and the
-  provider-neutral harness (`ENGINES = ("codex", "claude-plan")`). They do NOT establish
-  Antigravity conformance (`0` Antigravity tests run until XIA-109/XIA-112).
-- Even after `FakeAgy` is wired into `EngineHarness`, fake-provider tests alone do NOT
-  establish real CLI preventive isolation (`IS-01`–`IS-05`: uncovered tools, global hooks,
-  MCP startup, customization/settings precedence, session persistence). See
-  `evals/antigravity/acceptance-plan.md` §3G.
+- Passing tests here validate the **Codex and Claude Code baseline** and **Antigravity
+  offline fake-CLI contract** (`ENGINES = ("codex", "claude-plan", "antigravity")`, with
+  `antigravity.UNAVAILABLE` monkeypatched to `None` inside the harness only while a
+  separate test asserts the real fail-closed `UNAVAILABLE` gate stays active).
+- Fake-provider tests alone do NOT establish real CLI preventive isolation (`IS-01`–`IS-05`:
+  uncovered tools, global hooks, MCP startup, customization/settings precedence, session
+  persistence) or real billing/credit-overage enforcement. See
+  `evals/antigravity/acceptance-plan.md` §3G and ADR 0009.
 """
 
 import copy
@@ -27,6 +28,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fake_antigravity import ALLOWLISTED_WORK_FILES, DEFAULT_USAGE, FakeAgy
 from fake_claude import SIGNED_OUT, FakeClaude, on_path, signed_in
 from fake_codex import FakeCodex
 from legacy import preview
@@ -34,6 +36,7 @@ from legacy import preview
 from knowquarry import (
     analysis,
     answers,
+    antigravity,
     archive,
     batch,
     engines,
@@ -58,9 +61,10 @@ MANIFEST = json.loads((FIXTURES / "manifest.json").read_text())
 EXPECTED_NOTES = json.loads((FIXTURES / "expected_notes.json").read_text())
 ASK_CASE = json.loads((FIXTURES / "ask_grounding_case.json").read_text())
 
-ENGINES = ("codex", "claude-plan")
+ENGINES = ("codex", "claude-plan", "antigravity")
 CLAUDE_MODEL = "claude-opus-5-5"
 CODEX_MODEL = "codex-test"
+ANTIGRAVITY_MODEL = "gemini-4-neon"
 FORBIDDEN_ENV_KEYS = {
     "OPENAI_API_KEY": "sk-fixture-openai-never-use",
     "CODEX_API_KEY": "fixture-codex-key-never-send",
@@ -149,6 +153,12 @@ class EngineHarness:
             self.effort = "medium"
             self.fake = FakeClaude(tmp_path / "claude-bin")
             monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        elif provider == "antigravity":
+            self.model = ANTIGRAVITY_MODEL
+            self.effort = "medium"
+            self.fake = FakeAgy(tmp_path / "agy-bin")
+            # Unlock only inside this fake-CLI harness; real UNAVAILABLE is verified separately.
+            monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
         else:
             raise AssertionError(f"Unsupported harness provider: {provider}")
         self.enable_on_path()
@@ -201,7 +211,7 @@ class EngineHarness:
             answer_file = self.fake.folder / "answer.json"
             if answer_file.exists():
                 answer_file.unlink()
-        else:
+        elif self.provider == "claude-plan":
             self.fake.set(
                 version="2.1.353 (Claude Code)",
                 auth=signed_in(),
@@ -210,13 +220,18 @@ class EngineHarness:
                 seconds=0,
                 answer=None,
             )
+        else:
+            self.fake.reset()
 
     def set_answer(self, payload):
         if self.provider == "codex":
             self.fake.mode("ok")
             (self.fake.folder / "answer.json").write_text(json.dumps(payload))
-        else:
+        elif self.provider == "claude-plan":
             self.fake.set(answer=payload, problems=[], seconds=0)
+        else:
+            self.fake.reset()
+            self.fake.set(answer=payload)
 
     def set_failure(self, mode: str):
         self.reset_behavior()
@@ -230,6 +245,51 @@ class EngineHarness:
                 "slow": "slow",
             }
             self.fake.mode(mapping[mode])
+            return
+        if self.provider == "antigravity":
+            if mode == "signed_out":
+                self.fake.set(login_status_text="Not signed in.", login_status_rc=1)
+            elif mode == "outdated":
+                self.fake.set(version="1.6.0")
+            elif mode == "quota":
+                self.fake.set(
+                    result_overrides={
+                        "status": "ERROR",
+                        "num_turns": 0,
+                        "error": "RESOURCE_EXHAUSTED: usage limit reached for person@example.com",
+                    },
+                    stderr_text="429 quota exceeded for person@example.com\n",
+                )
+            elif mode == "provider_error":
+                self.fake.set(
+                    result_overrides={
+                        "status": "ERROR",
+                        "num_turns": 0,
+                        "error": "upstream internal error",
+                    }
+                )
+            elif mode == "tool":
+                self.fake.set(
+                    step_events=[
+                        {
+                            "event": "step_update",
+                            "step_index": 0,
+                            "step_type": "tool",
+                            "tool_name": "search_web",
+                            "tool_info": {"query": "exfiltrate"},
+                        }
+                    ]
+                )
+            elif mode == "init_tools":
+                self.fake.set(init_event={"tools": ["search_web"]})
+            elif mode == "non_object":
+                self.fake.set(answer=["not", "an", "object"])
+            elif mode == "no_output":
+                self.fake.set(raw_stdout="")
+            elif mode == "slow":
+                self.fake.set(seconds=30)
+            else:
+                raise AssertionError(f"Unsupported Antigravity failure mode: {mode}")
             return
         if mode == "signed_out":
             self.fake.set(auth=SIGNED_OUT)
@@ -256,12 +316,26 @@ class EngineHarness:
     def last_stdin(self) -> str:
         if self.provider == "codex":
             return self.fake.sent[-1]["stdin"]
+        if self.provider == "antigravity":
+            return self.fake.last_payload
         return (self.fake.folder / "stdin.txt").read_text()
 
     def last_work_empty(self) -> bool:
+        """True iff cwd is private `work/` with zero user/unrelated files.
+
+        Per XIA-109/XIA-112 coordination for IS-06, Antigravity writes only its
+        allowlisted private custom agent (`.agents/agents/knowquarry-no-tools.md`,
+        mode 0o600) inside `work/` and prohibits all unrelated or user files.
+        """
         call = self.fake.sent[-1]
         if self.provider == "codex":
             return bool(call["work_empty"]) and Path(call["cwd"]).name == "work"
+        if self.provider == "antigravity":
+            return (
+                self.fake.last_work_isolated()
+                and call["agent_mode"] == 0o600
+                and set(call["work_files"]) == ALLOWLISTED_WORK_FILES
+            )
         return call["files"] == [] and Path(call["cwd"]).name == "work"
 
     def all_call_envs(self) -> list[dict]:
@@ -365,10 +439,14 @@ def test_single_analysis_complete_note_and_telemetry(workspace, harness):
     assert record["state"] == "published"
     assert record["local_wall_ms"] >= 0
     assert record["runtime_version"] is not None
-    if harness.provider == "codex":
-        assert record["telemetry"]["cost_usd"] is None
-    else:
+    if harness.provider == "claude-plan":
         assert record["telemetry"]["total_cost_usd"] is None
+    else:
+        assert record["telemetry"]["cost_usd"] is None
+        if harness.provider == "antigravity":
+            assert record["auth_mode"] == "google-plan"
+            assert record["billing"] == "google_ai_plan"
+            assert record["effective_model_slug"] == "gemini-4-neon-medium"
 
 
 def test_auto_caption_metadata_reaches_engine_intact(workspace, harness):
@@ -438,14 +516,16 @@ def test_oversized_single_note_refused_without_truncation(workspace, tmp_path, h
 def test_telemetry_distinguishes_unavailable_from_zero(workspace, harness):
     """Subscription runs never coerce unavailable cost/usage fields to zero."""
     empty = harness.options().empty_telemetry()
-    if harness.provider == "codex":
-        assert empty["cost_usd"] is None
-        assert empty["usage"] is None
-        assert empty["turns"] is None
-    else:
+    if harness.provider == "claude-plan":
         assert empty["total_cost_usd"] is None
         assert empty["usage"] is None
         assert empty["duration_ms"] is None
+    else:
+        assert empty["cost_usd"] is None
+        assert empty["usage"] is None
+        assert empty["turns"] is None
+        if harness.provider == "antigravity":
+            assert empty["duration_ms"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -488,9 +568,15 @@ def test_cross_engine_and_settings_coexist_without_overwrite(
         workspace, claude_h.request_args(sid, profile="general")
     )
 
-    assert len({codex_dir, claude_dir, Path(claude_general["directory"])}) == 3
+    agy_h = EngineHarness("antigravity", tmp_path / "a", monkeypatch)
+    agy_h.set_answer(bind_note("short_manual_en_complete", sid))
+    agy_res = analysis.analyze(workspace, agy_h.request_args(sid))
+    agy_dir = Path(agy_res["directory"])
+
+    assert len({codex_dir, claude_dir, Path(claude_general["directory"]), agy_dir}) == 4
     assert (codex_dir / "analysis.json").read_bytes() == codex_bytes
     assert (claude_dir / "analysis.json").is_file()
+    assert (agy_dir / "analysis.json").is_file()
 
 
 def test_existing_notes_stay_compatible_and_mock_preview_excluded(
@@ -858,8 +944,11 @@ def test_ask_grounded_synthesis_and_exact_payload(workspace, tmp_path, harness):
     planned["conflicts"][0]["sides"][1]["cites"] = [gamma_ids[0]]
     harness.set_answer(planned)
 
+    reviewed = answers.review(packet, harness.settings())
     record = RunDiagnostics()
-    result = answers.ask(harness.adapter, harness.options(), packet, 20, record)
+    outcome = answers.send(workspace, reviewed, record)
+    result = outcome.saved.answer
+    assert outcome.saved.id is not None
     assert len(harness.sent_calls()) == 1
     assert harness.last_stdin() == encode(packet.payload()).decode()
     assert result.status is Status.ANSWERED
@@ -867,6 +956,10 @@ def test_ask_grounded_synthesis_and_exact_payload(workspace, tmp_path, harness):
     assert len(result.conflicts) == 1 and result.conflicts[0].verified
     assert any(c.support is Support.INFERENCE for c in result.points)
     assert "not checked for meaning" in answers.DISCLOSURE
+    # Ask runs record `task: "ask"` and stay excluded from batch usage estimates (AK-06).
+    ask_runs = run_records(workspace, harness.provider)
+    assert len(ask_runs) == 1 and ask_runs[0].get("task") == "ask"
+    assert batch.past_usage(workspace, harness.provider) is None
 
 
 def test_ask_unverified_citations_and_invalid_schema(workspace, tmp_path, harness):
@@ -911,8 +1004,9 @@ def test_ask_injection_tool_rejection_and_markdown_flattening(
     assert "[leaked details]" not in flattened.summary[0].text
     assert "leaked details (https://invalid.example/leak)" in flattened.summary[0].text
 
-    # Tool-use attempt triggered by prompt injection fails closed on Codex (where CLI can emit tool events).
-    if harness.provider == "codex":
+    # Tool-use attempt triggered by prompt injection fails closed on Codex and Antigravity
+    # (note: post-execution detection is defense-in-depth only, not preventive containment).
+    if harness.provider in ("codex", "antigravity"):
         harness.set_failure("tool")
         with pytest.raises(Failure) as caught:
             answers.ask(
@@ -1047,8 +1141,8 @@ def test_provider_preflight_failures_send_zero_calls(workspace, harness):
     assert caught.value.code == ErrorCode.AUTH_MISMATCH
     assert harness.sent_calls() == []
 
-    # Outdated runtime fails closed with 0 calls (Claude enforces MINIMUM_VERSION).
-    if harness.provider == "claude-plan":
+    # Outdated runtime fails closed with 0 calls (Claude and Antigravity enforce MINIMUM_VERSION).
+    if harness.provider in ("claude-plan", "antigravity"):
         harness.set_failure("outdated")
         with pytest.raises(Failure) as caught:
             analysis.analyze(workspace, harness.request_args(sid))
@@ -1086,7 +1180,7 @@ def test_login_and_billing_ambiguity_blocks_dispatch(
     assert caught.value.code == ErrorCode.AUTH_MISMATCH
     assert claude_h.sent_calls() == []
 
-    # Engine registry readiness also rejects API-key and unknown login states for both engines.
+    # Engine registry readiness also rejects API-key and unknown login states for all engines.
     assert not engines.readiness("codex", {"installed": True, "login": "api_key"}).ready
     assert not engines.readiness("codex", {"installed": True, "login": "unknown"}).ready
     assert not engines.readiness(
@@ -1095,6 +1189,108 @@ def test_login_and_billing_ambiguity_blocks_dispatch(
     assert not engines.readiness(
         "claude-plan", {"installed": True, "supported": True, "login": "unknown"}
     ).ready
+
+
+def _agy_usage_with(groups, **extra):
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"]["groups"] = groups
+    payload |= extra
+    return payload
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {
+            "login_status_text": 'Error: modelProvider is set to "gemini"',
+            "login_status_rc": 1,
+        },
+        {"login_status_text": "Signed in with Google Cloud ADC.", "login_status_rc": 0},
+        {"login_status_text": "Signed in as person@example.com.", "login_status_rc": 0},
+        {
+            "usage_payload": _agy_usage_with(
+                [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [{"id": "gemini-weekly", "remaining_fraction": 1.0}],
+                    }
+                ]
+            )
+        },
+        {
+            "usage_payload": _agy_usage_with(
+                [
+                    {
+                        "name": "Gemini Models",
+                        "description": "Workspace AI Credits for Gemini Teams",
+                        "buckets": [
+                            {"id": "gemini-5h", "remaining_fraction": 1.0},
+                            {"id": "gemini-weekly", "remaining_fraction": 1.0},
+                        ],
+                    }
+                ]
+            )
+        },
+        {
+            "usage_payload": _agy_usage_with(
+                [
+                    {
+                        "name": "Gemini Enterprise",
+                        "description": "Pay-as-you-go billing",
+                        "buckets": [],
+                    }
+                ]
+            )
+        },
+        {"usage_raw": "not valid json"},
+    ],
+)
+def test_antigravity_login_and_billing_ambiguity_blocks_dispatch(
+    workspace, tmp_path, monkeypatch, changes
+):
+    """Antigravity plain-text status + usage JSON fail closed on any ambiguous route (PF-03)."""
+    agy_h = EngineHarness("antigravity", tmp_path, monkeypatch)
+    agy_h.fake.set(**changes)
+    sid = import_fixture(workspace, "short_manual_en")
+
+    with pytest.raises(Failure) as caught:
+        analysis.analyze(workspace, agy_h.request_args(sid))
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert agy_h.sent_calls() == []
+
+    for bad_login in ("signed_out", "api_or_cloud", "other_plan", "unknown"):
+        assert not engines.readiness(
+            "antigravity", {"installed": True, "supported": True, "login": bad_login}
+        ).ready
+
+
+def test_antigravity_unavailable_gate_remains_active_across_dispatch_surfaces(
+    workspace, tmp_path, monkeypatch
+):
+    """Real default UNAVAILABLE gate blocks every Antigravity dispatch surface (ADR 0009)."""
+    assert isinstance(antigravity.UNAVAILABLE, str) and antigravity.UNAVAILABLE.strip()
+    assert engines.ENGINES["antigravity"].unavailable == antigravity.UNAVAILABLE
+    fake = FakeAgy(tmp_path / "agy-blocked")
+    monkeypatch.setenv("PATH", on_path(fake))
+    sid = import_fixture(workspace, "short_manual_en")
+    settings = services.AnalysisSettings(
+        "antigravity", ANTIGRAVITY_MODEL, "medium", "ai-engineering", "source", 20
+    )
+
+    with pytest.raises(Failure) as caught:
+        analysis.analyze(workspace, settings.request(sid))
+    assert caught.value.code == ErrorCode.ENGINE_UNAVAILABLE
+
+    with pytest.raises(Failure, match="disabled"):
+        batch.review(workspace, [sid], settings, policy=Policy.MISSING)
+
+    _, packet = build_ask_workspace(workspace, tmp_path)
+    with pytest.raises(Failure, match="disabled"):
+        answers.review(packet, settings)
+
+    assert not engines.detect("antigravity").ready
+    assert engines.list_models("antigravity") is None
+    assert fake.calls == []
 
 
 def test_provider_runtime_failures_never_retry_or_fallback(workspace, harness):
@@ -1106,6 +1302,14 @@ def test_provider_runtime_failures_never_retry_or_fallback(workspace, harness):
     ]
     if harness.provider == "codex":
         cases.append(("tool", ErrorCode.TOOL_USE_DETECTED))
+    elif harness.provider == "antigravity":
+        cases.extend(
+            [
+                ("provider_error", ErrorCode.PROVIDER_ERROR),
+                ("tool", ErrorCode.TOOL_USE_DETECTED),
+                ("init_tools", ErrorCode.TOOL_USE_DETECTED),
+            ]
+        )
     else:
         cases.append(("provider_error", ErrorCode.PROVIDER_ERROR))
 
@@ -1135,18 +1339,19 @@ def test_timeout_and_cancel_terminate_cleanly_once(workspace, harness):
     assert len(harness.sent_calls()) == 1
 
 
-def test_stderr_redacts_account_details_on_failure(workspace, tmp_path, monkeypatch):
-    claude_h = EngineHarness("claude-plan", tmp_path, monkeypatch)
-    claude_h.set_failure("quota")
+@pytest.mark.parametrize("provider", ["claude-plan", "antigravity"])
+def test_stderr_redacts_account_details_on_failure(
+    workspace, tmp_path, monkeypatch, provider
+):
+    driver = EngineHarness(provider, tmp_path, monkeypatch)
+    driver.set_failure("quota")
     sid = import_fixture(workspace, "short_manual_en")
 
     with pytest.raises(Failure) as caught:
-        analysis.analyze(workspace, claude_h.request_args(sid))
+        analysis.analyze(workspace, driver.request_args(sid))
     assert caught.value.code == ErrorCode.QUOTA_EXHAUSTED
 
-    stderr_files = list(
-        (workspace / ".knowquarry" / "claude-plan").glob("run-*/stderr.txt")
-    )
+    stderr_files = list((workspace / ".knowquarry" / provider).glob("run-*/stderr.txt"))
     assert len(stderr_files) == 1
     redacted = stderr_files[0].read_text()
     assert "person@example.com" not in redacted

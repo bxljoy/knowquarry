@@ -1,3 +1,15 @@
+# Unreleased · Antigravity CLI runtime integration (offline, `UNAVAILABLE` gate active)
+
+**Offline integration prepared for independent review (XIA-107 / XIA-112).** Combines four parallel offline workstreams onto `main` without enabling live dispatch, changing existing Codex or Claude Code behavior, or bumping the package version:
+
+- **Architecture and frozen contract (XIA-110):** [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) (Antigravity CLI runtime; ADR 0010 is reserved for Personal Tags in XIA-103) and [feasibility contract](research/antigravity-cli-feasibility.md).
+- **Offline acceptance plan, synthetic fixtures, and staged live protocol (XIA-108):** [evals/antigravity/](evals/antigravity/README.md) and `tests/test_antigravity_acceptance.py` (43 scenarios: 38 offline scenarios verified across Codex, Claude Code, and Antigravity `FakeAgy`; 5 real-CLI-only preventive isolation gates `IS-01`–`IS-05`).
+- **Runtime adapter (XIA-109):** `src/knowquarry/antigravity.py` (`antigravity/1`), reconciled to the shared six-argument `run_task` interface used by `answers.send`, `codex.run_task`, and `claude_plan.run_task`, with canonical `FakeAgy` (`tests/fake_antigravity.py`).
+- **Engine UX and settings (XIA-111):** Setup, Settings, Dashboard, `doctor`, single Analyze, Batch Review, and Ask support dynamic first-party Gemini discovery, explicit effort pinning, and mandatory disclosures for local CLI conversation persistence (not ephemeral) and AI credit overages, with temporary stubs removed.
+- **Adapter documentation (XIA-112):** [docs/ANTIGRAVITY_ADAPTER.md](docs/ANTIGRAVITY_ADAPTER.md) and [ADR 0005](docs/adr/0005-runtime-authentication.md) cross-reference.
+
+**Gate status:** `antigravity.UNAVAILABLE` remains active across every dispatch surface. Fake-CLI tests do not establish real-CLI preventive isolation (`IS-01`–`IS-05`), `--settings` / `useG1Credits: false` override precedence, Workspace Gemini Team `usage --json` differentiation, or `--json-schema` compatibility. Clearing `UNAVAILABLE` and executing staged live acceptance ([live-protocol.md](evals/antigravity/live-protocol.md)) require separate maintainer approval. Existing `codex`, `claude-plan/1`, and retired `claude-code` identities, archives, and paused batches remain byte-identical.
+
 # v0.4.0 · released
 
 **v0.4.0 was published on 2026-12-20** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.4.0) and [PyPI](https://pypi.org/project/knowquarry/0.4.0/). It contains:

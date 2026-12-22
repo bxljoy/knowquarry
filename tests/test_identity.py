@@ -41,12 +41,16 @@ RELEASED = {
 # 2026-12-22, XIA-109: initial Antigravity adapter contract (`antigravity/1`) frozen
 # behind the `UNAVAILABLE` gate per ADR 0009. Prior `codex`, `claude-plan/1`, and
 # `claude-code` identities and fingerprints are untouched.
+# 2026-12-22, XIA-112: aligned `antigravity.run_task` to the shared 6-argument
+# `(options, prompt, schema_object, payload, timeout, record)` interface used by
+# `answers.send`, `codex.run_task`, and `claude_plan.run_task` (wire payload unchanged,
+# still unreleased behind `UNAVAILABLE`). Previous fingerprint: 6a81b677…be11d7.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "6a81b677a696092eb596f2615d57962465ed2102861376332102b3ba58be11d7",
+    "antigravity/1": "725ea48ad5b883a1a2c8f3149634357545797462c1920f716dd866c6c2f22685",
 }
 
 

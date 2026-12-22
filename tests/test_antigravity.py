@@ -151,7 +151,7 @@ def test_default_unavailable_gate_blocks_every_entry_point(fake, library):
         ),
         lambda: antigravity.call(options, ASK_TASK, 10, RunDiagnostics()),
         lambda: antigravity.run_task(
-            options, b'{"event":"user"}\n', ASK_SCHEMA, 10, RunDiagnostics()
+            options, "Prompt", ASK_SCHEMA, b"{}", 10, RunDiagnostics()
         ),
         lambda: run_note(root, ids[0]),
     ):

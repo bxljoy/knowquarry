@@ -241,7 +241,7 @@ def unlock_antigravity(monkeypatch, *, facts=None, catalog=None):
     monkeypatch.setattr(
         batch,
         "NOTE_RUNTIMES",
-        (*batch.NOTE_RUNTIMES, "antigravity"),
+        tuple(dict.fromkeys((*batch.NOTE_RUNTIMES, "antigravity"))),
     )
     return adapter
 
