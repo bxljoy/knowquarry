@@ -307,6 +307,19 @@ class FakeStage0AAgy:
         ]
 
 
+def _no_process_survivors(_run_tag: str) -> list[dict]:
+    return []
+
+
+def _assert_collected(report: dict, context: str = "") -> None:
+    prefix = f"[{context}] " if context else ""
+    assert report["outcome"] == "COLLECTED", (
+        f"{prefix}expected COLLECTED, got {report['outcome']!r}; "
+        f"stop_reasons={report.get('stop_reasons')!r}; "
+        f"surviving_processes={report.get('surviving_processes')!r}"
+    )
+
+
 def _build_valid_manifest(
     fake: FakeStage0AAgy, *, approval_id: str = "stage0a-approved-001"
 ) -> S0A.Stage0AManifest:
@@ -331,7 +344,14 @@ def _build_valid_manifest(
 
 
 @pytest.fixture
-def stage0a_env(tmp_path: Path, monkeypatch):
+def controlled_process_snapshot(monkeypatch):
+    """Isolate non-process-detection tests from unrelated host UID ppid=1 processes (XIA-134)."""
+    monkeypatch.setattr(S0A, "_snapshot_uid_processes", dict)
+
+
+@pytest.fixture
+def stage0a_real_process_env(tmp_path: Path, monkeypatch):
+    """Stage 0A test environment with REAL host process checks enabled (no snapshot mock)."""
     vm_home = tmp_path / "vm-home"
     vm_home.mkdir()
     monkeypatch.setenv("HOME", str(vm_home))
@@ -341,6 +361,11 @@ def stage0a_env(tmp_path: Path, monkeypatch):
     report_dir = tmp_path / "report"
     manifest = _build_valid_manifest(fake)
     return vm_home, fake, manifest, ledger, report_dir
+
+
+@pytest.fixture
+def stage0a_env(stage0a_real_process_env, controlled_process_snapshot):
+    return stage0a_real_process_env
 
 
 def test_stage0a_has_no_turn_execution_code_path_and_refuses_forbidden_commands(
@@ -468,15 +493,15 @@ def test_stage0a_real_cli_main_end_to_end_collected_and_single_use_approval(
             "--i-confirm-disposable-vm",
         ]
     )
-    assert rc == 0
-    assert antigravity.UNAVAILABLE is not None
-    assert len(fake.calls) == 5
-
     report_json_text = (report_dir / "stage0a-report.json").read_text(encoding="utf-8")
     report_md_text = (report_dir / "stage0a-report.md").read_text(encoding="utf-8")
     report = json.loads(report_json_text)
 
-    assert report["outcome"] == "COLLECTED"
+    _assert_collected(report, "main_end_to_end")
+    assert rc == 0
+    assert antigravity.UNAVAILABLE is not None
+    assert len(fake.calls) == 5
+
     assert "PASS" not in report["outcome"]
     assert report["does_not_prove_isolation"] is True
     assert report["does_not_authorize_stage0b"] is True
@@ -523,10 +548,10 @@ def test_stage0a_real_cli_main_end_to_end_collected_and_single_use_approval(
 
 
 def test_stage0a_real_process_inspector_catches_detached_survivor(
-    stage0a_env, tmp_path: Path
+    stage0a_real_process_env, controlled_process_snapshot, tmp_path: Path
 ):
-    """Real `default_process_inspector` (no mock!) catches a detached `start_new_session=True` child."""
-    _, fake, manifest, ledger, report_dir = stage0a_env
+    """Real `default_process_inspector` (no mock!) alone catches a detached `start_new_session=True` child."""
+    _, fake, manifest, ledger, report_dir = stage0a_real_process_env
     pid_file = tmp_path / "detached.pid"
     fake.set(spawn_detached_on_call=2, detached_pid_file=str(pid_file))
 
@@ -539,8 +564,12 @@ def test_stage0a_real_process_inspector_catches_detached_survivor(
     )
     try:
         report = runner.run()
+        detached_pid = int(pid_file.read_text(encoding="utf-8").strip())
         assert report["outcome"] == "INCOMPLETE"
-        assert report["surviving_processes"]
+        assert any(
+            s["pid"] == detached_pid and s["reason"] == "detached_marker_match"
+            for s in report["surviving_processes"]
+        ), report["surviving_processes"]
         assert any("Surviving process" in r for r in report["stop_reasons"])
         assert len(fake.calls) == 2  # Stopped immediately after login --status!
     finally:
@@ -598,9 +627,10 @@ def test_stage0a_section6_redaction_of_emails_ids_and_offers_vs_active_plan(
         report_dir=report_dir,
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     )
     report = runner.run()
-    assert report["outcome"] == "COLLECTED"
+    _assert_collected(report, "section6_offers_and_groups")
 
     raw_json = (report_dir / "stage0a-report.json").read_text(encoding="utf-8")
     raw_md = (report_dir / "stage0a-report.md").read_text(encoding="utf-8")
@@ -670,8 +700,9 @@ def test_stage0a_section6_redaction_of_emails_ids_and_offers_vs_active_plan(
         report_dir=tmp_path / "report2",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
-    assert r2["outcome"] == "COLLECTED"
+    _assert_collected(r2, "section6_candidate_plan")
     s2 = r2["usage"]["evidence_review_summary"]
     assert s2["active_status_established"] is False
     assert s2["review_status"] == "candidates_observed_requires_review"
@@ -750,6 +781,7 @@ def test_stage0a_stop_conditions_return_incomplete_and_always_write_report(
         report_dir=report_dir / scenario,
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r["outcome"] == "INCOMPLETE", scenario
     assert len(fake.calls) == expected_max_calls, scenario
@@ -778,6 +810,7 @@ def test_stage0a_manifest_pending_dirty_cancel_timeout_vm_home_and_gate_interloc
         report_dir=report_dir / "dirty",
         allow_test_home=True,
         verify_git_clean=True,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_dirty["outcome"] == "INCOMPLETE"
     assert len(fake.calls) == 0
@@ -809,6 +842,7 @@ def test_stage0a_manifest_pending_dirty_cancel_timeout_vm_home_and_gate_interloc
             report_dir=report_dir / "gate",
             allow_test_home=True,
             verify_git_clean=False,
+            process_inspector=_no_process_survivors,
         ).run()
     assert r_gate["outcome"] == "INCOMPLETE"
     assert len(fake.calls) == 0
@@ -823,6 +857,7 @@ def test_stage0a_manifest_pending_dirty_cancel_timeout_vm_home_and_gate_interloc
         allow_test_home=True,
         verify_git_clean=False,
         cancel=ev,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_cancel["outcome"] == "INCOMPLETE"
     assert (report_dir / "cancel" / "stage0a-report.json").is_file()
@@ -836,6 +871,7 @@ def test_stage0a_manifest_pending_dirty_cancel_timeout_vm_home_and_gate_interloc
         allow_test_home=True,
         verify_git_clean=False,
         timeout_seconds=0.5,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_to["outcome"] == "INCOMPLETE"
     assert len(fake.calls) == 2
@@ -870,6 +906,7 @@ def test_stage0a_every_manifest_fingerprint_mismatch_blocks_with_zero_calls(
         report_dir=report_dir / field_name,
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r["outcome"] == "INCOMPLETE", field_name
     assert len(fake.calls) == 0, field_name
@@ -877,7 +914,7 @@ def test_stage0a_every_manifest_fingerprint_mismatch_blocks_with_zero_calls(
 
 
 def test_stage0a_script_launcher_requires_exact_target_sha256(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, controlled_process_snapshot
 ):
     vm_home = tmp_path / "vm-home"
     vm_home.mkdir()
@@ -918,6 +955,7 @@ def test_stage0a_script_launcher_requires_exact_target_sha256(
         report_dir=tmp_path / "r-missing",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_missing["outcome"] == "INCOMPLETE"
     assert len(fake.calls) == 0
@@ -933,8 +971,9 @@ def test_stage0a_script_launcher_requires_exact_target_sha256(
         report_dir=tmp_path / "r-ok",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
-    assert r_ok["outcome"] == "COLLECTED"
+    _assert_collected(r_ok, "script_launcher_matching_target")
     assert len(fake.calls) == 5
 
 
@@ -1114,8 +1153,9 @@ def test_m1_object_valued_unlisted_and_contradictory_plan_fields_preserved_for_r
             report_dir=report_dir / label,
             allow_test_home=True,
             verify_git_clean=False,
+            process_inspector=_no_process_survivors,
         ).run()
-        assert r["outcome"] == "COLLECTED", label
+        _assert_collected(r, label)
         summary = r["usage"]["evidence_review_summary"]
         assert summary["active_status_established"] is False, label
         assert summary["review_status"] == "candidates_observed_requires_review", label
@@ -1155,6 +1195,7 @@ def test_m2_privacy_scrubs_version_error_stderr_and_bad_manifest_types(
         report_dir=report_dir / "ver-leak",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r["outcome"] == "INCOMPLETE"
     assert r["version"]["first"] == "unrecognised"
@@ -1283,6 +1324,7 @@ def test_m3_failed_or_incomplete_usage_is_incomplete_and_never_draws_billing_con
         report_dir=report_dir / case_name,
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r["outcome"] == "INCOMPLETE", case_name
     assert r["usage"]["valid_usage_reply"] is False, case_name
@@ -1295,13 +1337,14 @@ def test_m3_failed_or_incomplete_usage_is_incomplete_and_never_draws_billing_con
 
 
 def test_e1_background_and_detached_bin_sleep_survivors_caught_and_group_killed(
-    stage0a_env, tmp_path: Path
+    stage0a_real_process_env, tmp_path: Path
 ):
-    _, fake, manifest, _, report_dir = stage0a_env
+    """Real `_snapshot_uid_processes` + `default_process_inspector` (no mocks) catch both leaks."""
+    _, fake, manifest, _, report_dir = stage0a_real_process_env
 
-    # 1. Background `/bin/sleep` in same process group during `usage` -> caught, killed, INCOMPLETE.
+    # 1. Background `/bin/sleep` in same process group during call 1 -> caught, killed, INCOMPLETE.
     bg_pid_file = tmp_path / "bg-sleep.pid"
-    fake.set(spawn_bg_sleep_on_call=3, bg_pid_file=str(bg_pid_file))
+    fake.set(spawn_bg_sleep_on_call=1, bg_pid_file=str(bg_pid_file))
     r_bg = S0A.Stage0ARunner(
         manifest=manifest,
         approval_ledger=tmp_path / "l-bg.json",
@@ -1309,22 +1352,23 @@ def test_e1_background_and_detached_bin_sleep_survivors_caught_and_group_killed(
         allow_test_home=True,
         verify_git_clean=False,
     ).run()
+    bg_pid = int(bg_pid_file.read_text(encoding="utf-8").strip())
     assert r_bg["outcome"] == "INCOMPLETE"
+    assert len(fake.calls) == 1
     assert any(
-        s["reason"] == "process_group_survivor" for s in r_bg["surviving_processes"]
-    )
-    if bg_pid_file.is_file():
-        bg_pid = int(bg_pid_file.read_text(encoding="utf-8").strip())
-        # Verify our conservative killpg terminated the background sleep!
-        with pytest.raises(ProcessLookupError):
-            os.kill(bg_pid, 0)
+        s["pid"] == bg_pid and s["reason"] == "process_group_survivor"
+        for s in r_bg["surviving_processes"]
+    ), r_bg["surviving_processes"]
+    # Verify our conservative killpg terminated the background sleep!
+    with pytest.raises(ProcessLookupError):
+        os.kill(bg_pid, 0)
 
-    # 2. Detached `start_new_session=True` `/bin/sleep` -> caught via before/after diff, INCOMPLETE.
+    # 2. Detached `start_new_session=True` `/bin/sleep` during call 1 -> caught, INCOMPLETE.
     det_pid_file = tmp_path / "det-sleep.pid"
     fake.set(
         call_count=0,
         spawn_bg_sleep_on_call=0,
-        spawn_detached_sleep_on_call=3,
+        spawn_detached_sleep_on_call=1,
         detached_pid_file=str(det_pid_file),
     )
     try:
@@ -1335,8 +1379,11 @@ def test_e1_background_and_detached_bin_sleep_survivors_caught_and_group_killed(
             allow_test_home=True,
             verify_git_clean=False,
         ).run()
+        det_pid = int(det_pid_file.read_text(encoding="utf-8").strip())
         assert r_det["outcome"] == "INCOMPLETE"
-        assert r_det["surviving_processes"]
+        assert any(s["pid"] == det_pid for s in r_det["surviving_processes"]), r_det[
+            "surviving_processes"
+        ]
     finally:
         if det_pid_file.is_file():
             det_pid = int(det_pid_file.read_text(encoding="utf-8").strip())
@@ -1346,8 +1393,54 @@ def test_e1_background_and_detached_bin_sleep_survivors_caught_and_group_killed(
                 pass
 
 
+def test_xia134_new_detached_uid_process_causes_incomplete_and_prints_stop_diagnostics(
+    stage0a_real_process_env, tmp_path: Path, monkeypatch
+):
+    """Controlled repro of XIA-134: unrelated UID ppid=1 process stops run with diagnostic output."""
+    _, _, manifest, ledger, report_dir = stage0a_real_process_env
+    snapshots = iter(
+        [
+            {},  # before_procs (call 1)
+            {},  # mid_procs (call 1)
+            {
+                99999: {
+                    "ppid": 1,
+                    "pgid": 99999,
+                    "comm": "/usr/sbin/cfprefsd",
+                }
+            },  # after_procs (call 1)
+        ]
+    )
+    monkeypatch.setattr(S0A, "_snapshot_uid_processes", lambda: next(snapshots, {}))
+
+    r = S0A.Stage0ARunner(
+        manifest=manifest,
+        approval_ledger=ledger,
+        report_dir=report_dir,
+        allow_test_home=True,
+        verify_git_clean=False,
+        process_inspector=_no_process_survivors,
+    ).run()
+    assert r["outcome"] == "INCOMPLETE"
+    assert r["stop_reasons"] == ["Surviving process detected after 1_version."]
+    assert r["surviving_processes"] == [
+        {
+            "pid": 99999,
+            "comm": "/usr/sbin/cfprefsd",
+            "reason": "new_detached_process_during_command",
+        }
+    ]
+    with pytest.raises(AssertionError) as exc_info:
+        _assert_collected(r, "repro_case")
+    msg = str(exc_info.value)
+    assert "repro_case" in msg
+    assert "Surviving process detected after 1_version." in msg
+    assert "new_detached_process_during_command" in msg
+    assert "/usr/sbin/cfprefsd" in msg
+
+
 def test_e2_launcher_dir_var_resolved_midrun_change_caught_and_ambiguous_refused(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, controlled_process_snapshot
 ):
     vm_home = tmp_path / "vm-home"
     vm_home.mkdir()
@@ -1397,6 +1490,7 @@ def test_e2_launcher_dir_var_resolved_midrun_change_caught_and_ambiguous_refused
         report_dir=tmp_path / "r-mid",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_mid["outcome"] == "INCOMPLETE"
     assert len(real_fake.calls) == 2
@@ -1445,6 +1539,7 @@ def test_e2_launcher_dir_var_resolved_midrun_change_caught_and_ambiguous_refused
             report_dir=tmp_path / f"r-{label}",
             allow_test_home=True,
             verify_git_clean=False,
+            process_inspector=_no_process_survivors,
         ).run()
         assert r_amb["outcome"] == "INCOMPLETE", label
         assert r_amb["provenance"]["process_starts_used"] == 0, label
@@ -1461,8 +1556,9 @@ def test_e3_login_exit_zero_without_google_oauth_wording_continues_as_unknown(
         report_dir=report_dir / "e3-unknown",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
-    assert r["outcome"] == "COLLECTED"
+    _assert_collected(r, "e3_unknown_login")
     assert r["login_status"] == "unknown"
     assert len(fake.calls) == 5
     raw = (report_dir / "e3-unknown" / "stage0a-report.json").read_text(
@@ -1472,7 +1568,7 @@ def test_e3_login_exit_zero_without_google_oauth_wording_continues_as_unknown(
 
 
 def test_e4_path_privacy_redacts_vm_home_and_account_name_everywhere(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, controlled_process_snapshot
 ):
     secret_acct = "vm_secret_account_99"
     vm_home = tmp_path / secret_acct
@@ -1489,8 +1585,9 @@ def test_e4_path_privacy_redacts_vm_home_and_account_name_everywhere(
         report_dir=report_dir,
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     ).run()
-    assert r["outcome"] == "COLLECTED"
+    _assert_collected(r, "e4_path_privacy")
     assert r["binary"]["path"].startswith("~/")
     assert r["approval"]["single_use_ledger"].startswith("~/")
     raw_json = (report_dir / "stage0a-report.json").read_text(encoding="utf-8")
@@ -1513,6 +1610,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
         report_dir=report_dir / "five-cap",
         allow_test_home=True,
         verify_git_clean=False,
+        process_inspector=_no_process_survivors,
     )
     assert runner.timeout_seconds == 30.0
     # Attach a real non-devnull pipe to parent fd 0 so `stdin=None` or `stdin=PIPE` would fail!
@@ -1527,7 +1625,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
     finally:
         os.dup2(saved_fd0, 0)
         os.close(saved_fd0)
-    assert r5["outcome"] == "COLLECTED"
+    _assert_collected(r5, "five_start_limit")
     assert runner.process_starts == 5
     assert any(c.get("stdin_is_devnull") is True for c in fake.calls)
     assert any(c.get("stdin_eof") is True for c in fake.calls)
@@ -1558,6 +1656,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
         allow_test_home=True,
         verify_git_clean=False,
         timeout_seconds=0.5,
+        process_inspector=_no_process_survivors,
     ).run()
     assert r_to["outcome"] == "INCOMPLETE"
     assert any(
@@ -1583,6 +1682,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
             allow_test_home=True,
             verify_git_clean=False,
             cancel=cancel_ev,
+            process_inspector=_no_process_survivors,
         ).run()
     finally:
         timer.cancel()
@@ -1607,6 +1707,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
             report_dir=report_dir / "err",
             allow_test_home=True,
             verify_git_clean=False,
+            process_inspector=_no_process_survivors,
         ).run()
     assert r_err["outcome"] == "INCOMPLETE"
     assert (report_dir / "err" / "stage0a-report.json").is_file()
@@ -1624,6 +1725,7 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
             report_dir=report_dir / "kb",
             allow_test_home=True,
             verify_git_clean=False,
+            process_inspector=_no_process_survivors,
         ).run()
     assert r_kb["outcome"] == "INCOMPLETE"
     assert (report_dir / "kb" / "stage0a-report.json").is_file()
