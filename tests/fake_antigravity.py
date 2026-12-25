@@ -51,16 +51,36 @@ DEFAULT_USAGE = {
                     "name": "Gemini Models",
                     "description": "Shared quota for Gemini models",
                     "buckets": [
-                        {"id": "gemini-5h", "remaining_fraction": 1.0},
-                        {"id": "gemini-weekly", "remaining_fraction": 1.0},
+                        {
+                            "id": "gemini-5h",
+                            "remaining_fraction": 1.0,
+                            "reset_time": "2026-12-25T20:00:00Z",
+                            "window": "5h",
+                        },
+                        {
+                            "id": "gemini-weekly",
+                            "remaining_fraction": 1.0,
+                            "reset_time": "2027-01-01T00:00:00Z",
+                            "window": "7d",
+                        },
                     ],
                 },
                 {
                     "name": "Claude and GPT models",
                     "description": "Shared quota for third-party models",
                     "buckets": [
-                        {"id": "3p-5h", "remaining_fraction": 1.0},
-                        {"id": "3p-weekly", "remaining_fraction": 1.0},
+                        {
+                            "id": "3p-5h",
+                            "remaining_fraction": 1.0,
+                            "reset_time": "2026-12-25T20:00:00Z",
+                            "window": "5h",
+                        },
+                        {
+                            "id": "3p-weekly",
+                            "remaining_fraction": 1.0,
+                            "reset_time": "2027-01-01T00:00:00Z",
+                            "window": "7d",
+                        },
                     ],
                 },
             ],

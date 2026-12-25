@@ -346,6 +346,128 @@ API_OR_CLOUD_KEY_FRAGMENTS = (
     "cloudbilling",
 )
 
+# Strict structural allowlists for the observed `agy 1.6.3` `usage --json` envelope
+# (`stage0a-002`) and documented quota/stats fields. Any unfamiliar key anywhere in
+# the envelope fails closed as `unknown` (unless a higher-severity `api_or_cloud` or
+# `other_plan` signal is present).
+USAGE_ROOT_KEYS = frozenset(
+    {
+        "status",
+        "conversation_id",
+        "conversationId",
+        "duration_seconds",
+        "durationSeconds",
+        "response",
+        "num_turns",
+        "numTurns",
+        "usage",
+        "stats",
+        "command",
+        "timestamp",
+        "version",
+    }
+)
+USAGE_STATS_KEYS = frozenset(
+    {
+        "input_tokens",
+        "inputTokens",
+        "output_tokens",
+        "outputTokens",
+        "thinking_tokens",
+        "thinkingTokens",
+        "cache_read_tokens",
+        "cacheReadTokens",
+        "cache_creation_tokens",
+        "cacheCreationTokens",
+        "cached_tokens",
+        "cachedTokens",
+        "reasoning_tokens",
+        "reasoningTokens",
+        "prompt_tokens",
+        "promptTokens",
+        "completion_tokens",
+        "completionTokens",
+        "total_tokens",
+        "totalTokens",
+        "duration_seconds",
+        "durationSeconds",
+        "num_turns",
+        "numTurns",
+    }
+)
+USAGE_COMMAND_KEYS = frozenset({"name", "data"})
+USAGE_DATA_KEYS = frozenset({"groups", "quota_groups", "quotaGroups"})
+USAGE_GROUP_KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "label",
+        "title",
+        "display_name",
+        "displayName",
+        "description",
+        "models",
+        "family",
+        "category",
+        "buckets",
+        "quotas",
+        "windows",
+        "limits",
+        "items",
+    }
+)
+USAGE_BUCKET_KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "bucket",
+        "key",
+        "pool",
+        "label",
+        "title",
+        "display_name",
+        "displayName",
+        "description",
+        "window",
+        "period",
+        "interval",
+        "remaining",
+        "remaining_fraction",
+        "remainingFraction",
+        "used",
+        "used_fraction",
+        "usedFraction",
+        "percentage",
+        "percent_used",
+        "percentUsed",
+        "total",
+        "limit",
+        "unit",
+        "units",
+        "reset_time",
+        "resetTime",
+        "resets_at",
+        "resetsAt",
+        "next_reset",
+        "nextReset",
+        "updated_at",
+        "updatedAt",
+    }
+)
+USAGE_CONTEXT_KEYS = {
+    "root": USAGE_ROOT_KEYS,
+    "stats": USAGE_STATS_KEYS,
+    "command": USAGE_COMMAND_KEYS,
+    "data": USAGE_DATA_KEYS,
+    "group": USAGE_GROUP_KEYS,
+    "bucket": USAGE_BUCKET_KEYS,
+}
+_USAGE_PROBLEM_PRIORITY = {
+    "api_or_cloud": 3,
+    "other_plan": 2,
+    "unknown": 1,
+}
+
 # Fail-closed gate: MUST stay non-empty in XIA-109 until XIA-112 safety validation passes
 # and the maintainer explicitly authorizes clearing it.
 UNAVAILABLE: str | None = (
@@ -847,9 +969,17 @@ def _is_past_or_invalid_expiry(value) -> bool:
     if isinstance(value, bool):
         return True
     if isinstance(value, (int, float)):
-        if not math.isfinite(value):
+        try:
+            numeric = float(value)
+        except (OverflowError, ValueError, OSError):
             return True
-        ts = float(value) / 1000.0 if abs(value) > 1e12 else float(value)
+        if not math.isfinite(numeric):
+            return True
+        ts = numeric / 1000.0 if abs(numeric) > 1e12 else numeric
+        try:
+            datetime.fromtimestamp(ts, tz=UTC)
+        except (OverflowError, ValueError, OSError):
+            return True
         return ts <= now.timestamp()
     if isinstance(value, str):
         cleaned = value.strip()
@@ -858,12 +988,12 @@ def _is_past_or_invalid_expiry(value) -> bool:
         if ISO_DATE_ONLY_RE.fullmatch(cleaned):
             try:
                 parsed_date = date.fromisoformat(cleaned)
-            except ValueError:
+            except (OverflowError, ValueError, OSError):
                 return True
             return parsed_date < now.date()
         try:
             parsed_dt = datetime.fromisoformat(cleaned)
-        except ValueError:
+        except (OverflowError, ValueError, OSError):
             return True
         if parsed_dt.tzinfo is None:
             parsed_dt = parsed_dt.replace(tzinfo=UTC)
@@ -871,16 +1001,50 @@ def _is_past_or_invalid_expiry(value) -> bool:
     return True
 
 
-def _inspect_usage_value(
-    value, *, key_name: str = "", is_root: bool = False, is_root_status: bool = False
+def _more_severe_usage_problem(
+    current: str | None, candidate: str | None
 ) -> str | None:
-    """Recursively reject API/cloud, non-personal, overage, domain, or inactive/expired fields.
+    if candidate is None:
+        return current
+    if current is None:
+        return candidate
+    if _USAGE_PROBLEM_PRIORITY.get(candidate, 0) > _USAGE_PROBLEM_PRIORITY.get(
+        current, 0
+    ):
+        return candidate
+    return current
 
-    Negative/contradiction scanner covering the entire usage JSON envelope. Status, active,
-    and expiry fields fail closed on anything not clearly active (rather than relying on a
-    brittle denylist of inactive words).
+
+def _usage_child_context(parent_context: str, key: str) -> str:
+    if parent_context == "root":
+        if key in ("usage", "stats"):
+            return "stats"
+        if key == "command":
+            return "command"
+        return "scalar"
+    if parent_context == "command":
+        if key == "data":
+            return "data"
+        return "scalar"
+    if parent_context == "data":
+        if key in ("groups", "quota_groups", "quotaGroups"):
+            return "group"
+        return "scalar"
+    if parent_context == "group":
+        if key in ("buckets", "quotas", "windows", "limits", "items"):
+            return "bucket"
+        return "scalar"
+    return "scalar"
+
+
+def _inspect_usage_entry(key_name: str, value, *, parent_context: str) -> str | None:
+    """Validate one key/value entry in a `usage --json` object.
+
+    Preserves high-severity classifications (`api_or_cloud` > `other_plan` > `unknown`)
+    and fails closed as `unknown` for any key outside the strict known-field allowlist.
     """
     norm_key = _normalize_key(key_name)
+    is_root_status = parent_context == "root" and key_name == "status"
     is_api_key = bool(norm_key) and any(
         frag in norm_key for frag in API_OR_CLOUD_KEY_FRAGMENTS
     )
@@ -910,60 +1074,45 @@ def _inspect_usage_value(
         )
     )
 
-    if is_api_key and not _is_disabled_value(value):
-        return "api_or_cloud"
+    if is_api_key:
+        if not _is_disabled_value(value):
+            return "api_or_cloud"
+        return None if parent_context == "data" else "unknown"
 
     if is_switch_key:
         if "disabled" in norm_key:
             # Double-negative key such as `overages_disabled: false` means overages are ON.
             if value is None or _is_enabled_value(value):
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
                 return "api_or_cloud"
             if value.strip().lower() in DISABLED_FLAG_VALUES:
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if _is_disabled_value(value):
-            return None
+            return None if parent_context == "data" else "unknown"
         if isinstance(value, (dict, list)):
-            nested_problem = _inspect_usage_value(value)
+            nested_problem = _inspect_usage_value(value, context="scalar")
             if nested_problem == "api_or_cloud":
                 return "api_or_cloud"
         return "other_plan"
 
     if is_upgrade_key:
-        # Upgrade offers / marketing containers never grant personal-plan status;
-        # still scan inside them for explicit API/cloud or business/team signals.
-        if isinstance(value, str):
-            if API_OR_CLOUD_STATUS.search(value):
-                return "api_or_cloud"
-            if OTHER_PLAN_USAGE.search(value):
-                return "other_plan"
-            return None
-        if isinstance(value, dict):
-            for sub_key, sub_val in value.items():
-                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if nested_problem is not None:
-                    return nested_problem
-            return None
-        if isinstance(value, list):
-            for item in value:
-                nested_problem = _inspect_usage_value(item)
-                if nested_problem is not None:
-                    return nested_problem
-            return None
-        return None
+        # Upgrade offers / marketing containers never grant personal-plan status and are
+        # not part of the known `agy 1.6.3` shape: escalate API/business signals, else fail closed.
+        nested_problem = _inspect_usage_value(value, context="scalar")
+        return _more_severe_usage_problem("unknown", nested_problem)
 
     if is_active_bool_key:
         if _is_enabled_value(value):
-            return None
+            return None if parent_context == "data" else "unknown"
         return "unknown"
 
     if is_inactive_flag_key:
         if _is_disabled_value(value):
-            return None
+            return None if parent_context == "data" else "unknown"
         return "unknown"
 
     if is_status_key:
@@ -973,27 +1122,26 @@ def _inspect_usage_value(
             if OTHER_PLAN_USAGE.search(value):
                 return "other_plan"
             cleaned = " ".join(value.strip().lower().split())
-            if cleaned in ACTIVE_STATUS_VALUES:
+            if cleaned in ACTIVE_STATUS_VALUES and parent_context == "data":
                 return None
             return "unknown"
         if isinstance(value, dict):
-            for sub_key, sub_val in value.items():
-                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if nested_problem == "api_or_cloud":
-                    return "api_or_cloud"
+            nested_problem = _inspect_usage_value(value, context="scalar")
+            if nested_problem == "api_or_cloud":
+                return "api_or_cloud"
             return "unknown"
         return "unknown"
 
     if is_expiry_key:
         if value is None:
-            return None
+            return None if parent_context == "data" else "unknown"
         if _is_past_or_invalid_expiry(value):
             return "unknown"
-        return None
+        return None if parent_context == "data" else "unknown"
 
     if is_plan_key:
         if value is None:
-            return None
+            return None if parent_context == "data" else "unknown"
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
                 return "api_or_cloud"
@@ -1001,18 +1149,35 @@ def _inspect_usage_value(
                 return "other_plan"
             cleaned = " ".join(value.strip().lower().split())
             if not cleaned:
-                return None
+                return None if parent_context == "data" else "unknown"
             if cleaned in PERSONAL_PLAN_VALUES:
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if isinstance(value, dict):
-            for sub_key, sub_val in value.items():
-                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if nested_problem == "api_or_cloud":
-                    return "api_or_cloud"
+            nested_problem = _inspect_usage_value(value, context="scalar")
+            if nested_problem == "api_or_cloud":
+                return "api_or_cloud"
             return "other_plan"
         return "other_plan"
 
+    # Strict known-field allowlist check for structural keys in this context.
+    allowed_keys = USAGE_CONTEXT_KEYS.get(parent_context, frozenset())
+    if key_name not in allowed_keys:
+        nested_problem = _inspect_usage_value(value, context="scalar")
+        return _more_severe_usage_problem("unknown", nested_problem)
+
+    child_context = _usage_child_context(parent_context, key_name)
+    return _inspect_usage_value(value, context=child_context)
+
+
+def _inspect_usage_value(value, *, context: str = "root") -> str | None:
+    """Recursively reject API/cloud, non-personal, overage, domain, inactive, or unfamiliar fields.
+
+    Enforces a strict per-context known-field allowlist for the observed `agy 1.6.3`
+    `usage --json` shape plus explicitly handled personal-plan/status/expiry keys.
+    Any unfamiliar key anywhere in the envelope fails closed as `unknown` (while
+    preserving higher-severity `api_or_cloud` and `other_plan` classifications).
+    """
     if isinstance(value, str):
         if API_OR_CLOUD_STATUS.search(value):
             return "api_or_cloud"
@@ -1021,24 +1186,24 @@ def _inspect_usage_value(
         return None
 
     if isinstance(value, dict):
+        worst: str | None = None
         for sub_key, sub_val in value.items():
-            sub_key_str = str(sub_key)
-            problem = _inspect_usage_value(
-                sub_val,
-                key_name=sub_key_str,
-                is_root=False,
-                is_root_status=(is_root and sub_key_str == "status"),
+            problem = _inspect_usage_entry(
+                str(sub_key), sub_val, parent_context=context
             )
-            if problem is not None:
-                return problem
-        return None
+            worst = _more_severe_usage_problem(worst, problem)
+            if worst == "api_or_cloud":
+                return worst
+        return worst
 
     if isinstance(value, list):
+        worst: str | None = None
         for item in value:
-            problem = _inspect_usage_value(item)
-            if problem is not None:
-                return problem
-        return None
+            problem = _inspect_usage_value(item, context=context)
+            worst = _more_severe_usage_problem(worst, problem)
+            if worst == "api_or_cloud":
+                return worst
+        return worst
 
     return None
 
@@ -1080,12 +1245,18 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     data = command.get("data")
     if not isinstance(data, dict):
         return "unknown"
-    groups = data.get("groups")
+    group_keys = [
+        key for key in ("groups", "quota_groups", "quotaGroups") if key in data
+    ]
+    if len(group_keys) != 1:
+        return "unknown"
+    groups = data.get(group_keys[0])
     if not isinstance(groups, list):
         return "unknown"
-    # Inspect the ENTIRE envelope (not only `command.data`) so top-level or command-level
-    # managed/workspace/team/domain/overage/billing or expired/inactive fields cannot evade validation.
-    if problem := _inspect_usage_value(envelope, is_root=True):
+    # Inspect the ENTIRE envelope (not only `command.data`) against strict per-context
+    # known-field allowlists and disqualifying/inactive rules so unfamiliar, managed,
+    # workspace/team, domain, overage/billing, or expired/inactive fields cannot evade validation.
+    if problem := _inspect_usage_value(envelope, context="root"):
         return problem
     for group in groups:
         if not isinstance(group, dict):

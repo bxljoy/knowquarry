@@ -1750,16 +1750,36 @@ def test_xia120_l4_stage0a_002_quota_buckets_without_plan_field_accepted(
                         "name": "Gemini Models",
                         "description": "Shared quota for Gemini models",
                         "buckets": [
-                            {"id": "gemini-5h", "remaining_fraction": 0.92},
-                            {"id": "gemini-weekly", "remaining_fraction": 0.95},
+                            {
+                                "id": "gemini-5h",
+                                "remaining_fraction": 0.92,
+                                "reset_time": "2020-01-01T00:00:00Z",
+                                "window": "5h",
+                            },
+                            {
+                                "id": "gemini-weekly",
+                                "remaining_fraction": 0.95,
+                                "reset_time": "2027-01-01T00:00:00Z",
+                                "window": "7d",
+                            },
                         ],
                     },
                     {
                         "name": "Claude and GPT models",
                         "description": "Shared quota for third-party models",
                         "buckets": [
-                            {"id": "3p-5h", "remaining_fraction": 1.0},
-                            {"id": "3p-weekly", "remaining_fraction": 1.0},
+                            {
+                                "id": "3p-5h",
+                                "remaining_fraction": 1.0,
+                                "reset_time": "2026-12-25T20:00:00Z",
+                                "window": "5h",
+                            },
+                            {
+                                "id": "3p-weekly",
+                                "remaining_fraction": 1.0,
+                                "reset_time": "2027-01-01T00:00:00Z",
+                                "window": "7d",
+                            },
                         ],
                     },
                 ]
@@ -2151,12 +2171,14 @@ def test_xia120_billing_rejects_disqualifying_plan_overage_and_domain_fields(
         {"plan": "Google AI Ultra", "expires_at": "2020-01-01"},
         {"plan": "Google AI Ultra", "expires_at": "2020-01-01T00:00:00Z"},
         {"plan": "Google AI Ultra", "expires_at": 1577836800},
+        {"plan": "Google AI Ultra", "expires_at": 1577836800000},
         {"plan": "Google AI Ultra", "expires_at": "not-a-date"},
         {"plan": "Google AI Ultra", "expired": True},
         {"plan": "Google AI Ultra", "canceled_at": "2026-01-01T00:00:00Z"},
         {"active": False},
         {"status": "EXPIRED"},
         {"expires_at": "2020-01-01"},
+        {"expires_at": 1577836800000},
     ],
 )
 def test_xia120_expired_inactive_and_unclear_plan_status_rejected(
@@ -2166,6 +2188,117 @@ def test_xia120_expired_inactive_and_unclear_plan_status_rejected(
     root, ids = library
     payload = copy.deepcopy(DEFAULT_USAGE)
     payload["command"]["data"] |= patch
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "unknown"
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+
+@pytest.mark.parametrize(
+    ("location", "patch"),
+    [
+        ("data", {"expireTime": "2020-01-01T00:00:00Z"}),
+        ("data", {"expire_time": "2020-01-01T00:00:00Z"}),
+        ("data", {"plan": "Google AI Ultra", "expireTime": "2020-01-01T00:00:00Z"}),
+        ("data", {"renewal_status": "EXPIRED"}),
+        ("data", {"lifecycle_state": "EXPIRED"}),
+        ("data", {"has_expired": True}),
+        ("data", {"paused": True}),
+        ("data", {"lapsed": True}),
+        ("data", {"cancellation_date": "2020-01-01"}),
+        ("data", {"valid_through": "2020-01-01"}),
+        ("data", {"current_period_end": "2020-01-01"}),
+        ("data", {"unexpected_extra_key": "value"}),
+        ("root", {"unexpected_root_key": True}),
+        ("root", {"expireTime": "2020-01-01T00:00:00Z"}),
+        ("usage", {"unexpected_stats_key": 0}),
+        ("command", {"unexpected_command_key": "x"}),
+        ("group", {"unexpected_group_key": "x"}),
+        ("bucket", {"unexpected_bucket_key": "x"}),
+    ],
+)
+def test_xia120_m1_unfamiliar_usage_fields_fail_closed_as_unknown(
+    fake, unlocked, library, location, patch
+):
+    """M1: Any unfamiliar key anywhere in usage --json fails closed as unknown (0 calls)."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    if location == "root":
+        payload |= patch
+    elif location == "usage":
+        payload["usage"] |= patch
+    elif location == "command":
+        payload["command"] |= patch
+    elif location == "data":
+        payload["command"]["data"] |= patch
+    elif location == "group":
+        payload["command"]["data"]["groups"][0] |= patch
+    elif location == "bucket":
+        payload["command"]["data"]["groups"][0]["buckets"][0] |= patch
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "unknown"
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+
+def test_xia120_m1_five_hour_bucket_only_and_priority_over_unknown(
+    fake, unlocked, library
+):
+    """M1 mutation gap: 5h-only bucket fails closed; API/business signals keep precedence over unknown."""
+    root, ids = library
+    five_hour_only = copy.deepcopy(DEFAULT_USAGE)
+    five_hour_only["command"]["data"]["groups"] = [
+        {
+            "name": "Gemini Models",
+            "buckets": [
+                {
+                    "id": "gemini-5h",
+                    "remaining_fraction": 1.0,
+                    "reset_time": "2026-12-25T20:00:00Z",
+                    "window": "5h",
+                }
+            ],
+        }
+    ]
+    fake.set(usage_payload=five_hour_only)
+    assert antigravity.detect()["login"] == "unknown"
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+    # Higher-severity disqualifiers still classify accurately beside unfamiliar keys.
+    with_api = copy.deepcopy(DEFAULT_USAGE)
+    with_api["command"]["data"] |= {"unexpected_key": "ok", "modelProvider": "gemini"}
+    assert (
+        antigravity._classify_usage(0, json.dumps(with_api).encode("utf-8"), b"")
+        == "api_or_cloud"
+    )
+    with_biz = copy.deepcopy(DEFAULT_USAGE)
+    with_biz["command"]["data"] |= {
+        "unexpected_key": "ok",
+        "plan": "Business Standard",
+    }
+    assert (
+        antigravity._classify_usage(0, json.dumps(with_biz).encode("utf-8"), b"")
+        == "other_plan"
+    )
+
+
+@pytest.mark.parametrize("huge_expiry", [10**400, -(10**400), 10**25])
+def test_xia120_m2_huge_expiry_timestamp_returns_unknown_without_overflow(
+    fake, unlocked, library, huge_expiry
+):
+    """M2: Oversized integer expiry timestamps return unknown cleanly (never raise OverflowError)."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"]["expires_at"] = huge_expiry
+    raw = json.dumps(payload).encode("utf-8")
+    assert antigravity._classify_usage(0, raw, b"") == "unknown"
     fake.set(usage_payload=payload)
     assert antigravity.detect()["login"] == "unknown"
     with pytest.raises(Failure) as caught:

@@ -92,10 +92,14 @@ surfaces cleanly as `cancelled` (never masked by `PermissionError` on macOS).
    unclear-status, or past-expiry plan indicator** (`active: false`, `is_active: false`,
    `state: "SUBSCRIPTION_STATE_EXPIRED"`, `status: "EXPIRED"`, `status: "STATUS_CANCELED"`,
    `status: {...}`, `expires_at: "2020-01-01"`, `expired: true`, `canceled_at`, etc., using
-   an allowlist of clearly active status values rather than a brittle denylist). When zero
-   disqualifying or inactive/expired signals appear anywhere in the envelope and
-   `"Gemini Models"` contains both `gemini-weekly` and `gemini-5h` buckets, `_classify_usage()`
-   returns `google_ai_plan`. **Honest boundary (Stage 0A `stage0a-002` + 2026-12-25
+   an allowlist of clearly active status values and safe overflow-guarded timestamp parsing),
+   plus a **strict per-context known-field allowlist** for the observed `agy 1.6.3` `usage --json`
+   shape so any unfamiliar field name anywhere in the envelope (such as `expireTime`,
+   `renewal_status`, `lifecycle_state`, `has_expired`, `paused`, `lapsed`,
+   `cancellation_date`, `valid_through`, `current_period_end`) fails closed as `unknown`
+   (0 calls). When zero disqualifying, inactive/expired, or unfamiliar fields appear
+   anywhere in the envelope and `"Gemini Models"` contains both `gemini-weekly` and
+   `gemini-5h` buckets, `_classify_usage()` returns `google_ai_plan`. **Honest boundary (Stage 0A `stage0a-002` + 2026-12-25
    ADR 0009 amendment):** zero-inference Stage 0A diagnostics on `agy 1.6.3` confirmed
    that `agy usage --json` returns quota groups/buckets, token counts, status, and
    descriptions with **no plan, tier, subscription, or account field** (matching official

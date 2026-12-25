@@ -13,8 +13,8 @@ Two-gate structure:
   gate (hard ceiling: at most 3 application-level CLI inference invocations,
   persisted across restarts in a budget ledger bound to an approval manifest),
   runnable only inside a disposable VM with no host shared folders after Stage 0A
-  reaches `COLLECTED`, the billing rule is reviewed against real evidence, PR #69
-  (XIA-120) is corrected and integrated, and a new final manifest is approved.
+  reaches `COLLECTED`, the personal-use billing policy (XIA-120 / ADR 0009
+  2026-12-25 amendment) is integrated on `main`, and a new final manifest is approved.
 
 Zero live inference is authorized by committing this file.
 """
@@ -117,8 +117,10 @@ UNVERIFIABLE_LIMITATIONS = (
         "application-level CLI invocations are capped in code at 3, not internal HTTP attempts."
     ),
     (
-        "Background CLI self-updates have no documented disable flag; binary SHA-256 and version "
-        "are checked before and after each step, but a pass covers only the tested version and platform."
+        "Background CLI self-updates cannot be reliably prevented without live verification "
+        "(`AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the minimal environment per the `1.6.2` "
+        "changelog, untested until Stage 0B); binary SHA-256 and version are checked before "
+        "and after each step, and a pass covers only the tested version and platform."
     ),
     (
         "If `agy` is a wrapper script launcher, hashing the launcher file alone cannot detect "
@@ -2123,7 +2125,11 @@ class Stage0Harness:
                     "Non-inference preflight & binary pin",
                     Outcome.PASS,
                     0,
-                    f"Verified agy {version}, personal Google AI plan route, and model {resolved_slug}.",
+                    (
+                        f"Verified agy {version}, Google OAuth with expected Gemini quota buckets "
+                        "and zero disqualifying signals (CLI cannot prove personal vs. Workspace "
+                        f"Team), and model {resolved_slug}."
+                    ),
                     details,
                 )
             )
