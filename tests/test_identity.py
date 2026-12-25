@@ -64,12 +64,19 @@ RELEASED = {
 # matching to reject upgrade/marketing text (deferred to Stage 0A). Still unreleased
 # behind `UNAVAILABLE`; prior `codex`, `claude-plan/1`, and `claude-code` identities
 # and fingerprints remain byte-identical. Previous fingerprint: 016adfa8…d0eb22.
+# 2026-12-25, XIA-120 personal-use amendment (ADR 0009): added
+# `AGY_CLI_DISABLE_AUTO_UPDATE="true"` to `antigravity.environment_for`, updated
+# `VERIFIED_VERSIONS` to Stage 0B target `("1.6.3",)`, and aligned `_classify_usage`
+# with the personal-use billing policy plus expired/inactive plan rejection. Still
+# unreleased behind `UNAVAILABLE` (zero published Antigravity notes exist); prior
+# `codex`, `claude-plan/1`, and `claude-code` identities and fingerprints remain
+# byte-identical. Previous fingerprint: d6483de7…5e6482.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "d6483de77eecb62f579571d72328fe7c01bbc66dd6ac1e92fe987eecc05e6482",
+    "antigravity/1": "a3d2cc9917fd25acc3f1a4110bc69350fe5e468ce39be6ab4f8631f34617883c",
 }
 
 

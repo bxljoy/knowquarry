@@ -557,7 +557,6 @@ DEFAULT_USAGE = {
     "command": {
         "name": "usage",
         "data": {
-            "plan": "google ai pro",
             "account_email_never_log": "personal-user@example.com",
             "groups": [
                 {
@@ -592,7 +591,7 @@ class FakeStage0Agy:
         )
         self.path.chmod(0o700)
         self.state = {
-            "version": "1.6.2",
+            "version": "1.6.3",
             "version_rc": 0,
             "login_status_text": "Signed in as personal-user@example.com (Google OAuth).",
             "login_status_rc": 0,
@@ -653,7 +652,7 @@ class FakeStage0Agy:
             "timeout_on_seq": 0,
             "timeout_sleep": 5,
             "mutate_version_on_seq": 0,
-            "mutated_version": "1.6.3",
+            "mutated_version": "1.6.4",
             "mutate_binary_on_seq": 0,
             "unlink_binary_on_seq": 0,
             "mutate_resolved_path_on_seq": 0,

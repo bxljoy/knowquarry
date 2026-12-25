@@ -264,6 +264,7 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
         assert env["NO_COLOR"] == "1"
         assert env["AGY_CLI_GRAPHICS"] == "off"
         assert env["AGY_CLI_OSC94"] == "off"
+        assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
         assert env["HOME"] == str(Path.home())
         assert not (
             {
@@ -300,7 +301,7 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
     assert record["effective_model_slug"] == SLUG
     assert record["requested_reasoning_effort"] == EFFORT
     assert record["effective_reasoning_effort"] == EFFORT
-    assert record["runtime_version"] == "1.6.2"
+    assert record["runtime_version"] == "1.6.3"
     assert record["local_wall_ms"] >= 0
     assert record["telemetry"] == {
         "billing": "google_ai_plan",
@@ -668,10 +669,11 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
     for bad_version in (
         "1.6.0",
         "1.6.1",
-        "1.6.3",
+        "1.6.2",
+        "1.6.4",
         "1.6.99",
-        "1.6.2-nightly",
-        "1.6.2+custom",
+        "1.6.3-nightly",
+        "1.6.3+custom",
         "1.5.22",
         "1.7.0",
         "2.0.0",
@@ -685,11 +687,12 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
         with pytest.raises(Failure) as caught:
             run_note(root, ids[0])
         assert caught.value.code == ErrorCode.RUNTIME_OUTDATED
-    assert antigravity.supported("1.6.2") is True
+    assert antigravity.supported("1.6.3") is True
     assert antigravity.supported("1.6.1") is False
-    assert antigravity.supported("1.6.3") is False
+    assert antigravity.supported("1.6.2") is False
+    assert antigravity.supported("1.6.4") is False
     assert antigravity.supported("1.6.99") is False
-    assert antigravity.supported("1.6.2-nightly") is False
+    assert antigravity.supported("1.6.3-nightly") is False
     assert antigravity.supported("1.7.0") is False
     assert antigravity.supported("2.0.0") is False
     assert antigravity.supported("99.0.0") is False
@@ -1721,19 +1724,53 @@ def test_xia120_l3_version_or_binary_change_during_run_rejects_result(
     assert not (root / "analyses").exists()
 
 
-def test_xia120_l4_quota_buckets_without_positive_plan_fail_closed(
+def test_xia120_l4_stage0a_002_quota_buckets_without_plan_field_accepted(
     fake, unlocked, library
 ):
-    """L4: Quota buckets alone (shared with Workspace Gemini Team) must fail closed."""
+    """2026-12-25 personal-use policy: real stage0a-002 usage shape (no plan field) is accepted."""
     root, ids = library
-    no_plan = copy.deepcopy(DEFAULT_USAGE)
-    no_plan["command"]["data"].pop("plan", None)
-    fake.set(usage_payload=no_plan)
-    assert antigravity.detect()["login"] == "unknown"
-    with pytest.raises(Failure) as caught:
-        run_note(root, ids[0])
-    assert caught.value.code == ErrorCode.AUTH_MISMATCH
-    assert fake.sent == []
+    stage0a_002_shape = {
+        "status": "SUCCESS",
+        "conversation_id": "stage0a-002-conv",
+        "duration_seconds": 0.14,
+        "response": "",
+        "num_turns": 0,
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+            "cache_read_tokens": 0,
+            "total_tokens": 0,
+        },
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "description": "Shared quota for Gemini models",
+                        "buckets": [
+                            {"id": "gemini-5h", "remaining_fraction": 0.92},
+                            {"id": "gemini-weekly", "remaining_fraction": 0.95},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "description": "Shared quota for third-party models",
+                        "buckets": [
+                            {"id": "3p-5h", "remaining_fraction": 1.0},
+                            {"id": "3p-weekly", "remaining_fraction": 1.0},
+                        ],
+                    },
+                ]
+            },
+        },
+    }
+    fake.set(usage_payload=stage0a_002_shape)
+    assert antigravity.detect()["login"] == "google_ai_plan"
+    published = run_note(root, ids[0])
+    assert published.runtime == "antigravity"
+    assert len(fake.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -2021,67 +2058,27 @@ def test_xia120_b2_cleanup_never_signals_reaped_or_unrelated_process_group(
 @pytest.mark.parametrize(
     ("mutator", "expected_login"),
     [
-        # Upgrade offers / marketing text MUST NOT count as an active personal plan.
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p["command"]["data"].__setitem__("upgrade_plan", "Google AI Ultra"),
-            ),
-            "unknown",
-        ),
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p["command"]["data"].__setitem__("next_tier", "Google AI Ultra"),
-            ),
-            "unknown",
-        ),
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p["command"]["data"].__setitem__(
-                    "upgrade", {"product": "Google AI Pro"}
-                ),
-            ),
-            "unknown",
-        ),
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p.__setitem__("upgrade", {"product": "Google AI Pro"}),
-            ),
-            "unknown",
-        ),
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p["command"]["data"].__setitem__(
-                    "marketing_banner", "Upgrade to Google AI Ultra"
-                ),
-            ),
-            "unknown",
-        ),
-        # Nested plan inside a quota group or outside command.data does not prove personal plan.
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p["command"]["data"]["groups"][1].__setitem__("plan", "personal"),
-            ),
-            "unknown",
-        ),
-        (
-            lambda p: (
-                p["command"]["data"].pop("plan", None),
-                p.__setitem__("plan", "personal"),
-            ),
-            "unknown",
-        ),
-        # Generic product name "Google AI" is rejected.
+        # Generic product name "Google AI" and Free/Plus tiers are rejected.
         (
             lambda p: p["command"]["data"].__setitem__("plan", "Google AI"),
             "other_plan",
         ),
-        # Disqualifying signals alongside an active personal plan must still fail closed.
+        (
+            lambda p: p["command"]["data"].__setitem__("plan", "Free"),
+            "other_plan",
+        ),
+        (
+            lambda p: p["command"]["data"].__setitem__("plan", "Google AI Plus"),
+            "other_plan",
+        ),
+        # Object-valued plan/subscription metadata fails closed.
+        (
+            lambda p: p["command"]["data"].__setitem__(
+                "subscription", {"name": "Google AI Ultra"}
+            ),
+            "other_plan",
+        ),
+        # Disqualifying signals fail closed even alongside eligible Gemini buckets / personal plan.
         (
             lambda p: p["command"]["data"].__setitem__("overages_disabled", False),
             "other_plan",
@@ -2114,12 +2111,18 @@ def test_xia120_b2_cleanup_never_signals_reaped_or_unrelated_process_group(
             ),
             "api_or_cloud",
         ),
+        (
+            lambda p: p["command"]["data"].__setitem__(
+                "upgrade", {"plan": "Business Standard"}
+            ),
+            "other_plan",
+        ),
     ],
 )
-def test_xia120_billing_rejects_upgrade_offers_marketing_and_non_active_plan_fields(
+def test_xia120_billing_rejects_disqualifying_plan_overage_and_domain_fields(
     fake, unlocked, library, mutator, expected_login
 ):
-    """Issue 3: Upgrade offers, marketing text, generic names, and company domains fail closed."""
+    """Disqualifying plan values, overage flags, and company domains fail closed."""
     root, ids = library
     payload = copy.deepcopy(DEFAULT_USAGE)
     mutator(payload)
@@ -2129,6 +2132,68 @@ def test_xia120_billing_rejects_upgrade_offers_marketing_and_non_active_plan_fie
         run_note(root, ids[0])
     assert caught.value.code == ErrorCode.AUTH_MISMATCH
     assert fake.sent == []
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"plan": "Google AI Ultra", "active": False},
+        {"plan": "Google AI Ultra", "is_active": False},
+        {"plan": "Google AI Ultra", "isActive": False},
+        {"plan": "Google AI Ultra", "active": "false"},
+        {"plan": "Google AI Ultra", "enabled": False},
+        {"plan": "Google AI Ultra", "state": "SUBSCRIPTION_STATE_EXPIRED"},
+        {"plan": "Google AI Ultra", "status": "EXPIRED"},
+        {"plan": "Google AI Ultra", "status": "STATUS_CANCELED"},
+        {"plan": "Google AI Ultra", "status": "SUSPENDED"},
+        {"plan": "Google AI Ultra", "status": "UNLISTED_UNKNOWN_STATE"},
+        {"plan": "Google AI Ultra", "status": {"state": "EXPIRED"}},
+        {"plan": "Google AI Ultra", "expires_at": "2020-01-01"},
+        {"plan": "Google AI Ultra", "expires_at": "2020-01-01T00:00:00Z"},
+        {"plan": "Google AI Ultra", "expires_at": 1577836800},
+        {"plan": "Google AI Ultra", "expires_at": "not-a-date"},
+        {"plan": "Google AI Ultra", "expired": True},
+        {"plan": "Google AI Ultra", "canceled_at": "2026-01-01T00:00:00Z"},
+        {"active": False},
+        {"status": "EXPIRED"},
+        {"expires_at": "2020-01-01"},
+    ],
+)
+def test_xia120_expired_inactive_and_unclear_plan_status_rejected(
+    fake, unlocked, library, patch
+):
+    """XIA-120: Expired, inactive, cancelled, suspended, unclear-status, or past-expiry plans fail closed."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"] |= patch
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "unknown"
+    with pytest.raises(Failure) as caught:
+        run_note(root, ids[0])
+    assert caught.value.code == ErrorCode.AUTH_MISMATCH
+    assert fake.sent == []
+
+
+def test_xia120_explicitly_active_future_plan_metadata_accepted(
+    fake, unlocked, library
+):
+    """Explicitly active plan status, future expiry, and disabled expired flag pass."""
+    root, ids = library
+    payload = copy.deepcopy(DEFAULT_USAGE)
+    payload["command"]["data"] |= {
+        "plan": "Google AI Ultra",
+        "active": True,
+        "is_active": True,
+        "status": "ACTIVE",
+        "state": "SUBSCRIPTION_STATE_ACTIVE",
+        "expires_at": "2099-12-31",
+        "expired": False,
+        "canceled_at": None,
+    }
+    fake.set(usage_payload=payload)
+    assert antigravity.detect()["login"] == "google_ai_plan"
+    published = run_note(root, ids[0])
+    assert published.runtime == "antigravity"
 
 
 def test_xia120_billing_allows_explicit_overages_disabled_true_with_personal_plan(

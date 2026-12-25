@@ -520,7 +520,7 @@ def test_stage0a_real_cli_main_end_to_end_collected_and_single_use_approval(
     assert "architectural limitation" not in report_json_text.lower()
     assert "architectural limitation" not in report_md_text.lower()
     assert "Active plan field found" not in report_md_text
-    assert report["adapter_usage_classification_info_only"] == "unknown"
+    assert report["adapter_usage_classification_info_only"] == "google_ai_plan"
     # Zero PII in JSON or Markdown report.
     assert "maintainer.private@example.com" not in report_json_text
     assert "maintainer.private@example.com" not in report_md_text

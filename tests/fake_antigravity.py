@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-DEFAULT_VERSION = "1.6.2"
+DEFAULT_VERSION = "1.6.3"
 DEFAULT_LOGIN_STATUS = "Signed in as person@example.com (Google OAuth)."
 ALLOWLISTED_WORK_FILES = frozenset({".agents/agents/knowquarry-no-tools.md"})
 
@@ -31,9 +31,8 @@ DEFAULT_MODELS = (
     "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)"
 )
 
-# Synthetic offline usage fixture. Includes `"plan": "personal"` as a placeholder for
-# positive personal-plan identification; exact real-CLI field names must be observed
-# during Stage 0 (XIA-118 / XIA-120 L4).
+# Offline usage fixture matching the real `agy 1.6.3` `stage0a-002` structure
+# (quota groups/buckets without a plan field; ADR 0009 2026-12-25 amendment).
 DEFAULT_USAGE = {
     "status": "SUCCESS",
     "num_turns": 0,
@@ -47,7 +46,6 @@ DEFAULT_USAGE = {
     "command": {
         "name": "usage",
         "data": {
-            "plan": "personal",
             "groups": [
                 {
                     "name": "Gemini Models",
