@@ -396,7 +396,7 @@ USAGE_STATS_KEYS = frozenset(
     }
 )
 USAGE_COMMAND_KEYS = frozenset({"name", "data"})
-USAGE_DATA_KEYS = frozenset({"groups", "quota_groups", "quotaGroups"})
+USAGE_DATA_KEYS = frozenset({"description", "groups", "quota_groups", "quotaGroups"})
 USAGE_GROUP_KEYS = frozenset(
     {
         "id",

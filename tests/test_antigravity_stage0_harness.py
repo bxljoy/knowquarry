@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fake_antigravity import DEFAULT_USAGE
 
 from knowquarry import antigravity
 
@@ -549,36 +550,6 @@ if "--input-format" in args and "--output-format" in args:
 sys.exit(9)
 """
 
-
-DEFAULT_USAGE = {
-    "status": "SUCCESS",
-    "num_turns": 0,
-    "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
-    "command": {
-        "name": "usage",
-        "data": {
-            "groups": [
-                {
-                    "name": "Gemini Models",
-                    "buckets": [
-                        {
-                            "id": "gemini-5h",
-                            "remaining_fraction": 0.91,
-                            "reset_time": "2026-12-25T20:00:00Z",
-                            "window": "5h",
-                        },
-                        {
-                            "id": "gemini-weekly",
-                            "remaining_fraction": 0.95,
-                            "reset_time": "2027-01-01T00:00:00Z",
-                            "window": "7d",
-                        },
-                    ],
-                }
-            ],
-        },
-    },
-}
 
 DEFAULT_MODELS = (
     "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"

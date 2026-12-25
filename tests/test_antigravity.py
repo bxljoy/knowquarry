@@ -1724,68 +1724,65 @@ def test_xia120_l3_version_or_binary_change_during_run_rejects_result(
     assert not (root / "analyses").exists()
 
 
+def _field_paths(value, path=""):
+    if isinstance(value, dict):
+        children = [(f"{path}.{key}".lstrip("."), sub) for key, sub in value.items()]
+    elif isinstance(value, list):
+        children = [(f"{path}[{index}]", sub) for index, sub in enumerate(value)]
+    else:
+        return set()
+    return {name for name, _ in children}.union(
+        *(_field_paths(sub, name) for name, sub in children)
+    )
+
+
+STAGE0A_002_FIELD_PATHS = {
+    "conversation_id",
+    "duration_seconds",
+    "num_turns",
+    "response",
+    "status",
+    "usage",
+    "usage.cache_read_tokens",
+    "usage.input_tokens",
+    "usage.output_tokens",
+    "usage.thinking_tokens",
+    "usage.total_tokens",
+    "command",
+    "command.name",
+    "command.data",
+    "command.data.description",
+    "command.data.groups",
+    *(
+        f"command.data.groups[{group}]{suffix}"
+        for group in (0, 1)
+        for suffix in ("", ".name", ".description", ".buckets")
+    ),
+    *(
+        f"command.data.groups[{group}].buckets[{bucket}]{suffix}"
+        for group in (0, 1)
+        for bucket in (0, 1)
+        for suffix in ("", ".id", ".name", ".remaining_fraction", ".window")
+    ),
+    *(
+        f"command.data.groups[0].buckets[{bucket}]{suffix}"
+        for bucket in (0, 1)
+        for suffix in (".description", ".reset_time")
+    ),
+}
+
+
 def test_xia120_l4_stage0a_002_quota_buckets_without_plan_field_accepted(
     fake, unlocked, library
 ):
     """2026-12-25 personal-use policy: real stage0a-002 usage shape (no plan field) is accepted."""
     root, ids = library
-    stage0a_002_shape = {
-        "status": "SUCCESS",
-        "conversation_id": "stage0a-002-conv",
-        "duration_seconds": 0.14,
-        "response": "",
-        "num_turns": 0,
-        "usage": {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "thinking_tokens": 0,
-            "cache_read_tokens": 0,
-            "total_tokens": 0,
-        },
-        "command": {
-            "name": "usage",
-            "data": {
-                "groups": [
-                    {
-                        "name": "Gemini Models",
-                        "description": "Shared quota for Gemini models",
-                        "buckets": [
-                            {
-                                "id": "gemini-5h",
-                                "remaining_fraction": 0.92,
-                                "reset_time": "2020-01-01T00:00:00Z",
-                                "window": "5h",
-                            },
-                            {
-                                "id": "gemini-weekly",
-                                "remaining_fraction": 0.95,
-                                "reset_time": "2027-01-01T00:00:00Z",
-                                "window": "7d",
-                            },
-                        ],
-                    },
-                    {
-                        "name": "Claude and GPT models",
-                        "description": "Shared quota for third-party models",
-                        "buckets": [
-                            {
-                                "id": "3p-5h",
-                                "remaining_fraction": 1.0,
-                                "reset_time": "2026-12-25T20:00:00Z",
-                                "window": "5h",
-                            },
-                            {
-                                "id": "3p-weekly",
-                                "remaining_fraction": 1.0,
-                                "reset_time": "2027-01-01T00:00:00Z",
-                                "window": "7d",
-                            },
-                        ],
-                    },
-                ]
-            },
-        },
-    }
+    stage0a_002_shape = copy.deepcopy(DEFAULT_USAGE)
+    # The shared fixture must keep all 48 field paths recorded by the real Stage 0A run.
+    assert _field_paths(stage0a_002_shape) == STAGE0A_002_FIELD_PATHS
+    # A quota window that already reset is not an expired plan.
+    gemini = stage0a_002_shape["command"]["data"]["groups"][0]
+    gemini["buckets"][0]["reset_time"] = "2020-01-01T00:00:00Z"
     fake.set(usage_payload=stage0a_002_shape)
     assert antigravity.detect()["login"] == "google_ai_plan"
     published = run_note(root, ids[0])
