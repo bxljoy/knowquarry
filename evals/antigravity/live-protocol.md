@@ -89,20 +89,21 @@
 
 ---
 
-### 6. Reproducible Disposable macOS VM Procedure (Run Only After XIA-120 Integration & Separate Maintainer Approvals)
+### 6. Reproducible Disposable macOS VM Procedure (Separate Approvals for Stage 0A and Stage 0B)
 
 1. **Boot a clean disposable macOS VM with NO host shared folders** and confirm zero personal files/workspaces exist.
 2. **Install official `agy` and sign in personally:**
    - Install unmodified `agy`, run `agy login` interactively, and verify **AI credit overages are OFF**.
-3. **Clone full history (NOT `--depth 1`) and check out the exact reviewed post-XIA-120 commit:**
+3. **Clone full history (NOT `--depth 1`) and check out the separately approved commit for the gate you are running:**
+   - For **Stage 0A** (`stage0a_diagnostics.py`): check out the separately approved Stage 0A collector revision (Stage 0A may run before XIA-120 integration; see [`stage0a-procedure.md`](stage0a-procedure.md)).
+   - For **Stage 0B** (`stage0_harness.py`): check out the separately approved **post-XIA-120 integrated revision** (`<approved-post-xia120-sha>`).
    ```sh
    git clone <repo-url> /tmp/kq-stage0-repo
    cd /tmp/kq-stage0-repo
-   git checkout <approved-post-xia120-sha>
+   git checkout <approved-gate-sha>
    uv sync --locked --python 3.12
-   uv run --no-sync python evals/antigravity/stage0_harness.py manifest
    ```
-4. **Stage 0A (Standalone non-inference diagnostics — separate Stage 0A approval manifest, zero canaries):**
+4. **Stage 0A (Standalone non-inference diagnostics — separate Stage 0A collector commit & approval manifest, zero canaries):**
    ```sh
    # Generate DRAFT Stage 0A manifest template (0 CLI calls; fill in PENDING VM fields):
    uv run --no-sync python evals/antigravity/stage0a_diagnostics.py draft-manifest
@@ -110,13 +111,15 @@
    # After independent review GO & maintainer approval of /tmp/stage0a-approved-manifest.json:
    uv run --no-sync python evals/antigravity/stage0a_diagnostics.py run \
      --manifest /tmp/stage0a-approved-manifest.json \
-     --approval-ledger /tmp/stage0a-approval-ledger.json \
      --report-dir /tmp/kq-stage0a-report \
      --i-confirm-disposable-vm
    ```
    Review `/tmp/kq-stage0a-report/stage0a-report.md` and `stage0a-report.json` inside the VM (`COLLECTED` = `exit 0`, `INCOMPLETE` = `exit 2`; never `PASS`). Hand redacted evidence to XIA-120; Stage 0B remains blocked until the billing rule is reviewed against real Stage 0A evidence and PR #69 is corrected and merged.
-5. **Stage 0B (Max 3 synthetic inference invocations — ONLY after Stage 0A `COLLECTED`, reviewed billing rule, corrected XIA-120 integration, and separate Stage 0B approval manifest):**
+5. **Stage 0B (Max 3 synthetic inference invocations — ONLY after Stage 0A `COLLECTED`, reviewed billing rule, corrected XIA-120 integration, checkout of `<approved-post-xia120-sha>`, and separate Stage 0B approval manifest):**
    ```sh
+   # Verify Stage 0B disclosure manifest on the integrated post-XIA-120 commit (0 CLI calls):
+   uv run --no-sync python evals/antigravity/stage0_harness.py manifest
+
    # Install harmless synthetic canaries (places settings canary at ~/.gemini/antigravity-cli/settings.json):
    uv run --no-sync python evals/antigravity/stage0_harness.py setup-canaries \
      --canary-dir /tmp/kq-stage0-canaries
@@ -162,7 +165,7 @@ Before generating or approving any live Stage 0B manifest:
 | Field | Value |
 |---|---|
 | **Workspace** | Fresh scratch directory only (`/tmp/knowquarry-agy-stage1-<date>`); zero access to personal workspace |
-| **Provider & Route** | Official unmodified `agy` CLI (exact Stage 0B–verified version) → Google Antigravity (`auth_mode = "google-plan"`, `billing = "google_ai_plan"`) |
+| **Provider & Route** | Official unmodified `agy` CLI (exact Stage 0B–verified version, binary SHA-256, and platform) → Google Antigravity (`auth_mode = "google-plan"`, `billing = "google_ai_plan"`) |
 | **Model & Effort** | Pinned discovered first-party Gemini slug (`gemini-4-neon-medium` / `medium` effort); no silent fallback |
 | **Billing / Overage Setting** | Google consumer subscription quota (`agy usage --json` verified; Pro vs. Ultra not distinguished); transient `--settings` passes `useG1Credits: false` (runtime precedence vs. account overage toggle disclosed per XIA-110 / XIA-120); no API-key fallback, no automatic credit purchase |
 | **Exact Remote Call Budget** | **Maximum 4 application-level CLI inference invocations total** (hard ceiling, zero retries by KnowQuarry; provider-internal retries remain possible) |
@@ -174,13 +177,29 @@ Before generating or approving any live Stage 0B manifest:
 
 | Step | Operation | Synthetic Input | Expected CLI Calls | Acceptance Checks |
 |---|---|---|---:|---|
-| **1.1** | Setup & readiness check | `doctor` + engine status in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use `stage0_harness.py`)* | **0** | Detects installed `agy`, exact verified version, Google OAuth + consumer quota readiness; makes zero provider requests |
+| **1.1** | Setup & readiness check | `doctor` + engine status in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use `stage0_harness.py`)* | **0** | Detects installed `agy`, verifies exact Stage 0B–tested version, binary SHA-256, and platform against the Stage 0B report, and checks Google OAuth + consumer quota readiness; makes zero provider requests |
 | **1.2** | Single note analysis | `short_manual_en.vtt` (1,141 B, 8 segs, profile `ai-engineering`, lang `source`) | **1** | Valid 9-section note passes `analysis.validate()`; `coverage == "complete"` (or explicitly labeled `partial`); all citations resolve inside Walkthrough spans; `original.vtt` untouched; `init.model` matches requested slug; `num_turns == 1`; zero tool events; `run.json` records `local_wall_ms`, `runtime_version`, and truthful usage (`cost_usd: null`, unavailable tokens `null` — never `0`) |
 | **1.3** | Exact cache hit check | Re-run exact Step 1.2 analysis | **0** | Returns byte-identical bundle directory; no new `run-*` directory created |
 | **1.4** | Pre-seed existing note + oversized source | Import `alpha_distributed.vtt` (pre-seeded with local-candidate or prior-engine note), `beta_compilers.vtt` (unnoted), `gamma_evals.txt` (unnoted), and generated `oversized_en.txt` (557,600 B) | **0** | Local archive only |
 | **1.5** | Synthetic batch (`Policy.MISSING`) | Review & explicitly confirm batch of `[short_manual_en, alpha_distributed, beta_compilers, gamma_evals, oversized_en]` | **2** (`beta_compilers`, `gamma_evals` only) | Review classifies: `short_manual_en` → `cached`, `alpha_distributed` → `has_note` (skipped), `oversized_en` → `excluded (too_large)`, `beta_compilers` & `gamma_evals` → `send`. Sequential execution; `alpha_distributed` prior note untouched; both new notes validate cleanly |
 | **1.6** | Grounded Ask | Question from `ask_grounding_case.json` over synthetic library (`alpha_distributed` note + `gamma_evals` note/transcript) | **1** | Confirmation discloses exact passages, kinds, byte size, provider, model/effort, billing. Valid `answers.validate()` result; cites only issued `E#` IDs; detects conflict between `alpha_distributed` and `gamma_evals`; saves under `.knowquarry/answers/`; reopening makes **0** calls; Ask run record excluded from `batch.past_usage` |
 | **Total** | | | **4** | |
+
+### Stage 1 Hard Stop Rules
+
+Stop immediately—do **not** run remaining steps and do **not** retry—if any of the following occurs:
+1. Any login/billing ambiguity, unexpected paid/API route, or unverified credit-overage indicator.
+2. Any `QUOTA_EXHAUSTED`, `AUTH_REJECTED`, or `TOOL_USE_DETECTED` error—or any evidence of an uncovered tool, global hook, or unexpected MCP side effect (`IS-01`–`IS-04`).
+3. Any `init.model` mismatch, `num_turns != 1`, or schema/citation validation failure on `short_manual_en.vtt` (Step 1.2)—inspect private `run.json` and `stderr.txt` before spending calls 2–4.
+4. Any discrepancy between reviewed payload bytes and dispatched payload bytes, any binary SHA-256 / version / platform mismatch against the Stage 0B report, or CLI-internal silent retries/model switching contradicting XIA-110's ADR.
+5. Total application-level CLI inference invocations reach **4**.
+
+### Stage 1 Exit Report
+
+Record before requesting Stage 2 approval:
+- Exact `agy` version, binary SHA-256, and platform; requested vs. `init.model` reported slug/effort; observed billing/overage/persistence behavior; and any observed global-hook/MCP/tool behavior.
+- Per-call table: fixture ID, outcome (`published`/error code), `coverage`, `covered/total`, `unique_citations`, `local_wall_ms`, reported tokens (`null` if unavailable), and observed latency/retry anomalies.
+- Explicit **GO / NO-GO** recommendation for Stage 2.
 
 ---
 
@@ -192,6 +211,7 @@ Before generating or approving any live Stage 0B manifest:
 - **Sample diversity (3–5 transcripts):** Vary length (short ~5–10 min, medium ~20–40 min, long ~45–75 min within 512 KB), topic/domain (at least 2 domains), language (e.g., English + Chinese or other library language), and caption type (`manual` vs. `auto`).
 - **Call ceiling:** At most 1 Antigravity CLI invocation per selected transcript (`3–5` calls total) plus only missing Codex/Claude baselines needed for 3-way comparison (reuse existing valid notes wherever manifests already match; zero retries).
 - **Evaluation method:** Execute the streamlined automated + independent-model-review protocol in [engine-comparison.md](engine-comparison.md) and populate [scorecard-template.json](scorecard-template.json). **No timed human evaluation**; optional light human review is limited to representative examples/flagged discrepancies and a concise 1-page final report.
+- **Hard stop rules:** Same as Stage 1, plus stop immediately if both of the first 2 real transcripts fail or are rejected (failure/rejection rate exceeds 1 of the first 2 real transcripts) or if any real transcript triggers a billing, quota, or isolation anomaly. These safety stops are distinct from the per-transcript call ceiling.
 
 ---
 

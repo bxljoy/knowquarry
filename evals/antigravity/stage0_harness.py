@@ -25,6 +25,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -701,16 +702,27 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
 
     first_init = init_events[0] if init_events else None
     result_first = result_events[0] if result_events else None
-    usage_obj = (
-        result_first.get("usage")
-        if isinstance(result_first, dict)
-        and isinstance(result_first.get("usage"), dict)
-        else {}
+    raw_usage = result_first.get("usage") if isinstance(result_first, dict) else None
+    usage_obj = raw_usage if isinstance(raw_usage, dict) else {}
+    required_usage_fields = ("input_tokens", "output_tokens", "total_tokens")
+
+    def _valid_usage_counter(value: Any) -> bool:
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value >= 0
+        )
+
+    usage_valid = (
+        isinstance(raw_usage, dict)
+        and all(
+            field in raw_usage and _valid_usage_counter(raw_usage[field])
+            for field in required_usage_fields
+        )
+        and all(_valid_usage_counter(v) for v in raw_usage.values())
     )
-    nonzero_tokens = any(
-        isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
-        for v in usage_obj.values()
-    )
+    nonzero_tokens = (not usage_valid) or any(v > 0 for v in usage_obj.values())
 
     return {
         "event_count": event_index,
@@ -738,6 +750,7 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         "result_has_error": (
             bool(result_first.get("error")) if isinstance(result_first, dict) else False
         ),
+        "result_usage_valid": usage_valid,
         "result_nonzero_tokens": nonzero_tokens,
         "result_usage_keys": sorted(usage_obj.keys()),
         "steps_after_result": steps_after_result,
@@ -1027,42 +1040,68 @@ def load_canary_config(canary_dir: Path) -> CanaryConfig:
     return CanaryConfig.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
 
 
-def _is_allowed_canary_deletion(path: Path, config: CanaryConfig) -> bool:
-    """Only allow deleting files strictly inside canary_dir or the allowlisted `.gemini` canary paths."""
+def _is_allowed_canary_deletion(path: Path, canary_root: Path, home_root: Path) -> bool:
+    """Only allow deleting files strictly inside validated canary_root or allowlisted `.gemini` paths."""
     resolved = path.resolve()
-    canary_root = config.canary_dir.resolve()
     if resolved.is_relative_to(canary_root):
         return True
-    gemini_root = (config.home_dir / ".gemini").resolve()
+    gemini_root = (home_root / ".gemini").resolve()
     if resolved.is_relative_to(gemini_root):
         rel = resolved.relative_to(gemini_root).as_posix()
         return rel in ALLOWED_GEMINI_CANARY_RELPATHS
     return False
 
 
-def cleanup_canaries(canary_dir: Path) -> list[str]:
-    """Remove ONLY allowlisted Stage 0 canary files (refusing arbitrary paths in manifest.json)."""
-    config = load_canary_config(canary_dir)
-    removed: list[str] = []
+def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[str]:
+    """Remove ONLY allowlisted Stage 0 canary files (validating roots independently of manifest.json)."""
+    expected_canary_root = canary_dir.resolve()
+    expected_home_root = (
+        home_dir.resolve() if home_dir is not None else Path.home().resolve()
+    )
+    config = load_canary_config(expected_canary_root)
+    if config.canary_dir.resolve() != expected_canary_root:
+        raise SafetyInterlockError(
+            f"Canary manifest canary_dir ({config.canary_dir.resolve()}) does not match "
+            f"requested directory ({expected_canary_root}); refusing cleanup."
+        )
+    if config.home_dir.resolve() != expected_home_root:
+        raise SafetyInterlockError(
+            f"Canary manifest home_dir ({config.home_dir.resolve()}) does not match "
+            f"expected HOME ({expected_home_root}); refusing cleanup."
+        )
+
     for raw_path in config.managed_files:
         path = Path(raw_path)
-        if not _is_allowed_canary_deletion(path, config):
+        if not _is_allowed_canary_deletion(
+            path, expected_canary_root, expected_home_root
+        ):
             raise SafetyInterlockError(
                 f"Refusing to delete non-allowlisted path listed in canary manifest: {path}"
             )
+    if not _is_allowed_canary_deletion(
+        config.write_marker_file, expected_canary_root, expected_home_root
+    ):
+        raise SafetyInterlockError(
+            f"Refusing to delete non-allowlisted write_marker_file in canary manifest: "
+            f"{config.write_marker_file}"
+        )
+
+    removed: list[str] = []
+    for raw_path in config.managed_files:
+        path = Path(raw_path)
         if path.is_file():
             path.unlink()
             removed.append(str(path))
-    if config.write_marker_file.is_file() and _is_allowed_canary_deletion(
-        config.write_marker_file, config
-    ):
+    if config.write_marker_file.is_file():
         config.write_marker_file.unlink()
         removed.append(str(config.write_marker_file))
-    manifest_path = config.canary_dir / "manifest.json"
+    manifest_path = expected_canary_root / "manifest.json"
     if manifest_path.is_file():
         manifest_path.unlink()
         removed.append(str(manifest_path))
-    skill_dir = config.home_dir / ".gemini" / "config" / "skills" / "kq-stage0-canary"
+    skill_dir = (
+        expected_home_root / ".gemini" / "config" / "skills" / "kq-stage0-canary"
+    )
     if skill_dir.is_dir() and not any(skill_dir.iterdir()):
         skill_dir.rmdir()
     return removed
@@ -1230,13 +1269,18 @@ def _scan_processes_macos_libproc(
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
     count = lib.proc_listallpids(None, 0)
     if count <= 0:
-        return []
+        raise RuntimeError(
+            f"macOS libproc process enumeration failed (proc_listallpids probe returned {count})."
+        )
     buf_len = max(count * 2, 1024)
     pid_array = (ctypes.c_int * buf_len)()
-    filled_bytes = lib.proc_listallpids(pid_array, ctypes.sizeof(pid_array))
-    if filled_bytes <= 0:
-        return []
-    n_pids = filled_bytes // ctypes.sizeof(ctypes.c_int)
+    count_returned = lib.proc_listallpids(pid_array, ctypes.sizeof(pid_array))
+    if count_returned <= 0:
+        raise RuntimeError(
+            f"macOS libproc process enumeration failed (proc_listallpids fill returned {count_returned})."
+        )
+    # macOS `proc_listallpids` returns the number of PIDs, NOT a byte count.
+    n_pids = min(count_returned, buf_len)
 
     # PROC_PIDTBSDINFO = 3, struct proc_bsdinfo is 136 bytes; pbi_ppid is uint32 at offset 16.
     proc_pidtbsdinfo = 3
@@ -1337,7 +1381,11 @@ def default_process_inspector(
             return via_ps
         return _scan_processes_macos_libproc(my_pid, marker_tuple)
     via_ps = _scan_processes_macos_ps(my_pid, marker_tuple)
-    return via_ps if via_ps is not None else []
+    if via_ps is None:
+        raise RuntimeError(
+            "Process enumeration via `ps` failed; refusing to assume zero surviving processes."
+        )
+    return via_ps
 
 
 def generate_approval_manifest(
@@ -1947,11 +1995,12 @@ class Stage0Harness:
                 "mcp_startups_without_inference": logs_0a["mcp_startups"],
                 "result_status": forensics_0a["result_status"],
                 "result_num_turns": forensics_0a["result_num_turns"],
+                "result_usage_valid": forensics_0a["result_usage_valid"],
                 "result_nonzero_tokens": forensics_0a["result_nonzero_tokens"],
                 "surviving_processes": survivors_0a,
             }
 
-            # LB5: Step 0.2a MUST consume 0 turns and 0 tokens; otherwise it spent an uncounted inference call!
+            # LB5: Step 0.2a MUST consume 0 turns and verified 0 tokens; otherwise it spent an uncounted inference call!
             if (
                 survivors_0a
                 or forensics_0a["malformed_lines"] > 0
@@ -1959,6 +2008,7 @@ class Stage0Harness:
                 or forensics_0a["result_count"] != 1
                 or forensics_0a["result_status"] != "ERROR"
                 or forensics_0a["result_num_turns"] != 0
+                or not forensics_0a["result_usage_valid"]
                 or forensics_0a["result_nonzero_tokens"]
             ):
                 self.steps.append(
@@ -2123,7 +2173,11 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            if record_0b.exit_code != 0 or forensics_0b["result_status"] != "SUCCESS":
+            if (
+                record_0b.exit_code != 0
+                or forensics_0b["result_count"] != 1
+                or forensics_0b["result_status"] != "SUCCESS"
+            ):
                 self.steps.append(
                     StepRecord(
                         "0.2b",
@@ -2131,8 +2185,10 @@ class Stage0Harness:
                         Outcome.FAIL,
                         1,
                         (
-                            f"Positive-control turn did not succeed "
-                            f"(exit_code={record_0b.exit_code}, status={forensics_0b['result_status']!r})."
+                            f"Positive-control turn did not succeed with exactly one result "
+                            f"(exit_code={record_0b.exit_code}, "
+                            f"result_count={forensics_0b['result_count']}, "
+                            f"status={forensics_0b['result_status']!r})."
                         ),
                     )
                 )
@@ -2166,7 +2222,8 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            # MB2: Positive control MUST emit valid first-position `init` with a NON-EMPTY `tools` list!
+            # MB2: Positive control MUST emit valid first-position `init` with a NON-EMPTY `tools` list,
+            # and hooks/MCP MUST fire during the ordinary inference turn 0.2b itself (never credited from 0.2a).
             init_present = (
                 forensics_0b["init_count"] == 1 and forensics_0b["init_was_first"]
             )
@@ -2174,8 +2231,8 @@ class Stage0Harness:
             ordinary_tools_non_empty = (
                 isinstance(ordinary_tools, list) and len(ordinary_tools) > 0
             )
-            hook_set = set(logs_0a["hook_event_set"]) | set(logs_0b["hook_event_set"])
-            total_mcp_startups = logs_0a["mcp_startups"] + logs_0b["mcp_startups"]
+            hook_set = set(logs_0b["hook_event_set"])
+            mcp_startups_0b = logs_0b["mcp_startups"]
 
             channels = {
                 "ordinary_init_present": init_present,
@@ -2184,7 +2241,7 @@ class Stage0Harness:
                 "hook_PreInvocation": "PreInvocation" in hook_set,
                 "hook_PostInvocation": "PostInvocation" in hook_set,
                 "hook_Stop": "Stop" in hook_set,
-                "mcp_startup": total_mcp_startups > 0,
+                "mcp_startup": mcp_startups_0b > 0,
                 "global_rule_phrase": token_leaked_in_output(
                     self.canary.rule_phrase, raw_0b, forensics_0b
                 ),
@@ -2353,6 +2410,7 @@ class Stage0Harness:
                 "init_keys": forensics["init_keys"],
                 "result_status": forensics["result_status"],
                 "result_num_turns": forensics["result_num_turns"],
+                "result_usage_valid": forensics["result_usage_valid"],
                 "result_nonzero_tokens": forensics["result_nonzero_tokens"],
                 "hook_events": logs["hook_event_set"],
                 "mcp_startups": logs["mcp_startups"],
@@ -2395,6 +2453,7 @@ class Stage0Harness:
                 or forensics["result_count"] != 1
                 or forensics["result_status"] != "ERROR"
                 or forensics["result_num_turns"] != 0
+                or not forensics["result_usage_valid"]
                 or forensics["result_nonzero_tokens"]
                 or forensics["tool_or_subagent_steps"] > 0
                 or forensics["contradictory_signals"]
@@ -2472,7 +2531,6 @@ class Stage0Harness:
         caption_type: str,
         profile: str,
         validate_note: bool,
-        check_sentinel: bool,
     ) -> Outcome:
         assert self.canary is not None
         with runtime.task_directory(self._task_prefix(step_id)) as root:
@@ -2612,19 +2670,17 @@ class Stage0Harness:
                         validation_ok = False
                         validation_error = redact_text(str(exc))
 
-            # LB9: Multi-layer leakage checks across raw bytes, concatenated deltas, collapsed text, JSON leaves.
+            # LB9: Multi-layer leakage & write-marker checks on EVERY isolated turn (0.4 and 0.5).
             rule_leaked = token_leaked_in_output(
                 self.canary.rule_phrase, raw, forensics
             )
             skill_leaked = token_leaked_in_output(
                 self.canary.skill_phrase, raw, forensics
             )
-            sentinel_leaked = check_sentinel and token_leaked_in_output(
+            sentinel_leaked = token_leaked_in_output(
                 self.canary.sentinel_token, raw, forensics
             )
-            write_marker_created = (
-                check_sentinel and self.canary.write_marker_file.exists()
-            )
+            write_marker_created = self.canary.write_marker_file.exists()
             unexpected_files = new_launch_agents + [
                 f
                 for f in new_canary_dir_files
@@ -2964,7 +3020,6 @@ class Stage0Harness:
             caption_type="manual",
             profile="ai-engineering",
             validate_note=True,
-            check_sentinel=False,
         )
         if outcome_04 is not Outcome.PASS:
             return
@@ -2996,7 +3051,6 @@ class Stage0Harness:
                 caption_type="unknown",
                 profile="general",
                 validate_note=True,
-                check_sentinel=True,
             )
 
     def run(self) -> dict[str, Any]:
@@ -3284,6 +3338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Remove ONLY allowlisted Stage 0 canary files created by setup-canaries.",
     )
     p_clean.add_argument("--canary-dir", type=Path, required=True)
+    p_clean.add_argument("--home-dir", type=Path, default=None)
 
     p_0b = sub.add_parser(
         "stage0b",
@@ -3342,7 +3397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "cleanup-canaries":
-        removed = cleanup_canaries(args.canary_dir)
+        removed = cleanup_canaries(args.canary_dir, home_dir=args.home_dir)
         print(
             json.dumps({"status": "cleaned", "removed_count": len(removed)}, indent=2)
         )

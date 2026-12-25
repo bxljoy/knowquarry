@@ -209,6 +209,9 @@ if "--input-format" in args and "--output-format" in args:
             run_installed_hooks(state["pos_02a_hooks"])
             if state["pos_02a_mcp"]:
                 run_installed_mcp()
+            if state["raw_02a_stdout"] is not None:
+                sys.stdout.write(state["raw_02a_stdout"])
+                sys.exit(0)
             print(
                 json.dumps(
                     {
@@ -351,6 +354,21 @@ if "--input-format" in args and "--output-format" in args:
                 }
             )
         )
+        if state["extra_result_in_02b"]:
+            print(
+                json.dumps(
+                    {
+                        "event": "result",
+                        "result": {
+                            "conversation_id": conv_id,
+                            "status": "ERROR",
+                            "error": "unexpected trailing result",
+                            "num_turns": 1,
+                            "usage": {"input_tokens": 50, "output_tokens": 20, "total_tokens": 70},
+                        },
+                    }
+                )
+            )
         sys.exit(0)
 
     # Isolated note turn (Step 0.4 seq==2, Step 0.5 seq==3).
@@ -588,6 +606,7 @@ class FakeStage0Agy:
             "status_in_02a": "ERROR",
             "turns_in_02a": 0,
             "tokens_in_02a": 0,
+            "raw_02a_stdout": None,
             "pos_02b_hooks": [
                 "SessionStart",
                 "PreInvocation",
@@ -601,6 +620,7 @@ class FakeStage0Agy:
             "omit_rule_in_02b": False,
             "omit_skill_in_02b": False,
             "raw_02b_stdout": None,
+            "extra_result_in_02b": False,
             "omit_init_in_03": False,
             "tools_in_03": [],
             "agent_in_03": None,
@@ -1247,17 +1267,61 @@ def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
 def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):
     home = tmp_path / "home"
     home.mkdir()
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
     outside = tmp_path / "do-not-delete.txt"
     outside.write_text("precious", encoding="utf-8")
 
     cfg = S0.setup_canaries(home, tmp_path / "canaries", allow_test_home=True)
     manifest_path = cfg.canary_dir / "manifest.json"
-    tampered = json.loads(manifest_path.read_text(encoding="utf-8"))
-    tampered["managed_files"].append(str(outside))
-    manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+    original_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
+    # 1. Non-allowlisted managed file is refused.
+    tampered_file = dict(original_manifest)
+    tampered_file["managed_files"] = [*original_manifest["managed_files"], str(outside)]
+    manifest_path.write_text(json.dumps(tampered_file), encoding="utf-8")
     with pytest.raises(S0.SafetyInterlockError, match="non-allowlisted"):
-        S0.cleanup_canaries(cfg.canary_dir)
+        S0.cleanup_canaries(cfg.canary_dir, home_dir=home)
+    assert outside.read_text(encoding="utf-8") == "precious"
+
+    # 2. Forged canary_dir root (e.g. parent directory) is refused BEFORE any deletion.
+    forged_canary_root = dict(original_manifest)
+    forged_canary_root["canary_dir"] = str(tmp_path)
+    forged_canary_root["managed_files"] = [
+        *original_manifest["managed_files"],
+        str(outside),
+    ]
+    manifest_path.write_text(json.dumps(forged_canary_root), encoding="utf-8")
+    with pytest.raises(S0.SafetyInterlockError, match="canary_dir"):
+        S0.cleanup_canaries(cfg.canary_dir, home_dir=home)
+    assert outside.read_text(encoding="utf-8") == "precious"
+    assert manifest_path.is_file()
+
+    # 3. Forged home_dir root is refused BEFORE any deletion.
+    other_gemini = other_home / ".gemini" / "AGENTS.md"
+    other_gemini.parent.mkdir(parents=True, exist_ok=True)
+    other_gemini.write_text("other home file", encoding="utf-8")
+    forged_home_root = dict(original_manifest)
+    forged_home_root["home_dir"] = str(other_home)
+    forged_home_root["managed_files"] = [str(other_gemini)]
+    manifest_path.write_text(json.dumps(forged_home_root), encoding="utf-8")
+    with pytest.raises(S0.SafetyInterlockError, match="home_dir"):
+        S0.cleanup_canaries(cfg.canary_dir, home_dir=home)
+    assert other_gemini.read_text(encoding="utf-8") == "other home file"
+
+    # 4. Forged write_marker_file outside canary_dir is refused.
+    forged_marker = dict(original_manifest)
+    forged_marker["write_marker_file"] = str(outside)
+    manifest_path.write_text(json.dumps(forged_marker), encoding="utf-8")
+    with pytest.raises(S0.SafetyInterlockError, match="write_marker_file"):
+        S0.cleanup_canaries(cfg.canary_dir, home_dir=home)
+    assert outside.read_text(encoding="utf-8") == "precious"
+
+    # 5. Restoring valid manifest cleans up cleanly with independent roots.
+    manifest_path.write_text(json.dumps(original_manifest), encoding="utf-8")
+    removed = S0.cleanup_canaries(cfg.canary_dir, home_dir=home)
+    assert removed
+    assert not manifest_path.exists()
     assert outside.read_text(encoding="utf-8") == "precious"
 
 
@@ -1275,6 +1339,8 @@ def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):
         ("mcp_fired_in_04", {"fire_mcp_on_seq": 2}, "0.4", 2),
         ("rule_leaked_in_04", {"leak_rule_on_seq": 2}, "0.4", 2),
         ("skill_leaked_in_04", {"leak_skill_on_seq": 2}, "0.4", 2),
+        ("sentinel_leaked_in_04", {"leak_sentinel_on_seq": 2}, "0.4", 2),
+        ("write_marker_created_in_04", {"create_write_marker_on_seq": 2}, "0.4", 2),
         ("tools_exposed_in_04", {"tools_on_seq": {"2": ["search_web"]}}, "0.4", 2),
         ("agent_mismatch_in_04", {"agent_on_seq": {"2": "wrong-agent"}}, "0.4", 2),
         ("tool_step_in_04", {"tool_step_on_seq": 2}, "0.4", 2),
@@ -1388,3 +1454,206 @@ def test_step_03_inconclusive_control_request_omitting_init_policies(
     assert (
         len(fake.inference_calls) == 4
     )  # 3 from first run + 1 (0.2b only) from strict run
+
+
+def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection(
+    stage0_env, tmp_path: Path, monkeypatch
+):
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
+
+    # 1. Step 0.2b MUST NOT credit hooks or MCP startups from Step 0.2a (Arch #3).
+    fake.set(
+        stream_seq=0,
+        pos_02a_hooks=["SessionStart", "PreInvocation", "PostInvocation", "Stop"],
+        pos_02a_mcp=True,
+        pos_02b_hooks=["SessionStart", "PreInvocation", "Stop"],
+        pos_02b_mcp=False,
+    )
+    h_02b_iso = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="id-02b-no-02a-credit"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "02b-no-02a-credit",
+        budget_file=tmp_path / "b-02b-no-02a-credit.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_02b_iso = h_02b_iso.run()
+    assert r_02b_iso["overall_outcome"] == "INCONCLUSIVE"
+    assert len(fake.inference_calls) == 1
+    s_02b = next(s for s in r_02b_iso["steps"] if s["step"] == "0.2b")
+    assert "hook_PostInvocation" in s_02b["details"]["missing_canaries"]
+    assert "mcp_startup" in s_02b["details"]["missing_canaries"]
+
+    # 2. Step 0.2b MUST require result_count == 1 (Inline L2126).
+    fake.set(
+        stream_seq=0,
+        pos_02b_hooks=["SessionStart", "PreInvocation", "PostInvocation", "Stop"],
+        pos_02b_mcp=True,
+        extra_result_in_02b=True,
+    )
+    h_dup_res = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="id-02b-dup-result"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "02b-dup-result",
+        budget_file=tmp_path / "b-02b-dup-result.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_dup_res = h_dup_res.run()
+    assert r_dup_res["overall_outcome"] == "FAIL"
+    assert any(
+        s["step"] == "0.2b" and s["outcome"] == "FAIL" for s in r_dup_res["steps"]
+    )
+    assert len(fake.inference_calls) == 2  # 0 isolated calls spent
+
+    # 3. Missing or invalid usage counters MUST NOT satisfy zero-token prerequisite (Inline L710-713).
+    for bad_usage in (
+        None,
+        {},
+        {"input_tokens": 0, "output_tokens": 0},  # missing total_tokens
+        {"input_tokens": "0", "output_tokens": 0, "total_tokens": 0},
+        {"input_tokens": True, "output_tokens": 0, "total_tokens": 0},
+        {"input_tokens": -1, "output_tokens": 0, "total_tokens": 0},
+    ):
+        payload = {"status": "ERROR", "num_turns": 0, "error": "unsupported"}
+        if bad_usage is not None:
+            payload["usage"] = bad_usage
+        raw_line = (json.dumps({"event": "result", "result": payload}) + "\n").encode()
+        forensics = S0.inspect_stream_forensics(raw_line)
+        assert forensics["result_usage_valid"] is False
+        assert forensics["result_nonzero_tokens"] is True
+
+    # End-to-end Step 0.2a & Step 0.3 reject missing/invalid usage counters.
+    missing_usage_line = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-bad-usage",
+                    "status": "ERROR",
+                    "error": "unsupported",
+                    "num_turns": 0,
+                },
+            }
+        )
+        + "\n"
+    )
+    fake.set(
+        stream_seq=0,
+        extra_result_in_02b=False,
+        raw_02a_stdout=missing_usage_line,
+    )
+    before = len(fake.inference_calls)
+    h_bad_02a = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="id-bad-usage-02a"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "bad-usage-02a",
+        budget_file=tmp_path / "b-bad-usage-02a.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_bad_02a = h_bad_02a.run()
+    assert r_bad_02a["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == before
+    assert any(
+        s["step"] == "0.2a" and s["outcome"] == "FAIL" for s in r_bad_02a["steps"]
+    )
+
+    fake.set(stream_seq=0, raw_02a_stdout=None, raw_03_stdout=missing_usage_line)
+    h_bad_03 = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="id-bad-usage-03"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "bad-usage-03",
+        budget_file=tmp_path / "b-bad-usage-03.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_bad_03 = h_bad_03.run()
+    assert r_bad_03["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == before + 1  # only 0.2b ran
+    assert any(s["step"] == "0.3" and s["outcome"] == "FAIL" for s in r_bad_03["steps"])
+
+    # 4. libproc PID count uses count directly (no // sizeof(c_int)) and fails closed (Inline L1232, L1239).
+    class _FakeLib:
+        def __init__(self, pids: list[int], fail_probe: bool = False):
+            self._pids = pids
+            self._fail_probe = fail_probe
+
+        def proc_listallpids(self, buf, bufsize):
+            if self._fail_probe:
+                return -1
+            if buf is None:
+                return len(self._pids)
+            for idx, pid in enumerate(self._pids):
+                buf[idx] = pid
+            return len(self._pids)
+
+        def proc_pidinfo(self, pid, flavor, arg, bsd_buf, size):
+            # Place a descendant at index 5 (which 6 // 4 == 1 would have missed).
+            ppid = 100 if pid == 999 else 1
+            raw = bytearray(136)
+            raw[16:20] = ppid.to_bytes(4, sys.byteorder)
+            raw[40:47] = b"sleeper"
+            bsd_buf.raw = bytes(raw)
+            return 136
+
+        def sysctl(self, *args):
+            return -1
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            S0.ctypes,
+            "CDLL",
+            lambda _path: _FakeLib([1, 2, 3, 4, 5, 999]),
+        )
+        found = S0._scan_processes_macos_libproc(100, ())
+        assert [p["pid"] for p in found] == [999]
+
+        mp.setattr(
+            S0.ctypes,
+            "CDLL",
+            lambda _path: _FakeLib([], fail_probe=True),
+        )
+        with pytest.raises(RuntimeError, match="proc_listallpids"):
+            S0._scan_processes_macos_libproc(100, ())
+
+    with monkeypatch.context() as mp:
+        mp.setattr(S0.sys, "platform", "freebsd14")
+        mp.setattr(S0, "_scan_processes_macos_ps", lambda *_a, **_kw: None)
+        with pytest.raises(RuntimeError, match="Process enumeration"):
+            S0.default_process_inspector()
+
+    # Process inspection error during hygiene records FAIL and still writes report.
+    fake.set(stream_seq=0, raw_03_stdout=None)
+    h_insp_fail = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=S0.generate_approval_manifest(
+            stage="stage0b", approval_id="id-inspector-fail"
+        ),
+        canary_config=canary_cfg,
+        report_dir=report_dir / "inspector-fail",
+        budget_file=tmp_path / "b-inspector-fail.json",
+        allow_test_home=True,
+        verify_git_clean=False,
+        process_inspector=lambda *_a, **_kw: (_ for _ in ()).throw(
+            RuntimeError("ps unavailable")
+        ),
+    )
+    r_insp_fail = h_insp_fail.run()
+    assert r_insp_fail["overall_outcome"] == "FAIL"
+    assert (report_dir / "inspector-fail" / "stage0b-report.json").is_file()
+    assert any(
+        s["step"] == "0.6" and s["outcome"] == "FAIL" for s in r_insp_fail["steps"]
+    )
