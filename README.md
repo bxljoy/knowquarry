@@ -239,7 +239,8 @@ Run `uv sync --locked --python 3.12` for an editable install: tests then run dir
 against `src/`, with the skill and profiles read from the checkout. CI tests the built
 wheel instead; add `--no-editable` to reproduce that. Run `uv run --no-sync python -m pytest -q`, `uv run --no-sync ruff check src tests`
 and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workflows/local.yml)
-uses the same lockfile and runs synthetic tests without provider credentials.
+uses the same lockfile and runs synthetic tests without provider credentials. It runs on Linux;
+[macOS checks](.github/workflows/macos.yml) run weekly and on demand.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
 
 The [Codex adapter review](docs/CODEX_ADAPTER.md) describes the opt-in analysis path and its offline verification. [Claude Code](docs/CLAUDE_CODE_ADAPTER.md) describes the Claude plan mode, its isolation and what remains of the earlier API-key mode. [Antigravity](docs/ANTIGRAVITY_ADAPTER.md) describes the fail-closed Antigravity CLI adapter, its offline verification and remaining real-CLI isolation blockers. [ADR 0005](docs/adr/0005-runtime-authentication.md) and [ADR 0009](docs/adr/0009-antigravity-cli-runtime.md) record which login modes are supported and why.
