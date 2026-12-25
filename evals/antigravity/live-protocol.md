@@ -179,13 +179,21 @@ Before generating or approving any live Stage 0B manifest:
 
 | Step | Operation | Synthetic Input | Expected CLI Calls | Acceptance Checks |
 |---|---|---|---:|---|
-| **1.1** | Setup & readiness check | `doctor` + engine status in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use `stage0_harness.py`)* | **0** | Detects installed `agy`, verifies exact Stage 0B–tested version, binary SHA-256, and platform against the Stage 0B report, and checks Google OAuth + consumer quota readiness; makes zero provider requests |
+| **1.1** | Setup & readiness check | `doctor` + engine status + explicit binary/platform check in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use `stage0_harness.py`)* | **0** | Detects installed `agy`, confirms exact Stage 0B–tested version, binary SHA-256, and platform via the command below against the Stage 0B report, and checks Google OAuth + consumer quota readiness; makes zero provider requests |
 | **1.2** | Single note analysis | `short_manual_en.vtt` (1,141 B, 8 segs, profile `ai-engineering`, lang `source`) | **1** | Valid 9-section note passes `analysis.validate()`; `coverage == "complete"` (or explicitly labeled `partial`); all citations resolve inside Walkthrough spans; `original.vtt` untouched; `init.model` matches requested slug; `num_turns == 1`; zero tool events; `run.json` records `local_wall_ms`, `runtime_version`, and truthful usage (`cost_usd: null`, unavailable tokens `null` — never `0`) |
 | **1.3** | Exact cache hit check | Re-run exact Step 1.2 analysis | **0** | Returns byte-identical bundle directory; no new `run-*` directory created |
 | **1.4** | Pre-seed existing note + oversized source | Import `alpha_distributed.vtt` (pre-seeded with local-candidate or prior-engine note), `beta_compilers.vtt` (unnoted), `gamma_evals.txt` (unnoted), and generated `oversized_en.txt` (557,600 B) | **0** | Local archive only |
 | **1.5** | Synthetic batch (`Policy.MISSING`) | Review & explicitly confirm batch of `[short_manual_en, alpha_distributed, beta_compilers, gamma_evals, oversized_en]` | **2** (`beta_compilers`, `gamma_evals` only) | Review classifies: `short_manual_en` → `cached`, `alpha_distributed` → `has_note` (skipped), `oversized_en` → `excluded (too_large)`, `beta_compilers` & `gamma_evals` → `send`. Sequential execution; `alpha_distributed` prior note untouched; both new notes validate cleanly |
 | **1.6** | Grounded Ask | Question from `ask_grounding_case.json` over synthetic library (`alpha_distributed` note + `gamma_evals` note/transcript) | **1** | Confirmation discloses exact passages, kinds, byte size, provider, model/effort, billing. Valid `answers.validate()` result; cites only issued `E#` IDs; detects conflict between `alpha_distributed` and `gamma_evals`; saves under `.knowquarry/answers/`; reopening makes **0** calls; Ask run record excluded from `batch.past_usage` |
 | **Total** | | | **4** | |
+
+**Stage 1.1 explicit binary & platform verification command (run before Step 1.2, 0 model calls):**
+```sh
+agy --version
+shasum -a 256 "$(realpath "$(command -v agy)")"
+uname -sm
+```
+Confirm all three outputs match `binary_fingerprint.version`, `binary_fingerprint.binary_sha256`, and `provenance.platform` / `provenance.machine` recorded in the approved Stage 0B report before spending the first Stage 1 call.
 
 ### Stage 1 Hard Stop Rules
 

@@ -1870,11 +1870,17 @@ def test_group2_approval_status_ledger_binding_locking_and_canary_home_lock(
             S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=disposable_home)
 
         b_locked = tmp_path / "locked-ledger.json"
+        shared_report_dir = report_dir / "g2-locked"
+        shared_report_dir.mkdir(parents=True, exist_ok=True)
+        existing_json = shared_report_dir / "stage0b-report.json"
+        existing_md = shared_report_dir / "stage0b-report.md"
+        existing_json.write_text('{"prior": "completed-run"}\n', encoding="utf-8")
+        existing_md.write_text("# Prior Completed Report\n", encoding="utf-8")
         r_locked = S0.Stage0Harness(
             mode=S0.StageMode.STAGE0B,
             approval=_approve_and_provision(fake, b_locked, approval_id="id-locked"),
             canary_config=canary_cfg,
-            report_dir=report_dir / "g2-locked",
+            report_dir=shared_report_dir,
             budget_file=b_locked,
             allow_test_home=True,
             verify_git_clean=False,
@@ -1885,6 +1891,140 @@ def test_group2_approval_status_ledger_binding_locking_and_canary_home_lock(
             s["step"] == "interlock" and "owns canary configuration" in s["summary"]
             for s in r_locked["steps"]
         )
+        # Lock-rejected attempt MUST NOT overwrite prior stage0b-report.{json,md}
+        # and MUST preserve its own attempt-tagged report files.
+        assert (
+            existing_json.read_text(encoding="utf-8") == '{"prior": "completed-run"}\n'
+        )
+        assert existing_md.read_text(encoding="utf-8") == "# Prior Completed Report\n"
+        assert r_locked["provenance"]["latest_alias_updated"] is False
+        attempt_json = Path(r_locked["provenance"]["report_json"])
+        attempt_md = Path(r_locked["provenance"]["report_md"])
+        assert attempt_json.is_file() and attempt_json != existing_json
+        assert attempt_md.is_file() and attempt_md != existing_md
+        # Unread budget on rejection reports None/unknown rather than fabricating 0.
+        assert r_locked["invocation_budget"]["ledger_inspected"] is False
+        assert r_locked["invocation_budget"]["application_cli_invocations_used"] is None
+        assert r_locked["invocation_budget"]["consumed_steps"] is None
+        assert "unknown (ledger not inspected)" in attempt_md.read_text(
+            encoding="utf-8"
+        )
     finally:
         holder_stop.write_text("stop", encoding="utf-8")
         holder.wait(timeout=5)
+
+
+def test_pass2_unread_budget_preservation_and_canary_revalidation_under_lock(
+    stage0_env, tmp_path: Path
+):
+    disposable_home, fake, canary_cfg, report_dir, _, _, _ = stage0_env
+    bin_sha = S0.sha256_file(fake.path)
+
+    # 1. Approval rejection does NOT report 0 for an unread ledger and does NOT modify retained usage.
+    b_retained = tmp_path / "retained-ledger.json"
+    valid_approval = _approve_and_provision(
+        fake, b_retained, approval_id="id-retained", max_calls=3
+    )
+    # Pre-spend 2 of 3 slots on disk.
+    budget_obj = S0.PersistentInvocationBudget(
+        limit=3,
+        approval_id=valid_approval.approval_id,
+        ledger_id=valid_approval.ledger_id,
+        ledger_path=b_retained,
+        require_existing=True,
+    )
+    assert budget_obj.consume("0.2b") == 1
+    assert budget_obj.consume("0.4") == 2
+    before_bytes = b_retained.read_bytes()
+
+    # Submit an unapproved draft pointing at the same ledger -> rejected before reading ledger.
+    rejected_draft = S0.ApprovalManifest.from_dict(
+        valid_approval.to_dict() | {"status": S0.DRAFT_MANIFEST_STATUS}
+    )
+    r_rej = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=rejected_draft,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "p2-unread-budget",
+        budget_file=b_retained,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_rej["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+    assert r_rej["invocation_budget"]["ledger_inspected"] is False
+    assert r_rej["invocation_budget"]["application_cli_invocations_used"] is None
+    assert r_rej["invocation_budget"]["consumed_steps"] is None
+    assert b_retained.read_bytes() == before_bytes
+    # A subsequent valid run still sees 2 already used (can spend at most 1 more, then hits budget).
+    r_after = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=valid_approval,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "p2-after-rej",
+        budget_file=b_retained,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_after["overall_outcome"] == "FAIL"
+    assert (
+        len(fake.inference_calls) == 1
+    )  # only the 1 remaining slot (0.2b), then 0.4 rejected!
+    assert any(
+        s["step"] == "budget" and s["outcome"] == "FAIL" for s in r_after["steps"]
+    )
+    assert r_after["invocation_budget"]["ledger_inspected"] is True
+    assert r_after["invocation_budget"]["application_cli_invocations_used"] == 3
+
+    # 2. Canary kit cleaned up AFTER load_canary_config but BEFORE HOME lock -> fails with 0 calls!
+    b_gone = tmp_path / "canary-gone.json"
+    approval_gone = _approve_and_provision(fake, b_gone, approval_id="id-canary-gone")
+    stale_cfg = S0.load_canary_config(canary_cfg.canary_dir)
+    S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=disposable_home)
+    calls_before = len(fake.inference_calls)
+    r_gone = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_gone,
+        canary_config=stale_cfg,
+        report_dir=report_dir / "p2-canary-gone",
+        budget_file=b_gone,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_gone["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == calls_before  # 0 calls wasted!
+    assert any(
+        s["step"] == "interlock" and "Canary manifest not found" in s["summary"]
+        for s in r_gone["steps"]
+    )
+
+    # 3. Single managed canary file deleted after setup -> also caught under HOME lock with 0 calls!
+    fresh_cfg = S0.setup_canaries(
+        disposable_home, tmp_path / "canaries-fresh", allow_test_home=True
+    )
+    (disposable_home / ".gemini" / "config" / "hooks.json").unlink()
+    b_partial = tmp_path / "canary-partial.json"
+    approval_partial = S0.generate_approval_manifest(
+        stage="stage0b",
+        approval_id="id-canary-partial",
+        expected_binary_sha256=bin_sha,
+        approver="test-maintainer",
+        approved_date="2026-12-25",
+        status=S0.APPROVED_MANIFEST_STATUS,
+    )
+    S0.provision_budget_ledger(approval_partial, b_partial)
+    r_partial = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_partial,
+        canary_config=fresh_cfg,
+        report_dir=report_dir / "p2-canary-partial",
+        budget_file=b_partial,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_partial["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == calls_before
+    assert any(
+        s["step"] == "interlock" and "Installed canary files missing" in s["summary"]
+        for s in r_partial["steps"]
+    )

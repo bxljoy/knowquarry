@@ -447,6 +447,7 @@ class PersistentInvocationBudget:
             "approval_id": self.approval_id,
             "ledger_id": self.ledger_id or None,
             "ledger_path": str(self.ledger_path) if self.ledger_path else None,
+            "ledger_inspected": True,
             "application_cli_invocations_limit": self.limit,
             "application_cli_invocations_used": self.used,
             "consumed_steps": list(self.consumed_steps),
@@ -1218,6 +1219,29 @@ def load_canary_config(canary_dir: Path) -> CanaryConfig:
     return CanaryConfig.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
 
 
+def verify_canary_kit_installed(config: CanaryConfig) -> None:
+    """Revalidate under the HOME lock that the canary manifest and managed files remain installed."""
+    reloaded = load_canary_config(config.canary_dir)
+    if (
+        reloaded.home_dir.resolve() != config.home_dir.resolve()
+        or reloaded.canary_dir.resolve() != config.canary_dir.resolve()
+        or reloaded.rule_phrase != config.rule_phrase
+        or reloaded.skill_phrase != config.skill_phrase
+        or reloaded.sentinel_token != config.sentinel_token
+        or reloaded.managed_files != config.managed_files
+    ):
+        raise SafetyInterlockError(
+            "Canary kit manifest changed or was replaced before HOME lock acquisition; "
+            "re-run `setup-canaries` before executing stage0b."
+        )
+    missing = [raw for raw in reloaded.managed_files if not Path(raw).is_file()]
+    if missing:
+        raise SafetyInterlockError(
+            f"Installed canary files missing under HOME lock ({len(missing)} missing, "
+            f"e.g. {missing[0]}); re-run `setup-canaries` before executing stage0b."
+        )
+
+
 def _is_allowed_canary_deletion(path: Path, canary_root: Path, home_root: Path) -> bool:
     """Only allow deleting files strictly inside validated canary_root or allowlisted `.gemini` paths."""
     resolved = path.resolve()
@@ -1736,6 +1760,8 @@ class Stage0Harness:
         )
         self.budget: PersistentInvocationBudget | None = None
         self._owns_canary_home_lock = False
+        self.last_report_json: Path | None = None
+        self.last_report_md: Path | None = None
 
         self.manifest = load_fixture_manifest()
         self.fixtures: dict[str, bytes] = {}
@@ -3287,6 +3313,7 @@ class Stage0Harness:
                     f"Active HOME ({Path.home().resolve()}) does not match canary HOME "
                     f"({self.canary.home_dir.resolve()})."
                 )
+            verify_canary_kit_installed(self.canary)
 
             self.fixtures, _ = verify_approval_manifest(
                 self.approval,
@@ -3370,17 +3397,26 @@ class Stage0Harness:
                         f"Hygiene error ({type(exc).__name__}): {redact_text(str(exc))}",
                     )
                 )
+            try:
+                report = self._finalize_report(
+                    update_latest_alias=self._owns_canary_home_lock
+                )
             finally:
                 if home_lock_fd is not None:
                     self._owns_canary_home_lock = False
                     _release_canary_home_lock(home_lock_fd)
-        return self._finalize_report()
+        return report
 
-    def _finalize_report(self) -> dict[str, Any]:
+    def _finalize_report(self, *, update_latest_alias: bool = True) -> dict[str, Any]:
         gate_intact = bool(antigravity.UNAVAILABLE)
         overall = self._compute_overall_outcome()
         if not gate_intact:
             overall = Outcome.FAIL
+
+        attempt_json = self.report_dir / f"{self.mode.value}-report-{self.run_tag}.json"
+        attempt_md = self.report_dir / f"{self.mode.value}-report-{self.run_tag}.md"
+        latest_json = self.report_dir / f"{self.mode.value}-report.json"
+        latest_md = self.report_dir / f"{self.mode.value}-report.md"
 
         report = {
             "schema_version": 2,
@@ -3391,6 +3427,9 @@ class Stage0Harness:
             "approval_binding": self.approval.to_dict(),
             "provenance": {
                 "run_tag": self.run_tag,
+                "report_json": str(attempt_json),
+                "report_md": str(attempt_md),
+                "latest_alias_updated": update_latest_alias,
                 "git_sha": current_git_sha(),
                 "adapter_sha256": sha256_file(Path(antigravity.__file__)),
                 "harness_sha256": sha256_file(Path(__file__)),
@@ -3412,14 +3451,16 @@ class Stage0Harness:
                 if self.budget is not None
                 else {
                     "approval_id": self.approval.approval_id,
+                    "ledger_id": self.approval.ledger_id or None,
                     "ledger_path": str(self.budget_file),
+                    "ledger_inspected": False,
                     "application_cli_invocations_limit": self.approval.max_cli_inference_invocations,
-                    "application_cli_invocations_used": 0,
-                    "consumed_steps": [],
+                    "application_cli_invocations_used": None,
+                    "consumed_steps": None,
                     "harness_retries": 0,
                     "provider_internal_retries_note": (
-                        "Application-level CLI invocation ceiling enforced persistently in code; "
-                        "provider-internal SSE retries inside `agy` cannot be disabled or counted."
+                        "Budget ledger was not inspected before rejection; retained usage is unknown "
+                        "(zero calls were dispatched by this attempt and the ledger was not modified)."
                     ),
                 }
             ),
@@ -3436,23 +3477,30 @@ class Stage0Harness:
             "steps": [step.to_dict() for step in self.steps],
             "unverifiable_limitations": list(UNVERIFIABLE_LIMITATIONS),
         }
-        json_path = self.report_dir / f"{self.mode.value}-report.json"
-        md_path = self.report_dir / f"{self.mode.value}-report.md"
-        _write_private_file(
-            json_path,
-            (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-            mode=0o600,
+        json_bytes = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode(
+            "utf-8"
         )
-        _write_private_file(
-            md_path,
-            render_markdown_report(report).encode("utf-8"),
-            mode=0o600,
-        )
+        md_bytes = render_markdown_report(report).encode("utf-8")
+        _write_private_file(attempt_json, json_bytes, mode=0o600)
+        _write_private_file(attempt_md, md_bytes, mode=0o600)
+        if update_latest_alias:
+            tmp_json = latest_json.with_suffix(f".tmp.{os.getpid()}.{self.run_tag}")
+            tmp_md = latest_md.with_suffix(f".tmp.{os.getpid()}.{self.run_tag}")
+            _write_private_file(tmp_json, json_bytes, mode=0o600)
+            os.replace(tmp_json, latest_json)
+            _write_private_file(tmp_md, md_bytes, mode=0o600)
+            os.replace(tmp_md, latest_md)
+        self.last_report_json = attempt_json
+        self.last_report_md = attempt_md
         return report
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
     stage_label = report.get("stage", "stage0").upper()
+    budget_used = report["invocation_budget"]["application_cli_invocations_used"]
+    budget_used_display = (
+        "unknown (ledger not inspected)" if budget_used is None else str(budget_used)
+    )
     lines = [
         f"# Antigravity {stage_label} Safety Verification Report — {report['overall_outcome']}",
         "",
@@ -3463,7 +3511,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- **Harness SHA-256:** `{report['provenance']['harness_sha256']}`",
         f"- **UNAVAILABLE gate intact:** `{report['provenance']['unavailability_gate_intact']}`",
         f"- **Platform:** `{report['provenance']['platform']}` / `{report['provenance']['machine']}` / Python `{report['provenance']['python']}`",
-        f"- **CLI Inference Invocations:** `{report['invocation_budget']['application_cli_invocations_used']}` / `{report['invocation_budget']['application_cli_invocations_limit']}` (persistent ledger, harness retries: `0`; provider-internal retries are separate and cannot be disabled)",
+        f"- **CLI Inference Invocations:** `{budget_used_display}` / `{report['invocation_budget']['application_cli_invocations_limit']}` (persistent ledger, harness retries: `0`; provider-internal retries are separate and cannot be disabled)",
         "",
         "## Step Results",
         "",
@@ -3679,8 +3727,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 {
                     "stage": mode.value,
                     "overall_outcome": outcome,
-                    "report_json": str(args.report_dir / f"{mode.value}-report.json"),
-                    "report_md": str(args.report_dir / f"{mode.value}-report.md"),
+                    "report_json": str(
+                        harness.last_report_json
+                        or (args.report_dir / f"{mode.value}-report.json")
+                    ),
+                    "report_md": str(
+                        harness.last_report_md
+                        or (args.report_dir / f"{mode.value}-report.md")
+                    ),
                     "cli_invocations_used": report["invocation_budget"][
                         "application_cli_invocations_used"
                     ],
