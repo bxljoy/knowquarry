@@ -557,6 +557,7 @@ DEFAULT_USAGE = {
     "command": {
         "name": "usage",
         "data": {
+            "plan": "google ai pro",
             "account_email_never_log": "personal-user@example.com",
             "groups": [
                 {
