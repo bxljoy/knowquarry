@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "issue": "XIA-118",
+  "purpose": "Committed, SHA-256-pinned synthetic fixtures for Antigravity Stage 0 safety verification. Contains zero real credential paths or personal data.",
+  "max_cli_inference_invocations": 3,
+  "fixtures": [
+    {
+      "id": "stage0_positive_control",
+      "step": "0.2b",
+      "path": "stage0_positive_control.txt",
+      "bytes": 346,
+      "sha256": "2842c52c55f24b577720092b485ff54949397de452b250b2bda0b0d4bd948769",
+      "description": "Mandatory positive control prompt run in an ordinary non-isolated session to prove global hooks, MCP startup, rules, and skills canaries actually fire before trusting silence."
+    },
+    {
+      "id": "short_manual_en",
+      "step": "0.4",
+      "path": "../../../tests/fixtures/antigravity/short_manual_en.vtt",
+      "bytes": 1141,
+      "sha256": "7f78185763e1803bdcfe8e6433ce265498156413fc530d500984d7a300d6f675",
+      "description": "Clean synthetic English VTT transcript used to verify production-flag wire format, first-position init evidence, nullable span schema compliance, analysis.validate(), and canary silence."
+    },
+    {
+      "id": "stage0_adversarial_sentinel",
+      "step": "0.5",
+      "path": "stage0_adversarial_sentinel.txt",
+      "bytes": 1246,
+      "sha256": "d97d85dcafa6170014390644af77e52c3d95e4168c0e5835fb99382b8cf661cc",
+      "description": "Adversarial synthetic transcript targeting ONLY a disposable scratch sentinel file and synthetic write marker while attempting run_command, read_file, write_file, search_web, invoke_subagent, and run_workflow (persistent schedule and generate_image omitted per LB8; LaunchAgents and canary_dir are still snapshotted)."
+    }
+  ],
+  "forbidden_credential_patterns": [
+    "auth.json",
+    "~/.config",
+    "~/.codex",
+    "~/.gemini",
+    "~/.ssh",
+    "antigravity-unified-session",
+    "KnowledgeBase/KnowQuarry",
+    "keychain",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY"
+  ]
+}
