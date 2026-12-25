@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-DEFAULT_VERSION = "1.6.2"
+DEFAULT_VERSION = "1.6.3"
 DEFAULT_LOGIN_STATUS = "Signed in as person@example.com (Google OAuth)."
 ALLOWLISTED_WORK_FILES = frozenset({".agents/agents/knowquarry-no-tools.md"})
 
@@ -31,12 +31,17 @@ DEFAULT_MODELS = (
     "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)"
 )
 
-# Synthetic offline usage fixture. Includes `"plan": "personal"` as a placeholder for
-# positive personal-plan identification; exact real-CLI field names must be observed
-# during Stage 0 (XIA-118 / XIA-120 L4).
+# Offline usage fixture with every field path of the real `agy 1.6.3` `stage0a-002` reply
+# (quota groups/buckets without a plan field; ADR 0009 2026-12-25 amendment). Values are
+# synthetic. The archived report masks three top-level names; `conversation_id`,
+# `duration_seconds` and `response` are inferred from their order, types and Google's
+# documented JSON envelope.
 DEFAULT_USAGE = {
+    "conversation_id": "usage-conversation",
+    "duration_seconds": 0,
     "status": "SUCCESS",
     "num_turns": 0,
+    "response": "",
     "usage": {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -47,22 +52,46 @@ DEFAULT_USAGE = {
     "command": {
         "name": "usage",
         "data": {
-            "plan": "personal",
+            "description": "Model quota usage",
             "groups": [
                 {
                     "name": "Gemini Models",
                     "description": "Shared quota for Gemini models",
                     "buckets": [
-                        {"id": "gemini-5h", "remaining_fraction": 1.0},
-                        {"id": "gemini-weekly", "remaining_fraction": 1.0},
+                        {
+                            "id": "gemini-5h",
+                            "name": "5-hour limit",
+                            "description": "Refreshes every 5 hours",
+                            "remaining_fraction": 0.92,
+                            "reset_time": "2026-12-25T20:00:00Z",
+                            "window": "5h",
+                        },
+                        {
+                            "id": "gemini-weekly",
+                            "name": "Weekly limit",
+                            "description": "Refreshes every week",
+                            "remaining_fraction": 0.95,
+                            "reset_time": "2027-01-01T00:00:00Z",
+                            "window": "7d",
+                        },
                     ],
                 },
                 {
                     "name": "Claude and GPT models",
                     "description": "Shared quota for third-party models",
                     "buckets": [
-                        {"id": "3p-5h", "remaining_fraction": 1.0},
-                        {"id": "3p-weekly", "remaining_fraction": 1.0},
+                        {
+                            "id": "3p-5h",
+                            "name": "5-hour limit",
+                            "remaining_fraction": 1,
+                            "window": "5h",
+                        },
+                        {
+                            "id": "3p-weekly",
+                            "name": "Weekly limit",
+                            "remaining_fraction": 1,
+                            "window": "7d",
+                        },
                     ],
                 },
             ],

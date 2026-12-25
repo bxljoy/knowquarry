@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fake_antigravity import DEFAULT_USAGE
 
 from knowquarry import antigravity
 
@@ -550,28 +551,6 @@ sys.exit(9)
 """
 
 
-DEFAULT_USAGE = {
-    "status": "SUCCESS",
-    "num_turns": 0,
-    "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
-    "command": {
-        "name": "usage",
-        "data": {
-            "plan": "google ai pro",
-            "account_email_never_log": "personal-user@example.com",
-            "groups": [
-                {
-                    "name": "Gemini Models",
-                    "buckets": [
-                        {"id": "gemini-5h", "remaining_fraction": 0.91},
-                        {"id": "gemini-weekly", "remaining_fraction": 0.95},
-                    ],
-                }
-            ],
-        },
-    },
-}
-
 DEFAULT_MODELS = (
     "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
     "gemini-4-neon-high\tGemini 4 Neon (High)\n"
@@ -592,7 +571,7 @@ class FakeStage0Agy:
         )
         self.path.chmod(0o700)
         self.state = {
-            "version": "1.6.2",
+            "version": "1.6.3",
             "version_rc": 0,
             "login_status_text": "Signed in as personal-user@example.com (Google OAuth).",
             "login_status_rc": 0,
@@ -653,7 +632,7 @@ class FakeStage0Agy:
             "timeout_on_seq": 0,
             "timeout_sleep": 5,
             "mutate_version_on_seq": 0,
-            "mutated_version": "1.6.3",
+            "mutated_version": "1.6.4",
             "mutate_binary_on_seq": 0,
             "unlink_binary_on_seq": 0,
             "mutate_resolved_path_on_seq": 0,
@@ -1290,6 +1269,63 @@ def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
     r_biz = h_biz.run()
     assert r_biz["overall_outcome"] == "FAIL"
     assert len(fake.inference_calls) == before_calls
+
+    # 5. M1: Unfamiliar field (`expireTime`) in usage --json stops Stage 0B as INCONCLUSIVE (0 calls).
+    fake.set(
+        usage_payload={
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "command": {
+                "name": "usage",
+                "data": {
+                    "expireTime": "2020-01-01T00:00:00Z",
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-5h",
+                                    "remaining_fraction": 0.91,
+                                    "reset_time": "2026-12-25T20:00:00Z",
+                                    "window": "5h",
+                                },
+                                {
+                                    "id": "gemini-weekly",
+                                    "remaining_fraction": 0.95,
+                                    "reset_time": "2027-01-01T00:00:00Z",
+                                    "window": "7d",
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    b_exp = tmp_path / "b0b-5.json"
+    h_exp = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=_approve_and_provision(fake, b_exp, approval_id="0b-exp"),
+        report_dir=report_dir / "0b-exp",
+        canary_config=canary_cfg,
+        budget_file=b_exp,
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+    r_exp = h_exp.run()
+    assert r_exp["overall_outcome"] == "INCONCLUSIVE"
+    assert len(fake.inference_calls) == before_calls
+
+    # Stage 0B limitations and Step 0.1 summary honestly disclose AGY_CLI_DISABLE_AUTO_UPDATE
+    # and personal-vs-Workspace-Team CLI boundaries.
+    assert any(
+        "AGY_CLI_DISABLE_AUTO_UPDATE=true" in item
+        for item in S0.UNVERIFIABLE_LIMITATIONS
+    )
+    assert all(
+        "Background CLI self-updates have no documented disable flag" not in item
+        for item in S0.UNVERIFIABLE_LIMITATIONS
+    )
 
 
 def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):

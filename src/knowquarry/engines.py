@@ -100,17 +100,22 @@ ENGINES = {
         billing="Your Google AI plan and its limits",
         terms=(
             "This uses your Google Account login and Antigravity plan limits, not API-key "
-            "billing. If AI credit overages are enabled in your Google account or Antigravity "
-            "settings, Antigravity may use AI credits after the plan limit. KnowQuarry never "
-            "retries or switches engines automatically, though the Antigravity CLI may retry "
-            "transient requests internally and update itself in the background. Antigravity "
-            "saves each run locally in its CLI conversation history (not ephemeral)."
+            "billing. The Antigravity CLI cannot prove that your sign-in is a personal "
+            "Google AI plan rather than a Workspace Team seat; KnowQuarry relies on your "
+            "confirmation plus negative-signal filtering. If AI credit overages are enabled "
+            "in your Google account or Antigravity settings, Antigravity may use AI credits "
+            "after the plan limit. KnowQuarry never retries or switches engines automatically, "
+            "though the Antigravity CLI may retry transient requests internally and update "
+            "itself in the background. Antigravity saves each run locally in its CLI "
+            "conversation history (not ephemeral)."
         ),
         models=(),
         default_model="",
         disclosure=(
             "Analyses you start will send that transcript to Google through your Antigravity "
-            "CLI account. You'll be asked before each one. Your Google AI plan's usage limits "
+            "CLI account. You'll be asked before each one. The Antigravity CLI cannot prove "
+            "personal Google AI plan vs. Workspace Team billing, so KnowQuarry relies on your "
+            "confirmation plus negative-signal filtering. Your Google AI plan's usage limits "
             "apply, AI credit overages may apply if enabled in your account, KnowQuarry never "
             "retries automatically (though the Antigravity CLI may retry internally and "
             "self-update), and Antigravity saves each run locally in its CLI conversation "
@@ -182,7 +187,8 @@ CLAUDE = {
 }
 ANTIGRAVITY = {
     "google_ai_plan": Readiness(
-        True, "Antigravity is signed in with your Google AI plan."
+        True,
+        "Antigravity is signed in with Google. The CLI can't confirm that this is a personal plan.",
     ),
     "signed_out": Readiness(
         False,

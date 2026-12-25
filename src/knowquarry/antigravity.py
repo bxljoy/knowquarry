@@ -21,15 +21,18 @@ Important safety and honesty boundaries (ADR 0009):
   (`VERIFIED_VERSIONS`), checks executable/version stability before and after execution,
   and never retries or falls back itself.
 - Exact Google AI Pro vs. Ultra tier identification is not required and never claimed.
-  Because Workspace Gemini Team accounts can share the same 5-hour and weekly Gemini
-  quota buckets, quota buckets alone and subscription upgrade/marketing text never
-  establish personal billing: ambiguous or unclassified usage replies fail closed, and
-  the final evidence-backed billing rule is deferred until Stage 0A (0-inference
-  diagnostics) observes real `agy usage --json` output.
+  Under the 2026-12-25 personal-use amendment to ADR 0009 (XIA-120), `agy 1.6.3`
+  `usage --json` (`stage0a-002`) does not expose a plan field; for personal use,
+  KnowQuarry accepts `google_ai_plan` on Google OAuth sign-in plus `"Gemini Models"`
+  with both `gemini-weekly` and `gemini-5h` buckets when zero disqualifying signals
+  or expired/inactive plan indicators appear anywhere in the envelope. This relies on
+  maintainer personal-account confirmation plus negative filtering and does NOT prove
+  personal vs. Workspace Team billing from CLI output alone.
 """
 
 import hashlib
 import json
+import math
 import os
 import re
 import selectors
@@ -38,6 +41,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 from time import monotonic
 
@@ -64,11 +68,12 @@ LABEL = "Antigravity"
 # Part of every stored note's identity. Set a new value, such as "antigravity/2",
 # when a change could alter a successful result. See tests/test_identity.py.
 IDENTITY = "antigravity/1"
-# Exact CLI versions explicitly approved after Stage 0 verification (XIA-120 L3).
+# Exact CLI version targeted for Stage 0B verification (XIA-120 / 2026-12-25 amendment).
+# Stage 0A (`stage0a-002`) observed `agy 1.6.3`; Stage 0B has NOT passed yet and
+# UNAVAILABLE remains active until Stage 0B verifies this exact version on real `agy`.
 # Never accept a wildcard range like 1.6.x or prerelease/build suffixes: unverified
-# releases must fail closed until reviewed. UNAVAILABLE remains active until Stage 0
-# verifies this exact version against the real `agy` binary.
-VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.2",)
+# releases must fail closed until reviewed.
+VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.3",)
 EXACT_VERSION = re.compile(r"^(\d+\.\d+\.\d+)$")
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
@@ -144,18 +149,8 @@ ALLOWED_RESULT_KEYS = frozenset(
 )
 TOOL_KEY_FRAGMENTS = ("tool", "subagent", "function_call", "functioncall")
 
-# Provisional offline allowlist for active personal-plan values. Generic product names
-# (such as "Google AI") and upgrade/marketing offers are excluded; the final exact field
-# path and accepted values are deferred until Stage 0A observes real `agy usage --json`.
-ACTIVE_PLAN_KEYS = frozenset(
-    {
-        "plan",
-        "plan_tier",
-        "plan_type",
-        "account_type",
-        "subscription_type",
-    }
-)
+# Allowlist of eligible personal-plan values when a plan metadata field is present.
+# Generic product names (such as "Google AI") and Free/Plus tiers are excluded.
 PERSONAL_PLAN_VALUES = frozenset(
     {
         "personal",
@@ -169,6 +164,103 @@ PERSONAL_PLAN_VALUES = frozenset(
         "google one ai ultra",
     }
 )
+ACTIVE_BOOL_KEYS = frozenset(
+    {
+        "active",
+        "isactive",
+        "planactive",
+        "isplanactive",
+        "subscriptionactive",
+        "issubscriptionactive",
+        "accountactive",
+        "entitlementactive",
+        "enabled",
+        "isenabled",
+        "valid",
+        "isvalid",
+    }
+)
+INACTIVE_BOOL_KEYS = frozenset(
+    {
+        "expired",
+        "isexpired",
+        "planexpired",
+        "subscriptionexpired",
+        "inactive",
+        "isinactive",
+        "canceled",
+        "cancelled",
+        "iscanceled",
+        "iscancelled",
+        "suspended",
+        "issuspended",
+        "revoked",
+        "isrevoked",
+        "disabled",
+        "isdisabled",
+        "terminated",
+        "isterminated",
+        "pastdue",
+        "ispastdue",
+    }
+)
+INACTIVE_TIMESTAMP_KEYS = frozenset(
+    {
+        "canceledat",
+        "cancelledat",
+        "expiredat",
+        "endedat",
+        "revokedat",
+        "suspendedat",
+        "terminatedat",
+    }
+)
+PLAN_STATUS_KEYS = frozenset(
+    {
+        "status",
+        "state",
+        "planstatus",
+        "planstate",
+        "subscriptionstatus",
+        "subscriptionstate",
+        "accountstatus",
+        "accountstate",
+        "billingstatus",
+        "billingstate",
+        "entitlementstatus",
+        "entitlementstate",
+        "membershipstatus",
+        "membershipstate",
+    }
+)
+ACTIVE_STATUS_VALUES = frozenset(
+    {
+        "active",
+        "subscription_state_active",
+        "status_active",
+        "plan_active",
+        "enabled",
+        "valid",
+        "ok",
+    }
+)
+PLAN_EXPIRY_KEYS = frozenset(
+    {
+        "expiresat",
+        "expiration",
+        "expirationdate",
+        "expirationtime",
+        "expiry",
+        "expirydate",
+        "validuntil",
+        "validto",
+        "enddate",
+        "endsat",
+        "planexpiresat",
+        "subscriptionexpiresat",
+    }
+)
+ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DISABLED_FLAG_VALUES = frozenset({"", "false", "off", "disabled", "none", "no", "0"})
 ENABLED_FLAG_VALUES = frozenset({"true", "on", "enabled", "yes", "1"})
 UPGRADE_OR_MARKETING_FRAGMENTS = (
@@ -253,6 +345,128 @@ API_OR_CLOUD_KEY_FRAGMENTS = (
     "googlecloud",
     "cloudbilling",
 )
+
+# Strict structural allowlists for the observed `agy 1.6.3` `usage --json` envelope
+# (`stage0a-002`) and documented quota/stats fields. Any unfamiliar key anywhere in
+# the envelope fails closed as `unknown` (unless a higher-severity `api_or_cloud` or
+# `other_plan` signal is present).
+USAGE_ROOT_KEYS = frozenset(
+    {
+        "status",
+        "conversation_id",
+        "conversationId",
+        "duration_seconds",
+        "durationSeconds",
+        "response",
+        "num_turns",
+        "numTurns",
+        "usage",
+        "stats",
+        "command",
+        "timestamp",
+        "version",
+    }
+)
+USAGE_STATS_KEYS = frozenset(
+    {
+        "input_tokens",
+        "inputTokens",
+        "output_tokens",
+        "outputTokens",
+        "thinking_tokens",
+        "thinkingTokens",
+        "cache_read_tokens",
+        "cacheReadTokens",
+        "cache_creation_tokens",
+        "cacheCreationTokens",
+        "cached_tokens",
+        "cachedTokens",
+        "reasoning_tokens",
+        "reasoningTokens",
+        "prompt_tokens",
+        "promptTokens",
+        "completion_tokens",
+        "completionTokens",
+        "total_tokens",
+        "totalTokens",
+        "duration_seconds",
+        "durationSeconds",
+        "num_turns",
+        "numTurns",
+    }
+)
+USAGE_COMMAND_KEYS = frozenset({"name", "data"})
+USAGE_DATA_KEYS = frozenset({"description", "groups", "quota_groups", "quotaGroups"})
+USAGE_GROUP_KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "label",
+        "title",
+        "display_name",
+        "displayName",
+        "description",
+        "models",
+        "family",
+        "category",
+        "buckets",
+        "quotas",
+        "windows",
+        "limits",
+        "items",
+    }
+)
+USAGE_BUCKET_KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "bucket",
+        "key",
+        "pool",
+        "label",
+        "title",
+        "display_name",
+        "displayName",
+        "description",
+        "window",
+        "period",
+        "interval",
+        "remaining",
+        "remaining_fraction",
+        "remainingFraction",
+        "used",
+        "used_fraction",
+        "usedFraction",
+        "percentage",
+        "percent_used",
+        "percentUsed",
+        "total",
+        "limit",
+        "unit",
+        "units",
+        "reset_time",
+        "resetTime",
+        "resets_at",
+        "resetsAt",
+        "next_reset",
+        "nextReset",
+        "updated_at",
+        "updatedAt",
+    }
+)
+USAGE_CONTEXT_KEYS = {
+    "root": USAGE_ROOT_KEYS,
+    "stats": USAGE_STATS_KEYS,
+    "command": USAGE_COMMAND_KEYS,
+    "data": USAGE_DATA_KEYS,
+    "group": USAGE_GROUP_KEYS,
+    "bucket": USAGE_BUCKET_KEYS,
+}
+_USAGE_PROBLEM_PRIORITY = {
+    "api_or_cloud": 3,
+    "other_plan": 2,
+    "unknown": 1,
+}
 
 # Fail-closed gate: MUST stay non-empty in XIA-109 until XIA-112 safety validation passes
 # and the maintainer explicitly authorizes clearing it.
@@ -512,6 +726,7 @@ def environment_for(executable: str, root: Path) -> dict[str, str]:
         "NO_COLOR": "1",
         "AGY_CLI_GRAPHICS": "off",
         "AGY_CLI_OSC94": "off",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
     }
     passthrough = ("USER", "LOGNAME")
     if sys.platform.startswith("linux"):
@@ -748,13 +963,88 @@ def _is_enabled_value(value) -> bool:
     return isinstance(value, str) and value.strip().lower() in ENABLED_FLAG_VALUES
 
 
-def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
-    """Recursively reject API/cloud, non-personal, overage, domain, or contradictory fields.
+def _is_past_or_invalid_expiry(value) -> bool:
+    """True when an expiry date/timestamp is in the past, now, or cannot be parsed safely."""
+    now = datetime.now(UTC)
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        try:
+            numeric = float(value)
+        except (OverflowError, ValueError, OSError):
+            return True
+        if not math.isfinite(numeric):
+            return True
+        ts = numeric / 1000.0 if abs(numeric) > 1e12 else numeric
+        try:
+            datetime.fromtimestamp(ts, tz=UTC)
+        except (OverflowError, ValueError, OSError):
+            return True
+        return ts <= now.timestamp()
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return False
+        if ISO_DATE_ONLY_RE.fullmatch(cleaned):
+            try:
+                parsed_date = date.fromisoformat(cleaned)
+            except (OverflowError, ValueError, OSError):
+                return True
+            return parsed_date < now.date()
+        try:
+            parsed_dt = datetime.fromisoformat(cleaned)
+        except (OverflowError, ValueError, OSError):
+            return True
+        if parsed_dt.tzinfo is None:
+            parsed_dt = parsed_dt.replace(tzinfo=UTC)
+        return parsed_dt <= now
+    return True
 
-    This scanner performs negative/contradiction checks only and NEVER infers a positive
-    personal plan from nested objects, quota groups, or upgrade/marketing offers.
+
+def _more_severe_usage_problem(
+    current: str | None, candidate: str | None
+) -> str | None:
+    if candidate is None:
+        return current
+    if current is None:
+        return candidate
+    if _USAGE_PROBLEM_PRIORITY.get(candidate, 0) > _USAGE_PROBLEM_PRIORITY.get(
+        current, 0
+    ):
+        return candidate
+    return current
+
+
+def _usage_child_context(parent_context: str, key: str) -> str:
+    if parent_context == "root":
+        if key in ("usage", "stats"):
+            return "stats"
+        if key == "command":
+            return "command"
+        return "scalar"
+    if parent_context == "command":
+        if key == "data":
+            return "data"
+        return "scalar"
+    if parent_context == "data":
+        if key in ("groups", "quota_groups", "quotaGroups"):
+            return "group"
+        return "scalar"
+    if parent_context == "group":
+        if key in ("buckets", "quotas", "windows", "limits", "items"):
+            return "bucket"
+        return "scalar"
+    return "scalar"
+
+
+def _inspect_usage_entry(key_name: str, value, *, parent_context: str) -> str | None:
+    """Validate one key/value entry in a `usage --json` object.
+
+    Preserves high-severity classifications (`api_or_cloud` > `other_plan` > `unknown`)
+    and fails closed as `unknown` for any key outside the strict known-field allowlist.
     """
     norm_key = _normalize_key(key_name)
+    is_root_status = parent_context == "root" and key_name == "status"
     is_api_key = bool(norm_key) and any(
         frag in norm_key for frag in API_OR_CLOUD_KEY_FRAGMENTS
     )
@@ -765,64 +1055,93 @@ def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
         norm_key in FORBIDDEN_SWITCH_EXACT_KEYS
         or any(frag in norm_key for frag in FORBIDDEN_SWITCH_FRAGMENTS)
     )
+    is_active_bool_key = norm_key in ACTIVE_BOOL_KEYS
+    is_inactive_flag_key = (
+        norm_key in INACTIVE_BOOL_KEYS or norm_key in INACTIVE_TIMESTAMP_KEYS
+    )
+    is_status_key = norm_key in PLAN_STATUS_KEYS and not is_root_status
+    is_expiry_key = norm_key in PLAN_EXPIRY_KEYS
     is_plan_key = (
         bool(norm_key)
         and not is_upgrade_key
+        and not is_active_bool_key
+        and not is_inactive_flag_key
+        and not is_status_key
+        and not is_expiry_key
         and (
             norm_key in PLAN_METADATA_KEYS
             or any(frag in norm_key for frag in PLAN_KEY_FRAGMENTS)
         )
     )
 
-    if is_api_key and not _is_disabled_value(value):
-        return "api_or_cloud"
+    if is_api_key:
+        if not _is_disabled_value(value):
+            return "api_or_cloud"
+        return None if parent_context == "data" else "unknown"
 
     if is_switch_key:
         if "disabled" in norm_key:
             # Double-negative key such as `overages_disabled: false` means overages are ON.
             if value is None or _is_enabled_value(value):
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
                 return "api_or_cloud"
             if value.strip().lower() in DISABLED_FLAG_VALUES:
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if _is_disabled_value(value):
-            return None
+            return None if parent_context == "data" else "unknown"
         if isinstance(value, (dict, list)):
-            nested_problem = _inspect_usage_value(value)
+            nested_problem = _inspect_usage_value(value, context="scalar")
             if nested_problem == "api_or_cloud":
                 return "api_or_cloud"
         return "other_plan"
 
     if is_upgrade_key:
-        # Upgrade offers / marketing containers never grant personal-plan status;
-        # still scan inside them for explicit API/cloud or business/team signals.
+        # Upgrade offers / marketing containers never grant personal-plan status and are
+        # not part of the known `agy 1.6.3` shape: escalate API/business signals, else fail closed.
+        nested_problem = _inspect_usage_value(value, context="scalar")
+        return _more_severe_usage_problem("unknown", nested_problem)
+
+    if is_active_bool_key:
+        if _is_enabled_value(value):
+            return None if parent_context == "data" else "unknown"
+        return "unknown"
+
+    if is_inactive_flag_key:
+        if _is_disabled_value(value):
+            return None if parent_context == "data" else "unknown"
+        return "unknown"
+
+    if is_status_key:
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
                 return "api_or_cloud"
             if OTHER_PLAN_USAGE.search(value):
                 return "other_plan"
-            return None
+            cleaned = " ".join(value.strip().lower().split())
+            if cleaned in ACTIVE_STATUS_VALUES and parent_context == "data":
+                return None
+            return "unknown"
         if isinstance(value, dict):
-            for sub_key, sub_val in value.items():
-                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if nested_problem is not None:
-                    return nested_problem
-            return None
-        if isinstance(value, list):
-            for item in value:
-                nested_problem = _inspect_usage_value(item)
-                if nested_problem is not None:
-                    return nested_problem
-            return None
-        return None
+            nested_problem = _inspect_usage_value(value, context="scalar")
+            if nested_problem == "api_or_cloud":
+                return "api_or_cloud"
+            return "unknown"
+        return "unknown"
+
+    if is_expiry_key:
+        if value is None:
+            return None if parent_context == "data" else "unknown"
+        if _is_past_or_invalid_expiry(value):
+            return "unknown"
+        return None if parent_context == "data" else "unknown"
 
     if is_plan_key:
         if value is None:
-            return None
+            return None if parent_context == "data" else "unknown"
         if isinstance(value, str):
             if API_OR_CLOUD_STATUS.search(value):
                 return "api_or_cloud"
@@ -830,18 +1149,35 @@ def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
                 return "other_plan"
             cleaned = " ".join(value.strip().lower().split())
             if not cleaned:
-                return None
+                return None if parent_context == "data" else "unknown"
             if cleaned in PERSONAL_PLAN_VALUES:
-                return None
+                return None if parent_context == "data" else "unknown"
             return "other_plan"
         if isinstance(value, dict):
-            for sub_key, sub_val in value.items():
-                nested_problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-                if nested_problem == "api_or_cloud":
-                    return "api_or_cloud"
+            nested_problem = _inspect_usage_value(value, context="scalar")
+            if nested_problem == "api_or_cloud":
+                return "api_or_cloud"
             return "other_plan"
         return "other_plan"
 
+    # Strict known-field allowlist check for structural keys in this context.
+    allowed_keys = USAGE_CONTEXT_KEYS.get(parent_context, frozenset())
+    if key_name not in allowed_keys:
+        nested_problem = _inspect_usage_value(value, context="scalar")
+        return _more_severe_usage_problem("unknown", nested_problem)
+
+    child_context = _usage_child_context(parent_context, key_name)
+    return _inspect_usage_value(value, context=child_context)
+
+
+def _inspect_usage_value(value, *, context: str = "root") -> str | None:
+    """Recursively reject API/cloud, non-personal, overage, domain, inactive, or unfamiliar fields.
+
+    Enforces a strict per-context known-field allowlist for the observed `agy 1.6.3`
+    `usage --json` shape plus explicitly handled personal-plan/status/expiry keys.
+    Any unfamiliar key anywhere in the envelope fails closed as `unknown` (while
+    preserving higher-severity `api_or_cloud` and `other_plan` classifications).
+    """
     if isinstance(value, str):
         if API_OR_CLOUD_STATUS.search(value):
             return "api_or_cloud"
@@ -850,36 +1186,26 @@ def _inspect_usage_value(value, *, key_name: str = "") -> str | None:
         return None
 
     if isinstance(value, dict):
+        worst: str | None = None
         for sub_key, sub_val in value.items():
-            problem = _inspect_usage_value(sub_val, key_name=str(sub_key))
-            if problem is not None:
-                return problem
-        return None
+            problem = _inspect_usage_entry(
+                str(sub_key), sub_val, parent_context=context
+            )
+            worst = _more_severe_usage_problem(worst, problem)
+            if worst == "api_or_cloud":
+                return worst
+        return worst
 
     if isinstance(value, list):
+        worst: str | None = None
         for item in value:
-            problem = _inspect_usage_value(item)
-            if problem is not None:
-                return problem
-        return None
+            problem = _inspect_usage_value(item, context=context)
+            worst = _more_severe_usage_problem(worst, problem)
+            if worst == "api_or_cloud":
+                return worst
+        return worst
 
     return None
-
-
-def _has_active_personal_plan(data: dict) -> bool:
-    """True only when `command.data` directly carries an exact active personal-plan key.
-
-    Never reads nested objects, quota groups, upgrade offers, or marketing text.
-    The final exact path and values will be locked after Stage 0A observes real output.
-    """
-    for key in ACTIVE_PLAN_KEYS:
-        value = data.get(key)
-        if not isinstance(value, str):
-            continue
-        cleaned = " ".join(value.strip().lower().split())
-        if cleaned in PERSONAL_PLAN_VALUES:
-            return True
-    return False
 
 
 def _group_name(group: dict) -> str:
@@ -919,24 +1245,33 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
     data = command.get("data")
     if not isinstance(data, dict):
         return "unknown"
-    groups = data.get("groups")
+    group_keys = [
+        key for key in ("groups", "quota_groups", "quotaGroups") if key in data
+    ]
+    if len(group_keys) != 1:
+        return "unknown"
+    groups = data.get(group_keys[0])
     if not isinstance(groups, list):
         return "unknown"
-    # Inspect the ENTIRE envelope (not only `command.data`) so top-level or command-level
-    # managed/workspace/team/domain/overage/billing fields cannot evade validation.
-    if problem := _inspect_usage_value(envelope):
+    # Inspect the ENTIRE envelope (not only `command.data`) against strict per-context
+    # known-field allowlists and disqualifying/inactive rules so unfamiliar, managed,
+    # workspace/team, domain, overage/billing, or expired/inactive fields cannot evade validation.
+    if problem := _inspect_usage_value(envelope, context="root"):
         return problem
-    has_personal_plan = _has_active_personal_plan(data)
     for group in groups:
         if not isinstance(group, dict):
             continue
         if _group_name(group).lower() == "gemini models":
             buckets = _extract_bucket_ids(group)
             if "gemini-weekly" in buckets and "gemini-5h" in buckets:
-                # Quota buckets alone (and upgrade/marketing text) do NOT distinguish
-                # personal plans from Workspace Gemini Team accounts; require an active
-                # personal-plan field at `command.data` (final rule deferred to Stage 0A).
-                return "google_ai_plan" if has_personal_plan else "unknown"
+                # Personal-use billing policy (ADR 0009 2026-12-25 amendment, XIA-120):
+                # `agy 1.6.3` (`stage0a-002`) omits any plan field from `usage --json`.
+                # Accept `google_ai_plan` when Google OAuth + both Gemini quota buckets
+                # are present and zero disqualifying or inactive/expired signals appear
+                # anywhere in the envelope. This relies on maintainer personal-account
+                # confirmation plus negative filtering and does not prove personal vs.
+                # Workspace Team billing from CLI output alone.
+                return "google_ai_plan"
             if "gemini-weekly" in buckets:
                 return "other_plan"
             return "unknown"

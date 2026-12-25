@@ -1290,6 +1290,8 @@ def _agy_usage_with(groups, **extra):
                 "command": {
                     "name": "usage",
                     "data": {
+                        "plan": "Google AI Ultra",
+                        "state": "SUBSCRIPTION_STATE_EXPIRED",
                         "groups": DEFAULT_USAGE["command"]["data"]["groups"],
                     },
                 },

@@ -51,7 +51,7 @@ DEFAULT_CATALOG = {
 }
 READY_FACTS = {
     "installed": True,
-    "version": "1.6.2",
+    "version": "1.6.3",
     "supported": True,
     "login": "google_ai_plan",
     "unused_key": False,
@@ -478,12 +478,12 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "google_ai_plan",
             },
             False,
-            ("verified list", "1.6.2", "ADR 0009"),
+            ("verified list", "1.6.3", "ADR 0009"),
         ),
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "signed_out",
             },
@@ -493,7 +493,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "api_or_cloud",
             },
@@ -508,7 +508,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "other_plan",
             },
@@ -518,7 +518,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "unknown",
             },
@@ -528,25 +528,27 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "google_ai_plan",
                 "unused_key": False,
             },
             True,
-            ("signed in with your Google AI plan",),
+            (
+                "signed in with Google. The CLI can't confirm that this is a personal plan.",
+            ),
         ),
         (
             {
                 "installed": True,
-                "version": "1.6.2",
+                "version": "1.6.3",
                 "supported": True,
                 "login": "google_ai_plan",
                 "unused_key": True,
             },
             True,
             (
-                "signed in with your Google AI plan",
+                "signed in with Google. The CLI can't confirm that this is a personal plan.",
                 "Gemini/Google API key in your environment is not used",
             ),
         ),
@@ -568,6 +570,8 @@ def test_mandatory_disclosures_and_forbidden_claims():
     assert "Google via Antigravity" in combined
     assert "Google Account login" in combined
     assert "not API-key billing" in engine.terms
+    assert "Workspace Team" in engine.terms and "cannot prove" in engine.terms
+    assert "Workspace Team" in engine.disclosure and "cannot prove" in engine.disclosure
     assert (
         "AI credit overages" in engine.terms
         and "AI credit overages" in engine.disclosure
@@ -661,7 +665,10 @@ def test_setup_preselects_single_ready_antigravity_and_saves_defaults(
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
         assert pressed(app) == "antigravity"
-        assert "signed in with your Google AI plan" in text(app, "#engine-status")
+        assert (
+            "signed in with Google. The CLI can't confirm that this is a personal plan."
+            in text(app, "#engine-status")
+        )
         assert not app.screen.query_one("#sign-in").display
         await next_step(app, pilot)
         await settled(app, pilot)
@@ -782,7 +789,10 @@ def test_setup_explicit_agy_login_sign_in_flow(tmp_path, monkeypatch):
         button.press()
         await settled(app, pilot)
         assert pressed(app) == "antigravity" and not button.display
-        assert "signed in with your Google AI plan" in text(app, "#engine-status")
+        assert (
+            "signed in with Google. The CLI can't confirm that this is a personal plan."
+            in text(app, "#engine-status")
+        )
         await next_step(app, pilot)
         await settled(app, pilot)
         assert app.screen.query_one("#model-choice", Select).value == NEON
@@ -960,6 +970,7 @@ def test_single_analyze_override_all_directions_and_preserves_saved_default(
             details = text(app, "#consent-details")
             assert "Google via Antigravity" in details
             assert "Google Account login" in details
+            assert "Workspace Team" in details
             assert "AI credit overages" in details
             assert "CLI conversation history (not ephemeral)" in details
             assert f"Requested model: {NEON}" in details
@@ -1173,6 +1184,7 @@ def test_ask_with_antigravity_override_disclosure_and_active_batch_protection(
         details = text(app, "#ask-details")
         assert "Google via Antigravity" in details
         assert "Google Account login" in details
+        assert "Workspace Team" in details
         assert "AI credit overages" in details
         assert "CLI conversation history (not ephemeral)" in details
         assert "Requested model:" not in details and "Requested effort:" not in details
