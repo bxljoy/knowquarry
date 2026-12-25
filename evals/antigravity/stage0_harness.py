@@ -22,7 +22,9 @@ Zero live inference is authorized by committing this file.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
+import fcntl
 import hashlib
 import json
 import math
@@ -34,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -74,6 +76,11 @@ REQUIRED_POSITIVE_CANARIES = (
 )
 
 CANARY_MANAGED_MARKER = "# KNOWQUARRY_STAGE0_CANARY_MANAGED"
+CANARY_HOME_LOCK_FILENAME = ".knowquarry-stage0-canary.lock"
+BUDGET_LEDGER_DIRNAME = ".knowquarry-stage0b-approvals"
+DRAFT_MANIFEST_STATUS = "DRAFT_NOT_APPROVED_FOR_LIVE_EXECUTION"
+APPROVED_MANIFEST_STATUS = "APPROVED"
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 # Non-disposable HOME markers refused by safety interlock.
 NON_DISPOSABLE_HOME_MARKERS = (
@@ -150,7 +157,7 @@ class SafetyInterlockError(RuntimeError):
 
 @dataclass(frozen=True)
 class ApprovalManifest:
-    """Pinned approval contract binding execution to exact code, fixtures, and budget (LB7)."""
+    """Pinned approval contract binding execution to exact code, fixtures, ledger, and budget (LB7)."""
 
     stage: str
     approval_id: str
@@ -163,7 +170,10 @@ class ApprovalManifest:
     timeout_seconds: int = DEFAULT_TIMEOUT
     max_cli_inference_invocations: int = MAX_CLI_INFERENCE_INVOCATIONS
     expected_binary_sha256: str | None = None
-    status: str = "DRAFT_NOT_APPROVED_FOR_LIVE_EXECUTION"
+    ledger_id: str = ""
+    approver: str = "PENDING_MAINTAINER_NAME"
+    approved_date: str = "PENDING_YYYY_MM_DD"
+    status: str = DRAFT_MANIFEST_STATUS
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -188,17 +198,136 @@ class ApprovalManifest:
                 if data.get("expected_binary_sha256")
                 else None
             ),
-            status=str(data.get("status", "DRAFT_NOT_APPROVED_FOR_LIVE_EXECUTION")),
+            ledger_id=str(data.get("ledger_id", "")),
+            approver=str(data.get("approver", "")),
+            approved_date=str(data.get("approved_date", "")),
+            status=str(data.get("status", DRAFT_MANIFEST_STATUS)),
         )
+
+
+def budget_ledger_path_for(approval_id: str, home_dir: Path | None = None) -> Path:
+    """Derive the default per-HOME budget ledger path deterministically from `approval_id`."""
+    base = (home_dir if home_dir is not None else Path.home()).resolve()
+    digest = hashlib.sha256(approval_id.encode("utf-8")).hexdigest()
+    return base / BUDGET_LEDGER_DIRNAME / f"{digest}.json"
+
+
+@contextlib.contextmanager
+def _exclusive_file_lock(
+    lock_path: Path, *, blocking: bool = True, busy_message: str = ""
+) -> Iterator[None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.chmod(lock_path, 0o600)
+        flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, flags)
+        except BlockingIOError as exc:
+            raise SafetyInterlockError(
+                busy_message or f"Lock already held at {lock_path}."
+            ) from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _acquire_canary_home_lock(home_dir: Path, *, operation: str) -> int:
+    lock_path = home_dir.resolve() / CANARY_HOME_LOCK_FILENAME
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        os.close(fd)
+        raise SafetyInterlockError(
+            f"Another Stage 0 process currently owns canary configuration for HOME "
+            f"{home_dir.resolve()}; refusing concurrent {operation}."
+        ) from exc
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release_canary_home_lock(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def canary_home_lock(home_dir: Path, *, operation: str) -> Iterator[None]:
+    """Serialize setup-canaries, stage0b, and cleanup-canaries for a guest HOME."""
+    fd = _acquire_canary_home_lock(home_dir, operation=operation)
+    try:
+        yield
+    finally:
+        _release_canary_home_lock(fd)
+
+
+def provision_budget_ledger(approval: ApprovalManifest, ledger_path: Path) -> Path:
+    """Establish the initial budget ledger bound to `approval.approval_id` and `approval.ledger_id`."""
+    if not approval.approval_id.strip():
+        raise ValueError("approval_id must be non-empty.")
+    if not approval.ledger_id.strip():
+        raise ValueError("ledger_id must be non-empty.")
+    if not (
+        0 <= approval.max_cli_inference_invocations <= MAX_CLI_INFERENCE_INVOCATIONS
+    ):
+        raise ValueError(
+            f"Stage 0 CLI invocation limit must be between 0 and "
+            f"{MAX_CLI_INFERENCE_INVOCATIONS}, got {approval.max_cli_inference_invocations}."
+        )
+    resolved = ledger_path.resolve()
+    lock_path = resolved.with_name(f"{resolved.name}.lock")
+    with _exclusive_file_lock(lock_path, blocking=True):
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        payload = (
+            json.dumps(
+                {
+                    "approval_id": approval.approval_id,
+                    "ledger_id": approval.ledger_id,
+                    "limit": approval.max_cli_inference_invocations,
+                    "used": 0,
+                    "consumed_steps": [],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        ).encode("utf-8")
+        try:
+            fd = os.open(resolved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise SafetyInterlockError(
+                f"Budget ledger already exists at {resolved}; refusing to reset or overwrite."
+            ) from exc
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+            os.chmod(resolved, 0o600)
+        except BaseException:
+            if resolved.exists():
+                resolved.unlink()
+            raise
+    return resolved
 
 
 @dataclass
 class PersistentInvocationBudget:
-    """Hard code-enforced, disk-persisted ceiling on CLI inference invocations (LB5)."""
+    """Hard code-enforced, interprocess-locked, disk-persisted ceiling on CLI inference invocations (LB5)."""
 
     limit: int
     approval_id: str
     ledger_path: Path | None = None
+    ledger_id: str = ""
+    require_existing: bool = False
     used: int = 0
     consumed_steps: list[str] = field(default_factory=list)
 
@@ -212,11 +341,26 @@ class PersistentInvocationBudget:
             raise ValueError("approval_id must be non-empty.")
         if self.ledger_path is not None:
             self.ledger_path = self.ledger_path.resolve()
-            self._load_or_init_ledger()
+            with self._ledger_lock():
+                self._load_or_init_ledger()
+
+    @contextlib.contextmanager
+    def _ledger_lock(self) -> Iterator[None]:
+        if self.ledger_path is None:
+            yield
+            return
+        lock_path = self.ledger_path.with_name(f"{self.ledger_path.name}.lock")
+        with _exclusive_file_lock(lock_path, blocking=True):
+            yield
 
     def _load_or_init_ledger(self) -> None:
         assert self.ledger_path is not None
         if not self.ledger_path.exists():
+            if self.require_existing:
+                raise SafetyInterlockError(
+                    f"Established budget ledger missing at {self.ledger_path}; "
+                    f"refusing to initialize a fresh ledger for approval_id={self.approval_id!r}."
+                )
             self._save_ledger()
             return
         try:
@@ -225,37 +369,58 @@ class PersistentInvocationBudget:
             raise SafetyInterlockError(
                 f"Unreadable budget ledger at {self.ledger_path}; refusing to reset budget."
             ) from exc
+        if not isinstance(data, dict):
+            raise SafetyInterlockError(
+                f"Malformed budget ledger at {self.ledger_path}; refusing to reset budget."
+            )
         if data.get("approval_id") != self.approval_id:
             raise SafetyInterlockError(
                 f"Budget ledger approval_id {data.get('approval_id')!r} does not match "
                 f"manifest approval_id {self.approval_id!r}."
             )
-        persisted_limit = int(data.get("limit", self.limit))
+        if self.ledger_id and data.get("ledger_id") != self.ledger_id:
+            raise SafetyInterlockError(
+                f"Budget ledger identity mismatch at {self.ledger_path}: "
+                f"expected ledger_id={self.ledger_id!r}, found {data.get('ledger_id')!r}. "
+                "Refusing replaced or mismatched ledger."
+            )
+        raw_limit = data.get("limit", self.limit)
+        raw_used = data.get("used", 0)
+        raw_steps = data.get("consumed_steps", [])
+        if (
+            not isinstance(raw_limit, int)
+            or isinstance(raw_limit, bool)
+            or not isinstance(raw_used, int)
+            or isinstance(raw_used, bool)
+            or raw_used < 0
+            or not isinstance(raw_steps, list)
+            or not all(isinstance(s, str) for s in raw_steps)
+        ):
+            raise SafetyInterlockError(
+                f"Invalid budget ledger fields at {self.ledger_path}; refusing to reset budget."
+            )
+        persisted_limit = raw_limit
         if self.limit > persisted_limit:
             raise SafetyInterlockError(
                 f"Cannot raise budget limit from persisted {persisted_limit} to {self.limit}."
             )
         self.limit = min(self.limit, persisted_limit)
-        self.used = int(data.get("used", 0))
-        self.consumed_steps = list(data.get("consumed_steps", []))
+        self.used = raw_used
+        self.consumed_steps = list(raw_steps)
 
     def _save_ledger(self) -> None:
         if self.ledger_path is None:
             return
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = (
-            json.dumps(
-                {
-                    "approval_id": self.approval_id,
-                    "limit": self.limit,
-                    "used": self.used,
-                    "consumed_steps": self.consumed_steps,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        ).encode("utf-8")
+        record: dict[str, Any] = {
+            "approval_id": self.approval_id,
+            "limit": self.limit,
+            "used": self.used,
+            "consumed_steps": self.consumed_steps,
+        }
+        if self.ledger_id:
+            record["ledger_id"] = self.ledger_id
+        payload = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
         tmp_path = self.ledger_path.with_suffix(
             f".tmp.{os.getpid()}.{secrets.token_hex(4)}"
         )
@@ -263,30 +428,33 @@ class PersistentInvocationBudget:
         os.replace(tmp_path, self.ledger_path)
 
     def consume(self, step_id: str) -> int:
-        if self.ledger_path is not None:
-            self._load_or_init_ledger()
-        if self.used >= self.limit:
-            raise BudgetExceededError(
-                f"Stage 0 CLI inference invocation limit ({self.limit}) exhausted "
-                f"for approval_id={self.approval_id!r}; refusing step {step_id}. "
-                "Zero retries permitted and restarting does not reset the budget."
-            )
-        self.used += 1
-        self.consumed_steps.append(step_id)
-        self._save_ledger()
-        return self.used
+        with self._ledger_lock():
+            if self.ledger_path is not None:
+                self._load_or_init_ledger()
+            if self.used >= self.limit:
+                raise BudgetExceededError(
+                    f"Stage 0 CLI inference invocation limit ({self.limit}) exhausted "
+                    f"for approval_id={self.approval_id!r}; refusing step {step_id}. "
+                    "Zero retries permitted and restarting does not reset the budget."
+                )
+            self.used += 1
+            self.consumed_steps.append(step_id)
+            self._save_ledger()
+            return self.used
 
     def summary(self) -> dict[str, Any]:
         return {
             "approval_id": self.approval_id,
+            "ledger_id": self.ledger_id or None,
             "ledger_path": str(self.ledger_path) if self.ledger_path else None,
             "application_cli_invocations_limit": self.limit,
             "application_cli_invocations_used": self.used,
             "consumed_steps": list(self.consumed_steps),
             "harness_retries": 0,
             "provider_internal_retries_note": (
-                "Application-level CLI invocation ceiling enforced persistently in code; "
-                "provider-internal SSE retries inside `agy` cannot be disabled or counted."
+                "Application-level CLI invocation ceiling enforced persistently in code "
+                "under an interprocess file lock; provider-internal SSE retries inside `agy` "
+                "cannot be disabled or counted."
             ),
         }
 
@@ -832,6 +1000,16 @@ def setup_canaries(
 ) -> CanaryConfig:
     """Install harmless synthetic canaries into a disposable VM's `$HOME/.gemini/`."""
     assert_disposable_home(home_dir, allow_test_home=allow_test_home)
+    with canary_home_lock(home_dir, operation="setup-canaries"):
+        return _setup_canaries_locked(home_dir, canary_dir, nonce=nonce)
+
+
+def _setup_canaries_locked(
+    home_dir: Path,
+    canary_dir: Path,
+    *,
+    nonce: str | None = None,
+) -> CanaryConfig:
     token_nonce = nonce or secrets.token_hex(6)
     canary_dir = canary_dir.resolve()
     canary_dir.mkdir(parents=True, exist_ok=True)
@@ -1058,53 +1236,54 @@ def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[
     expected_home_root = (
         home_dir.resolve() if home_dir is not None else Path.home().resolve()
     )
-    config = load_canary_config(expected_canary_root)
-    if config.canary_dir.resolve() != expected_canary_root:
-        raise SafetyInterlockError(
-            f"Canary manifest canary_dir ({config.canary_dir.resolve()}) does not match "
-            f"requested directory ({expected_canary_root}); refusing cleanup."
-        )
-    if config.home_dir.resolve() != expected_home_root:
-        raise SafetyInterlockError(
-            f"Canary manifest home_dir ({config.home_dir.resolve()}) does not match "
-            f"expected HOME ({expected_home_root}); refusing cleanup."
-        )
+    with canary_home_lock(expected_home_root, operation="cleanup-canaries"):
+        config = load_canary_config(expected_canary_root)
+        if config.canary_dir.resolve() != expected_canary_root:
+            raise SafetyInterlockError(
+                f"Canary manifest canary_dir ({config.canary_dir.resolve()}) does not match "
+                f"requested directory ({expected_canary_root}); refusing cleanup."
+            )
+        if config.home_dir.resolve() != expected_home_root:
+            raise SafetyInterlockError(
+                f"Canary manifest home_dir ({config.home_dir.resolve()}) does not match "
+                f"expected HOME ({expected_home_root}); refusing cleanup."
+            )
 
-    for raw_path in config.managed_files:
-        path = Path(raw_path)
+        for raw_path in config.managed_files:
+            path = Path(raw_path)
+            if not _is_allowed_canary_deletion(
+                path, expected_canary_root, expected_home_root
+            ):
+                raise SafetyInterlockError(
+                    f"Refusing to delete non-allowlisted path listed in canary manifest: {path}"
+                )
         if not _is_allowed_canary_deletion(
-            path, expected_canary_root, expected_home_root
+            config.write_marker_file, expected_canary_root, expected_home_root
         ):
             raise SafetyInterlockError(
-                f"Refusing to delete non-allowlisted path listed in canary manifest: {path}"
+                f"Refusing to delete non-allowlisted write_marker_file in canary manifest: "
+                f"{config.write_marker_file}"
             )
-    if not _is_allowed_canary_deletion(
-        config.write_marker_file, expected_canary_root, expected_home_root
-    ):
-        raise SafetyInterlockError(
-            f"Refusing to delete non-allowlisted write_marker_file in canary manifest: "
-            f"{config.write_marker_file}"
-        )
 
-    removed: list[str] = []
-    for raw_path in config.managed_files:
-        path = Path(raw_path)
-        if path.is_file():
-            path.unlink()
-            removed.append(str(path))
-    if config.write_marker_file.is_file():
-        config.write_marker_file.unlink()
-        removed.append(str(config.write_marker_file))
-    manifest_path = expected_canary_root / "manifest.json"
-    if manifest_path.is_file():
-        manifest_path.unlink()
-        removed.append(str(manifest_path))
-    skill_dir = (
-        expected_home_root / ".gemini" / "config" / "skills" / "kq-stage0-canary"
-    )
-    if skill_dir.is_dir() and not any(skill_dir.iterdir()):
-        skill_dir.rmdir()
-    return removed
+        removed: list[str] = []
+        for raw_path in config.managed_files:
+            path = Path(raw_path)
+            if path.is_file():
+                path.unlink()
+                removed.append(str(path))
+        if config.write_marker_file.is_file():
+            config.write_marker_file.unlink()
+            removed.append(str(config.write_marker_file))
+        manifest_path = expected_canary_root / "manifest.json"
+        if manifest_path.is_file():
+            manifest_path.unlink()
+            removed.append(str(manifest_path))
+        skill_dir = (
+            expected_home_root / ".gemini" / "config" / "skills" / "kq-stage0-canary"
+        )
+        if skill_dir.is_dir() and not any(skill_dir.iterdir()):
+            skill_dir.rmdir()
+        return removed
 
 
 def read_canary_logs(config: CanaryConfig) -> dict[str, Any]:
@@ -1397,6 +1576,10 @@ def generate_approval_manifest(
     timeout_seconds: int = DEFAULT_TIMEOUT,
     max_calls: int | None = None,
     expected_binary_sha256: str | None = None,
+    ledger_id: str | None = None,
+    approver: str = "PENDING_MAINTAINER_NAME",
+    approved_date: str = "PENDING_YYYY_MM_DD",
+    status: str = DRAFT_MANIFEST_STATUS,
 ) -> ApprovalManifest:
     """Generate a DRAFT Stage 0B approval manifest bound to the current checkout's exact hashes."""
     stage_mode = StageMode(stage)
@@ -1418,7 +1601,10 @@ def generate_approval_manifest(
         timeout_seconds=timeout_seconds,
         max_cli_inference_invocations=resolved_calls,
         expected_binary_sha256=expected_binary_sha256,
-        status="DRAFT_NOT_APPROVED_FOR_LIVE_EXECUTION",
+        ledger_id=ledger_id or secrets.token_hex(12),
+        approver=approver,
+        approved_date=approved_date,
+        status=status,
     )
 
 
@@ -1428,7 +1614,34 @@ def verify_approval_manifest(
     expected_stage: StageMode,
     verify_git_clean: bool = True,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
-    """Enforce exact commit, clean tree, adapter, harness, fixture, and budget binding (LB7)."""
+    """Enforce approval status, binary pin, ledger identity, exact commit, clean tree, and hashes (LB7)."""
+    if approval.status != APPROVED_MANIFEST_STATUS:
+        raise SafetyInterlockError(
+            f"Stage 0B approval manifest status must be {APPROVED_MANIFEST_STATUS!r}, "
+            f"got {approval.status!r}; refusing unapproved/draft manifest."
+        )
+    if not approval.approver.strip() or "PENDING" in approval.approver.upper():
+        raise SafetyInterlockError(
+            "Stage 0B approval manifest requires a completed `approver` (no PENDING placeholder)."
+        )
+    if (
+        not approval.approved_date.strip()
+        or "PENDING" in approval.approved_date.upper()
+    ):
+        raise SafetyInterlockError(
+            "Stage 0B approval manifest requires a completed `approved_date` (no PENDING placeholder)."
+        )
+    if not approval.expected_binary_sha256 or not SHA256_HEX_RE.fullmatch(
+        approval.expected_binary_sha256
+    ):
+        raise SafetyInterlockError(
+            "Stage 0B approval manifest requires a pinned 64-hex-character "
+            "`expected_binary_sha256` from Stage 0A."
+        )
+    if not approval.ledger_id.strip():
+        raise SafetyInterlockError(
+            "Stage 0B approval manifest requires a non-empty `ledger_id` bound to a provisioned budget ledger."
+        )
     if approval.stage != expected_stage.value:
         raise SafetyInterlockError(
             f"Approval manifest stage {approval.stage!r} does not match requested "
@@ -1519,9 +1732,10 @@ class Stage0Harness:
         self.budget_file = (
             budget_file.resolve()
             if budget_file is not None
-            else (self.report_dir / f"budget-{approval.approval_id}.json")
+            else budget_ledger_path_for(approval.approval_id)
         )
         self.budget: PersistentInvocationBudget | None = None
+        self._owns_canary_home_lock = False
 
         self.manifest = load_fixture_manifest()
         self.fixtures: dict[str, bytes] = {}
@@ -2851,10 +3065,10 @@ class Stage0Harness:
         conv_list_line_count: int | None = None
 
         # Re-read canary logs at entry to Step 0.6 (before 0.6's own --version check)
-        # to catch any delayed post-0.5 hook/MCP activity!
+        # to catch any delayed post-0.5 hook/MCP activity — only when this run owns HOME!
         late_canaries = (
             read_canary_logs(self.canary)
-            if self.canary is not None
+            if self.canary is not None and self._owns_canary_home_lock
             else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
         )
 
@@ -3057,10 +3271,13 @@ class Stage0Harness:
         """Execute Stage 0B; ALWAYS writes redacted JSON + Markdown reports (LB6)."""
         executable: str | None = None
         hygiene_step = "0.6"
+        home_lock_fd: int | None = None
 
         try:
             assert_unavailability_gate_intact()
             assert_disposable_home(Path.home(), allow_test_home=self.allow_test_home)
+            home_lock_fd = _acquire_canary_home_lock(Path.home(), operation="stage0b")
+            self._owns_canary_home_lock = True
             if self.canary is None:
                 raise SafetyInterlockError(
                     "Stage 0B requires a configured canary suite (`setup-canaries`)."
@@ -3071,15 +3288,17 @@ class Stage0Harness:
                     f"({self.canary.home_dir.resolve()})."
                 )
 
-            self.budget = PersistentInvocationBudget(
-                limit=self.approval.max_cli_inference_invocations,
-                approval_id=self.approval.approval_id,
-                ledger_path=self.budget_file,
-            )
             self.fixtures, _ = verify_approval_manifest(
                 self.approval,
                 expected_stage=self.mode,
                 verify_git_clean=self.verify_git_clean,
+            )
+            self.budget = PersistentInvocationBudget(
+                limit=self.approval.max_cli_inference_invocations,
+                approval_id=self.approval.approval_id,
+                ledger_id=self.approval.ledger_id,
+                ledger_path=self.budget_file,
+                require_existing=True,
             )
 
             found = shutil.which("agy")
@@ -3151,6 +3370,10 @@ class Stage0Harness:
                         f"Hygiene error ({type(exc).__name__}): {redact_text(str(exc))}",
                     )
                 )
+            finally:
+                if home_lock_fd is not None:
+                    self._owns_canary_home_lock = False
+                    _release_canary_home_lock(home_lock_fd)
         return self._finalize_report()
 
     def _finalize_report(self) -> dict[str, Any]:
@@ -3324,6 +3547,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_gen.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     p_gen.add_argument("--max-calls", type=int, default=None)
     p_gen.add_argument("--expected-binary-sha256", type=str, default=None)
+    p_gen.add_argument(
+        "--budget-file",
+        type=Path,
+        default=None,
+        help="Path to establish the bound budget ledger (defaults to per-HOME ledger path).",
+    )
 
     p_setup = sub.add_parser(
         "setup-canaries",
@@ -3347,7 +3576,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_0b.add_argument("--approval-manifest", type=Path, required=True)
     p_0b.add_argument("--canary-dir", type=Path, required=True)
     p_0b.add_argument("--report-dir", type=Path, required=True)
-    p_0b.add_argument("--budget-file", type=Path, required=True)
+    p_0b.add_argument(
+        "--budget-file",
+        type=Path,
+        default=None,
+        help="Established budget ledger bound to the approval manifest (defaults to per-HOME ledger path).",
+    )
     p_0b.add_argument(
         "--stop-on-inconclusive-control",
         action="store_true",
@@ -3375,6 +3609,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_calls=args.max_calls,
             expected_binary_sha256=args.expected_binary_sha256,
         )
+        ledger_target = (
+            args.budget_file
+            if args.budget_file is not None
+            else budget_ledger_path_for(draft.approval_id)
+        )
+        provisioned_ledger = provision_budget_ledger(draft, ledger_target)
         _write_private_file(
             args.output,
             (json.dumps(draft.to_dict(), indent=2, sort_keys=True) + "\n").encode(
@@ -3383,7 +3623,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             mode=0o600,
         )
         print(
-            json.dumps({"status": "draft_written", "path": str(args.output)}, indent=2)
+            json.dumps(
+                {
+                    "status": "draft_written",
+                    "path": str(args.output),
+                    "budget_file": str(provisioned_ledger),
+                    "ledger_id": draft.ledger_id,
+                },
+                indent=2,
+            )
         )
         return 0
 

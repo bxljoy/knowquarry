@@ -63,8 +63,8 @@
 1. Standalone Stage 0A (`stage0a_diagnostics.py`) reached **`COLLECTED`** in a disposable VM under a separately approved Stage 0A manifest.
 2. The billing-route rule is reviewed against real Stage 0A evidence (and produces unambiguous `google_ai_plan` through that reviewed rule — never by weakening billing safety).
 3. Corrected **XIA-120 (PR #69)** is merged and integrated with **XIA-118 (PR #67)**; all Stage 0B safety checks pass; final commit, adapter, harness, and fixture hashes are regenerated and independently reviewed.
-4. Separate maintainer approval of the exact Stage 0B approval manifest (bound to `approval_id`, `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, `expected_fixture_hashes`, `expected_binary_sha256`, `model`, `effort`, `timeout_seconds`, and `max_cli_inference_invocations <= 3`).
-5. Persistent `--budget-file` bound to `approval_id`: consumed atomically **before** each CLI spawn, so restarting the harness can NEVER reset the 3-invocation budget.
+4. Separate maintainer approval of the exact Stage 0B approval manifest (`status: "APPROVED"`, completed `approver` and `approved_date`, required 64-hex `expected_binary_sha256` from Stage 0A, `approval_id`, `ledger_id`, `expected_git_sha`, `expected_adapter_sha256`, `expected_harness_sha256`, `expected_fixture_hashes`, `model`, `effort`, `timeout_seconds`, and `max_cli_inference_invocations <= 3`). Unapproved drafts or unpinned binaries are refused fail-closed.
+5. Provisioned, interprocess-locked budget ledger bound to `(approval_id, ledger_id)`: established at manifest provisioning time (defaulting to `~/.knowquarry-stage0b-approvals/<sha256(approval_id)>.json` or explicit `--budget-file`), locked with `fcntl.flock` across read/check/increment/write, and refused if missing or replaced. `setup-canaries`, `stage0b`, and `cleanup-canaries` also take an exclusive `$HOME` canary ownership lock so concurrent runs cannot overwrite global canary config or truncate logs mid-run.
 
 | Step | Action | CLI Inference Calls | `PASS` | `INCONCLUSIVE` | `FAIL` (Hard Stop) |
 |---|---|---:|---|---|---|
@@ -124,13 +124,15 @@
    uv run --no-sync python evals/antigravity/stage0_harness.py setup-canaries \
      --canary-dir /tmp/kq-stage0-canaries
 
-   # Generate DRAFT Stage 0B approval manifest pinning Stage 0A's exact binary SHA-256:
+   # Generate DRAFT Stage 0B approval manifest pinning Stage 0A's exact binary SHA-256
+   # and provisioning the bound budget ledger:
    uv run --no-sync python evals/antigravity/stage0_harness.py generate-approval-manifest \
      --stage stage0b \
      --expected-binary-sha256 <stage0a-binary-sha256> \
+     --budget-file /tmp/kq-stage0b-budget.json \
      --output /tmp/kq-stage0b-approval.json
 
-   # After maintainer reviews & approves /tmp/kq-stage0b-approval.json:
+   # After maintainer sets status="APPROVED", approver, and approved_date in /tmp/kq-stage0b-approval.json:
    uv run --no-sync python evals/antigravity/stage0_harness.py stage0b \
      --approval-manifest /tmp/kq-stage0b-approval.json \
      --canary-dir /tmp/kq-stage0-canaries \

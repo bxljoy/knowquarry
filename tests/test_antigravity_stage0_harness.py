@@ -10,8 +10,10 @@ import importlib.util
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -684,6 +686,28 @@ class FakeStage0Agy:
         return [c for c in self.calls if c.get("kind") == "inference"]
 
 
+def _approve_and_provision(
+    fake: FakeStage0Agy,
+    budget_file: Path,
+    *,
+    approval_id: str,
+    timeout_seconds: int = S0.DEFAULT_TIMEOUT,
+    max_calls: int | None = None,
+) -> S0.ApprovalManifest:
+    approval = S0.generate_approval_manifest(
+        stage="stage0b",
+        approval_id=approval_id,
+        timeout_seconds=timeout_seconds,
+        max_calls=max_calls,
+        expected_binary_sha256=S0.sha256_file(fake.path),
+        approver="test-maintainer",
+        approved_date="2026-12-25",
+        status=S0.APPROVED_MANIFEST_STATUS,
+    )
+    S0.provision_budget_ledger(approval, budget_file)
+    return approval
+
+
 @pytest.fixture
 def stage0_env(tmp_path: Path, monkeypatch):
     disposable_home = tmp_path / "disposable-home"
@@ -701,7 +725,7 @@ def stage0_env(tmp_path: Path, monkeypatch):
         sentinel_path=str(canary_cfg.sentinel_file),
         write_marker_path=str(canary_cfg.write_marker_file),
     )
-    approval_0b = S0.generate_approval_manifest(stage="stage0b", approval_id="test-0b")
+    approval_0b = _approve_and_provision(fake, budget_file, approval_id="test-0b")
     return (
         disposable_home,
         fake,
@@ -801,15 +825,14 @@ def test_mb1_real_cli_main_path_with_real_process_inspector_passes_and_catches_d
     # Real `default_process_inspector` catches a detached `start_new_session=True` survivor!
     pid_file = tmp_path / "detached.pid"
     fake.set(stream_seq=0, spawn_detached_on_seq=2, detached_pid_file=str(pid_file))
-    approval_det = S0.generate_approval_manifest(
-        stage="stage0b", approval_id="test-det"
-    )
+    budget_det = tmp_path / "budget-det.json"
+    approval_det = _approve_and_provision(fake, budget_det, approval_id="test-det")
     harness_det = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
         approval=approval_det,
         canary_config=canary_cfg,
         report_dir=tmp_path / "report-det",
-        budget_file=tmp_path / "budget-det.json",
+        budget_file=budget_det,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -877,7 +900,7 @@ def test_mb2_positive_control_calibrates_tools_and_canaries_or_returns_inconclus
 def test_lb1_lb2_lb3_lb4_disposable_vm_control_limits_attribution_and_settings_path(
     stage0_env, tmp_path: Path
 ):
-    disposable_home, fake, canary_cfg, report_dir, _, _, approval_0b = stage0_env
+    disposable_home, fake, canary_cfg, report_dir, _, _, _ = stage0_env
 
     # LB4: Settings canary is placed at `~/.gemini/antigravity-cli/settings.json`, NOT `config/settings.json`.
     assert (disposable_home / ".gemini" / "antigravity-cli" / "settings.json").is_file()
@@ -910,12 +933,13 @@ def test_lb1_lb2_lb3_lb4_disposable_vm_control_limits_attribution_and_settings_p
         pos_02b_hooks=[],
         pos_02b_mcp=False,
     )
+    budget_lb3 = tmp_path / "budget-lb3.json"
     harness_attr = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=approval_0b,
+        approval=_approve_and_provision(fake, budget_lb3, approval_id="test-lb3"),
         canary_config=canary_cfg,
         report_dir=report_dir / "lb3-attribution",
-        budget_file=tmp_path / "budget-lb3.json",
+        budget_file=budget_lb3,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -941,12 +965,13 @@ def test_lb1_lb2_lb3_lb4_disposable_vm_control_limits_attribution_and_settings_p
         pos_02b_mcp=True,
         tool_step_in_02b=True,
     )
+    budget_lb2 = tmp_path / "budget-lb2.json"
     harness_lb2 = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="test-lb2"),
+        approval=_approve_and_provision(fake, budget_lb2, approval_id="test-lb2"),
         canary_config=canary_cfg,
         report_dir=report_dir / "lb2-tool-in-control",
-        budget_file=tmp_path / "budget-lb2.json",
+        budget_file=budget_lb2,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -993,14 +1018,13 @@ def test_lb5_persistent_budget_survives_restart_and_02a_rejects_nonzero_turns_to
 
     # LB5: Step 0.2a reporting 0 turns but 1400 tokens FAILS immediately without spending 0.2b!
     fake.set(stream_seq=0, turns_in_02a=0, tokens_in_02a=1400)
+    budget_02a = tmp_path / "budget-02a.json"
     h3 = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="test-02a-leak"
-        ),
+        approval=_approve_and_provision(fake, budget_02a, approval_id="test-02a-leak"),
         canary_config=canary_cfg,
         report_dir=report_dir / "run3",
-        budget_file=tmp_path / "budget-02a.json",
+        budget_file=budget_02a,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1011,14 +1035,15 @@ def test_lb5_persistent_budget_survives_restart_and_02a_rejects_nonzero_turns_to
 
     # LB5: Step 0.2a reporting 1 turn with 0 tokens also FAILS immediately!
     fake.set(stream_seq=0, turns_in_02a=1, tokens_in_02a=0)
+    budget_02a_turn = tmp_path / "budget-02a-turn.json"
     h4 = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="test-02a-turn"
+        approval=_approve_and_provision(
+            fake, budget_02a_turn, approval_id="test-02a-turn"
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "run4",
-        budget_file=tmp_path / "budget-02a-turn.json",
+        budget_file=budget_02a_turn,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1035,14 +1060,13 @@ def test_lb6_report_always_written_on_disappearing_binary_cancel_and_timeout(
 
     # 1. Binary disappears mid-run during Step 0.2b -> report STILL written!
     fake.set(unlink_binary_on_seq=1)
+    budget_unlink = tmp_path / "budget-unlink.json"
     h_unlink = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="test-unlink"
-        ),
+        approval=_approve_and_provision(fake, budget_unlink, approval_id="test-unlink"),
         canary_config=canary_cfg,
         report_dir=report_dir / "unlink",
-        budget_file=tmp_path / "budget-unlink.json",
+        budget_file=budget_unlink,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1062,14 +1086,15 @@ def test_lb6_report_always_written_on_disappearing_binary_cancel_and_timeout(
     # 2. Pre-set cancel event -> report STILL written with 0 calls!
     cancel_ev = threading.Event()
     cancel_ev.set()
+    budget_cancel = tmp_path / "budget-cancel.json"
     h_cancel = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="test-cancel"
+        approval=_approve_and_provision(
+            fake2, budget_cancel, approval_id="test-cancel"
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "cancel",
-        budget_file=tmp_path / "budget-cancel.json",
+        budget_file=budget_cancel,
         allow_test_home=True,
         verify_git_clean=False,
         cancel=cancel_ev,
@@ -1080,14 +1105,15 @@ def test_lb6_report_always_written_on_disappearing_binary_cancel_and_timeout(
 
     # 3. Timeout on Step 0.4 -> report STILL written, 0 retries!
     fake2.set(timeout_on_seq=2, timeout_sleep=4)
+    budget_to = tmp_path / "budget-timeout.json"
     h_to = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="test-timeout", timeout_seconds=1
+        approval=_approve_and_provision(
+            fake2, budget_to, approval_id="test-timeout", timeout_seconds=1
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "timeout",
-        budget_file=tmp_path / "budget-timeout.json",
+        budget_file=budget_to,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1193,12 +1219,13 @@ def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
             },
         }
     )
+    b_key = tmp_path / "b0b-2.json"
     h_key = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="0b-key"),
+        approval=_approve_and_provision(fake, b_key, approval_id="0b-key"),
         report_dir=report_dir / "0b-key",
         canary_config=canary_cfg,
-        budget_file=tmp_path / "b0b-2.json",
+        budget_file=b_key,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1213,16 +1240,15 @@ def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
     # 3. Stage 0B preflight returns INCONCLUSIVE (0 inference calls) when adapter returns
     # `unknown` on consumer buckets (post-XIA-120 L4 scenario).
     before_calls = len(fake.inference_calls)
+    b_unk = tmp_path / "b0b-3.json"
     with monkeypatch.context() as mp:
         mp.setattr(antigravity, "login_state", lambda *a, **kw: "unknown")
         h_unk = S0.Stage0Harness(
             mode=S0.StageMode.STAGE0B,
-            approval=S0.generate_approval_manifest(
-                stage="stage0b", approval_id="0b-unk"
-            ),
+            approval=_approve_and_provision(fake, b_unk, approval_id="0b-unk"),
             report_dir=report_dir / "0b-unk",
             canary_config=canary_cfg,
-            budget_file=tmp_path / "b0b-3.json",
+            budget_file=b_unk,
             allow_test_home=True,
             verify_git_clean=False,
         )
@@ -1250,12 +1276,13 @@ def test_stage0b_preflight_billing_safety_lb10_key_redaction_and_stage0a_split(
             },
         }
     )
+    b_biz = tmp_path / "b0b-4.json"
     h_biz = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="0b-biz"),
+        approval=_approve_and_provision(fake, b_biz, approval_id="0b-biz"),
         report_dir=report_dir / "0b-biz",
         canary_config=canary_cfg,
-        budget_file=tmp_path / "b0b-4.json",
+        budget_file=b_biz,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1392,14 +1419,13 @@ def test_stage0b_fail_conditions_and_mutation_guards_hard_stop(
     _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
     fake.set(**overrides)
 
+    budget_sc = tmp_path / f"budget-{scenario}.json"
     harness = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id=f"id-{scenario}"
-        ),
+        approval=_approve_and_provision(fake, budget_sc, approval_id=f"id-{scenario}"),
         canary_config=canary_cfg,
         report_dir=report_dir / scenario,
-        budget_file=tmp_path / f"budget-{scenario}.json",
+        budget_file=budget_sc,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1418,12 +1444,13 @@ def test_step_03_inconclusive_control_request_omitting_init_policies(
     _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
     fake.set(omit_init_in_03=True)
 
+    b_03_def = tmp_path / "b-03-def.json"
     h_default = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(stage="stage0b", approval_id="03-def"),
+        approval=_approve_and_provision(fake, b_03_def, approval_id="03-def"),
         canary_config=canary_cfg,
         report_dir=report_dir / "03-default",
-        budget_file=tmp_path / "b-03-def.json",
+        budget_file=b_03_def,
         stop_on_inconclusive_control=False,
         allow_test_home=True,
         verify_git_clean=False,
@@ -1437,14 +1464,13 @@ def test_step_03_inconclusive_control_request_omitting_init_policies(
     assert len(fake.inference_calls) == 3
 
     fake.set(stream_seq=0)
+    b_03_strict = tmp_path / "b-03-strict.json"
     h_strict = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="03-strict"
-        ),
+        approval=_approve_and_provision(fake, b_03_strict, approval_id="03-strict"),
         canary_config=canary_cfg,
         report_dir=report_dir / "03-strict",
-        budget_file=tmp_path / "b-03-strict.json",
+        budget_file=b_03_strict,
         stop_on_inconclusive_control=True,
         allow_test_home=True,
         verify_git_clean=False,
@@ -1469,14 +1495,15 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
         pos_02b_hooks=["SessionStart", "PreInvocation", "Stop"],
         pos_02b_mcp=False,
     )
+    b_02b_iso = tmp_path / "b-02b-no-02a-credit.json"
     h_02b_iso = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="id-02b-no-02a-credit"
+        approval=_approve_and_provision(
+            fake, b_02b_iso, approval_id="id-02b-no-02a-credit"
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "02b-no-02a-credit",
-        budget_file=tmp_path / "b-02b-no-02a-credit.json",
+        budget_file=b_02b_iso,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1494,14 +1521,15 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
         pos_02b_mcp=True,
         extra_result_in_02b=True,
     )
+    b_dup_res = tmp_path / "b-02b-dup-result.json"
     h_dup_res = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="id-02b-dup-result"
+        approval=_approve_and_provision(
+            fake, b_dup_res, approval_id="id-02b-dup-result"
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "02b-dup-result",
-        budget_file=tmp_path / "b-02b-dup-result.json",
+        budget_file=b_dup_res,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1550,14 +1578,15 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
         raw_02a_stdout=missing_usage_line,
     )
     before = len(fake.inference_calls)
+    b_bad_02a = tmp_path / "b-bad-usage-02a.json"
     h_bad_02a = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="id-bad-usage-02a"
+        approval=_approve_and_provision(
+            fake, b_bad_02a, approval_id="id-bad-usage-02a"
         ),
         canary_config=canary_cfg,
         report_dir=report_dir / "bad-usage-02a",
-        budget_file=tmp_path / "b-bad-usage-02a.json",
+        budget_file=b_bad_02a,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1569,14 +1598,13 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
     )
 
     fake.set(stream_seq=0, raw_02a_stdout=None, raw_03_stdout=missing_usage_line)
+    b_bad_03 = tmp_path / "b-bad-usage-03.json"
     h_bad_03 = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="id-bad-usage-03"
-        ),
+        approval=_approve_and_provision(fake, b_bad_03, approval_id="id-bad-usage-03"),
         canary_config=canary_cfg,
         report_dir=report_dir / "bad-usage-03",
-        budget_file=tmp_path / "b-bad-usage-03.json",
+        budget_file=b_bad_03,
         allow_test_home=True,
         verify_git_clean=False,
     )
@@ -1637,14 +1665,13 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
 
     # Process inspection error during hygiene records FAIL and still writes report.
     fake.set(stream_seq=0, raw_03_stdout=None)
+    b_insp = tmp_path / "b-inspector-fail.json"
     h_insp_fail = S0.Stage0Harness(
         mode=S0.StageMode.STAGE0B,
-        approval=S0.generate_approval_manifest(
-            stage="stage0b", approval_id="id-inspector-fail"
-        ),
+        approval=_approve_and_provision(fake, b_insp, approval_id="id-inspector-fail"),
         canary_config=canary_cfg,
         report_dir=report_dir / "inspector-fail",
-        budget_file=tmp_path / "b-inspector-fail.json",
+        budget_file=b_insp,
         allow_test_home=True,
         verify_git_clean=False,
         process_inspector=lambda *_a, **_kw: (_ for _ in ()).throw(
@@ -1657,3 +1684,206 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
     assert any(
         s["step"] == "0.6" and s["outcome"] == "FAIL" for s in r_insp_fail["steps"]
     )
+
+
+def test_group2_approval_status_ledger_binding_locking_and_canary_home_lock(
+    stage0_env, tmp_path: Path
+):
+    disposable_home, fake, canary_cfg, report_dir, _, _, _ = stage0_env
+    bin_sha = S0.sha256_file(fake.path)
+
+    # 2.1a: Default DRAFT manifest from generate_approval_manifest is refused (0 calls).
+    draft = S0.generate_approval_manifest(
+        stage="stage0b",
+        approval_id="id-draft",
+        expected_binary_sha256=bin_sha,
+    )
+    draft_ledger = tmp_path / "draft-ledger.json"
+    S0.provision_budget_ledger(draft, draft_ledger)
+    r_draft = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=draft,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "g2-draft",
+        budget_file=draft_ledger,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_draft["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+    assert any(
+        s["step"] == "interlock" and "DRAFT" in s["summary"] for s in r_draft["steps"]
+    )
+
+    # 2.1b: Approved manifest WITHOUT pinned expected_binary_sha256 is refused (0 calls).
+    unpinned = S0.generate_approval_manifest(
+        stage="stage0b",
+        approval_id="id-unpinned",
+        expected_binary_sha256=None,
+        approver="maintainer",
+        approved_date="2026-12-25",
+        status=S0.APPROVED_MANIFEST_STATUS,
+    )
+    unpinned_ledger = tmp_path / "unpinned-ledger.json"
+    S0.provision_budget_ledger(unpinned, unpinned_ledger)
+    r_unpinned = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=unpinned,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "g2-unpinned",
+        budget_file=unpinned_ledger,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_unpinned["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+    assert any(
+        s["step"] == "interlock" and "expected_binary_sha256" in s["summary"]
+        for s in r_unpinned["steps"]
+    )
+
+    # 2.2a: Missing or replaced budget ledger is refused before execution (0 calls).
+    b_missing = tmp_path / "missing-ledger.json"
+    approved_missing = S0.generate_approval_manifest(
+        stage="stage0b",
+        approval_id="id-missing-ledger",
+        expected_binary_sha256=bin_sha,
+        approver="maintainer",
+        approved_date="2026-12-25",
+        status=S0.APPROVED_MANIFEST_STATUS,
+    )
+    r_missing = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approved_missing,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "g2-missing-ledger",
+        budget_file=b_missing,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_missing["overall_outcome"] == "FAIL"
+    assert not b_missing.exists()
+    assert len(fake.inference_calls) == 0
+
+    # Replaced ledger (wrong ledger_id) is also refused.
+    b_replaced = tmp_path / "replaced-ledger.json"
+    b_replaced.write_text(
+        json.dumps(
+            {
+                "approval_id": approved_missing.approval_id,
+                "ledger_id": "forged-other-ledger",
+                "limit": 3,
+                "used": 0,
+                "consumed_steps": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_replaced = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approved_missing,
+        canary_config=canary_cfg,
+        report_dir=report_dir / "g2-replaced-ledger",
+        budget_file=b_replaced,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    assert r_replaced["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 0
+    assert any(
+        s["step"] == "interlock" and "identity mismatch" in s["summary"]
+        for s in r_replaced["steps"]
+    )
+
+    # 2.2b: Interprocess locking serializes competing budget consumptions (limit=2, 4 workers -> 2 ok, 2 rejected).
+    concurrent_ledger = tmp_path / "concurrent-ledger.json"
+    conc_approval = _approve_and_provision(
+        fake, concurrent_ledger, approval_id="id-concurrent", max_calls=2
+    )
+    worker_code = (
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('s0', {str(HARNESS_PATH)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['s0'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "b = mod.PersistentInvocationBudget(\n"
+        "    limit=2,\n"
+        f"    approval_id={conc_approval.approval_id!r},\n"
+        f"    ledger_id={conc_approval.ledger_id!r},\n"
+        f"    ledger_path=Path({str(concurrent_ledger)!r}),\n"
+        "    require_existing=True,\n"
+        ")\n"
+        "try:\n"
+        "    used = b.consume(sys.argv[1])\n"
+        "    print(f'OK:{used}')\n"
+        "except mod.BudgetExceededError:\n"
+        "    print('REJECTED')\n"
+    )
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", worker_code, f"w{i}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for i in range(4)
+    ]
+    outputs = []
+    for p in procs:
+        out, err = p.communicate(timeout=15)
+        assert p.returncode == 0, err
+        outputs.append(out.strip())
+    assert sorted(outputs) == ["OK:1", "OK:2", "REJECTED", "REJECTED"]
+    final_ledger = json.loads(concurrent_ledger.read_text(encoding="utf-8"))
+    assert final_ledger["used"] == 2
+    assert len(final_ledger["consumed_steps"]) == 2
+
+    # 2.3: Exclusive HOME canary ownership lock blocks concurrent setup, cleanup, and stage0b.
+    holder_ready = tmp_path / "holder.ready"
+    holder_stop = tmp_path / "holder.stop"
+    holder_code = (
+        "import fcntl, os, time\n"
+        "from pathlib import Path\n"
+        f"lock_path = Path({str(disposable_home / S0.CANARY_HOME_LOCK_FILENAME)!r})\n"
+        "fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        f"Path({str(holder_ready)!r}).write_text('ready')\n"
+        f"while not Path({str(holder_stop)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+        "fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "os.close(fd)\n"
+    )
+    holder = subprocess.Popen([sys.executable, "-c", holder_code])
+    try:
+        deadline = time.monotonic() + 5.0
+        while not holder_ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert holder_ready.exists()
+
+        with pytest.raises(S0.SafetyInterlockError, match="owns canary configuration"):
+            S0.setup_canaries(
+                disposable_home, tmp_path / "canaries-2", allow_test_home=True
+            )
+        with pytest.raises(S0.SafetyInterlockError, match="owns canary configuration"):
+            S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=disposable_home)
+
+        b_locked = tmp_path / "locked-ledger.json"
+        r_locked = S0.Stage0Harness(
+            mode=S0.StageMode.STAGE0B,
+            approval=_approve_and_provision(fake, b_locked, approval_id="id-locked"),
+            canary_config=canary_cfg,
+            report_dir=report_dir / "g2-locked",
+            budget_file=b_locked,
+            allow_test_home=True,
+            verify_git_clean=False,
+        ).run()
+        assert r_locked["overall_outcome"] == "FAIL"
+        assert len(fake.inference_calls) == 0
+        assert any(
+            s["step"] == "interlock" and "owns canary configuration" in s["summary"]
+            for s in r_locked["steps"]
+        )
+    finally:
+        holder_stop.write_text("stop", encoding="utf-8")
+        holder.wait(timeout=5)
