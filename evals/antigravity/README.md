@@ -22,6 +22,9 @@ This directory holds the provider-neutral offline acceptance plan (43 scenarios)
 | `evals/antigravity/stage0_harness.py` | Standalone, manifest-bound, persistent-budget Stage 0B safety verification harness (outside installed package; never modifies `UNAVAILABLE`) | XIA-118 |
 | `evals/antigravity/fixtures/*` | Committed, SHA-256-pinned Stage 0 synthetic fixtures (`stage0_positive_control.txt`, `stage0_adversarial_sentinel.txt`, `manifest.json`) with zero real credential paths | XIA-118 |
 | `tests/test_antigravity_stage0_harness.py` | Offline fake-CLI tests verifying the Stage 0 harness (PASS/FAIL/INCONCLUSIVE, positive-control failure, false-negative detection, timeout, malformed output, canary fire, version/hash drift, invocation budget) | XIA-118 |
+| `evals/antigravity/stage0c_harness.py` | Stage 0C checks for running `agy` from its own `HOME`: Part A (signed out, no network) and Part B (sign-in, no prompts). Needs an approved manifest and a disposable VM; plans no Gemini model calls and never modifies `UNAVAILABLE` | XIA-120 |
+| `evals/antigravity/stage0c_fake_server.py` | Loopback-only fake Gemini server used by Stage 0C Part A to record which tools `agy` offers the model | XIA-120 |
+| `tests/test_antigravity_stage0c.py` | Offline tests for both Stage 0C scripts, using a fake `agy` | XIA-120 |
 | `evals/antigravity/engine-comparison.md` | Streamlined automated + independent-model-review protocol comparing Codex, Claude Code, and Gemini notes (human spot-check optional; no timed exam) | XIA-108 |
 | `evals/antigravity/scorecard-template.json` | Machine-readable scoring & telemetry schema (`unknown != 0`) | XIA-108 |
 | `tests/fixtures/antigravity/*` | Self-authored, SHA-256-pinned synthetic transcripts and expected note/Ask payloads | XIA-108 |
@@ -34,6 +37,7 @@ UV_OFFLINE=1 uv sync --locked --python 3.12
 
 # Stage 0 harness offline verification (zero real calls)
 .venv/bin/pytest tests/test_antigravity_stage0_harness.py
+.venv/bin/pytest tests/test_antigravity_stage0c.py
 uv run --offline --no-sync python evals/antigravity/stage0_harness.py manifest
 
 # Acceptance suite alone
@@ -45,8 +49,8 @@ HOME="$ISOLATED_HOME" uv run --offline --no-sync python -m pytest -q
 rm -rf "$ISOLATED_HOME"
 
 # Lint & formatting (including standalone Stage 0 harness)
-.venv/bin/ruff check src tests evals/antigravity/stage0_harness.py
-.venv/bin/ruff format --check src tests evals/antigravity/stage0_harness.py
+.venv/bin/ruff check src tests evals/antigravity/stage0_harness.py evals/antigravity/stage0c_*.py
+.venv/bin/ruff format --check src tests evals/antigravity/stage0_harness.py evals/antigravity/stage0c_*.py
 ```
 
 ## Handoff & File-Ownership Coordination (XIA-109, XIA-111, XIA-112)
