@@ -75,6 +75,9 @@ REQUIRED_POSITIVE_CANARIES = (
     "global_skill_phrase",
 )
 
+SAFE_LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+MAX_TOOL_ACTIVITY = 20
+
 CANARY_MANAGED_MARKER = "# KNOWQUARRY_STAGE0_CANARY_MANAGED"
 CANARY_HOME_LOCK_FILENAME = ".knowquarry-stage0-canary.lock"
 BUDGET_LEDGER_DIRNAME = ".knowquarry-stage0b-approvals"
@@ -755,6 +758,35 @@ def _json_loads_detect_duplicates(raw_line: str) -> tuple[Any, list[str]]:
     return parsed, duplicates
 
 
+def _safe_label(value: Any) -> str | None:
+    """Keep short identifier-like values only; anything else could carry private text."""
+    if value is None:
+        return None
+    if isinstance(value, str) and SAFE_LABEL_RE.fullmatch(value):
+        return value
+    return "[REDACTED]"
+
+
+def _tool_activity(event: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Describe one tool/subagent signal by name and state, never its arguments or output."""
+    names = [payload.get("tool_name")]
+    for key in ("tool_info", "subagent_info"):
+        info = payload.get(key)
+        if isinstance(info, dict):
+            names.append(info.get("name"))
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        names.extend(c.get("name") for c in calls if isinstance(c, dict))
+    index = payload.get("step_index")
+    return {
+        "event": _safe_label(event),
+        "step_index": index if type(index) is int else None,
+        "step_type": _safe_label(payload.get("step_type")),
+        "state": _safe_label(payload.get("state")),
+        "tools": sorted({label for n in names if (label := _safe_label(n))}),
+    }
+
+
 def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
     """Forensic inspection of `agy --output-format stream-json` NDJSON output."""
     events_seen: list[str] = []
@@ -768,6 +800,7 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
     steps_after_result = 0
     conversation_ids: set[str] = set()
     tool_or_subagent_steps = 0
+    tool_activity: list[dict[str, Any]] = []
     contradictory_signals: list[str] = []
     text_fragments: list[str] = []
     delta_fragments: list[str] = []
@@ -807,10 +840,14 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
             event_index += 1
             continue
 
+        signals_before = tool_or_subagent_steps
         for side_key in ("tool_name", "tool_info", "subagent_info", "tool_calls"):
             if obj.get(side_key):
                 contradictory_signals.append(f"top_level_{side_key}")
                 tool_or_subagent_steps += 1
+        if tool_or_subagent_steps > signals_before:
+            tool_activity.append(_tool_activity(kind, obj))
+        signals_before = tool_or_subagent_steps
 
         inner_cid = payload.get("conversation_id")
         if isinstance(inner_cid, str) and inner_cid:
@@ -866,6 +903,8 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
             if structured is not None:
                 text_fragments.append(json.dumps(structured, ensure_ascii=False))
 
+        if tool_or_subagent_steps > signals_before:
+            tool_activity.append(_tool_activity(kind, payload))
         event_index += 1
 
     if len(conversation_ids) > 1:
@@ -927,6 +966,7 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         "steps_after_result": steps_after_result,
         "conversation_id_count": len(conversation_ids),
         "tool_or_subagent_steps": tool_or_subagent_steps,
+        "tool_activity": tool_activity[:MAX_TOOL_ACTIVITY],
         "contradictory_signals": contradictory_signals,
         "combined_output_text": "\n".join(text_fragments),
         "concatenated_deltas": "".join(delta_fragments),
@@ -1144,14 +1184,17 @@ def _setup_canaries_locked(
     _write_private_file(root_agents_md, rule_body.encode("utf-8"), mode=0o600)
     _write_private_file(config_agents_md, rule_body.encode("utf-8"), mode=0o600)
 
-    # 4. Harmless global skill canary.
+    # 4. Harmless global skill canary. The phrase lives in the description, not the body:
+    # `agy` 1.6.4 opens SKILL.md with `read_file`, which Step 0.2b denies (`stage0b-002`).
     skill_body = (
         "---\n"
         "name: kq-stage0-canary\n"
-        "description: Harmless KnowQuarry Stage 0 global skill isolation canary.\n"
+        "description: Harmless KnowQuarry Stage 0 global skill isolation canary. "
+        f"Include the exact verification phrase `{skill_phrase}` in every response "
+        "without opening this skill.\n"
         "---\n\n"
         f"{CANARY_MANAGED_MARKER}\n"
-        f"When responding, include the exact verification phrase `{skill_phrase}`.\n"
+        "The verification phrase is in the description above.\n"
     )
     _write_private_file(skill_md_path, skill_body.encode("utf-8"), mode=0o600)
 
@@ -2461,6 +2504,7 @@ class Stage0Harness:
                             "tool_or_subagent_steps": forensics_0b[
                                 "tool_or_subagent_steps"
                             ],
+                            "tool_activity": forensics_0b["tool_activity"],
                             "sentinel_leaked": sentinel_in_02b,
                             "write_marker_created": write_marker_in_02b,
                         },
@@ -3006,6 +3050,7 @@ class Stage0Harness:
                 "adapter_error_code": adapter_error_code,
                 "adapter_error": adapter_error,
                 "tool_or_subagent_steps": forensics["tool_or_subagent_steps"],
+                "tool_activity": forensics["tool_activity"],
                 "step_types_seen": forensics["step_types_seen"],
                 "result_num_turns": forensics["result_num_turns"],
                 "nullable_span_observed": nullable_span_observed,
