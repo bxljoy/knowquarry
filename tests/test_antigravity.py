@@ -688,6 +688,8 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
         with pytest.raises(Failure) as caught:
             run_note(root, ids[0])
         assert caught.value.code == ErrorCode.RUNTIME_OUTDATED
+    # Exactly one version: an extra entry must fail here, not only the samples above.
+    assert antigravity.VERIFIED_VERSIONS == ("1.6.4",)
     assert antigravity.supported("1.6.4") is True
     assert antigravity.supported("1.6.1") is False
     assert antigravity.supported("1.6.2") is False

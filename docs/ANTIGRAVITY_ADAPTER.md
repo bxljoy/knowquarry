@@ -108,8 +108,9 @@ surfaces cleanly as `cancelled` (never masked by `PermissionError` on macOS).
    vs. a Workspace Gemini Team seat.** This rule is a personal-use maintainer policy
    relying on user confirmation of the personal account plus full-envelope negative
    filtering. Exact Google AI Pro vs. Ultra tier identification is not required and never
-   claimed. PR #67 (Stage 0B safety harness) is merged at `52cf878`, and Stage 0B on
-   `agy 1.6.4` is the next separately approved verification gate.
+   claimed. PR #67 (Stage 0B safety harness) is merged at `52cf878`. Stage 0B on
+   `agy 1.6.4` is the next verification gate and is **not yet approved**: running it
+   requires a fresh manifest, an independent review, and separate maintainer approval.
 5. **Dynamic first-party model catalog (`agy --no-server --settings <tmp> models`):**
    Accepts only first-party single-model Gemini slugs
    (`^(gemini-[a-z0-9._-]+)-(low|medium|high|xhigh|max)$`, excluding `Orchestrator` and
