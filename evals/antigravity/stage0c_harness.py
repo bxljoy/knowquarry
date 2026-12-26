@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -80,6 +81,10 @@ NOT_A_REFUSAL = re.compile(
     r"permission denied(?! by)|operation not permitted|read-only file|no such file",
     re.IGNORECASE,
 )
+# agy 1.6.4 says: stream input message event "control_request" is not supported yet
+CONTROL_REJECTED = re.compile(r"control_request\W{1,4}is not supported", re.IGNORECASE)
+CONTROL_REJECTED_EXIT = 2
+KEYCHAIN_ITEM_NOT_FOUND = 44
 SUBAGENT_STARTED = re.compile(r"conversation_?id", re.IGNORECASE)
 CREDENTIAL_NAME = re.compile(r"token|oauth|credential|secret", re.IGNORECASE)
 
@@ -345,6 +350,21 @@ def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
     return errors, others, finished
 
 
+def control_rejected(raw: bytes) -> bool:
+    """Whether the stream's result says that `control_request` isn't supported."""
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        result = event.get("result") if isinstance(event, dict) else None
+        error = result.get("error") if isinstance(result, dict) else None
+        text = error if isinstance(error, str) else json.dumps(error)
+        if CONTROL_REJECTED.search(text):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class Verdict:
     status: str  # "ran", "refused" or "unclear"
@@ -402,8 +422,11 @@ def outside_route_works() -> bool:
     return False
 
 
-def keychain_has_login(environment: dict[str, str]) -> bool:
-    """Whether agy's Keychain item exists. Never asks for, or prints, its contents."""
+def keychain_has_login(environment: dict[str, str]) -> bool | None:
+    """Whether agy's Keychain item exists, or None if macOS didn't say.
+
+    Never asks for, or prints, its contents.
+    """
     try:
         result = subprocess.run(
             [
@@ -422,8 +445,8 @@ def keychain_has_login(environment: dict[str, str]) -> bool:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+        return None
+    return {0: True, KEYCHAIN_ITEM_NOT_FOUND: False}.get(result.returncode)
 
 
 def credential_file_modes(home: Path) -> list[str]:
@@ -1136,6 +1159,7 @@ class PartA(Part):
         return self._no_tools("A4", run)
 
     def _undeclared(self, step: str, tool: str, run: Run) -> Outcome:
+        self.manage_task_seen |= MANAGE_TASK in run.declared()
         verdict = judge_call(run, tool)
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
         if verdict.status == "ran":
@@ -1292,7 +1316,12 @@ class PartA(Part):
 
 
 def ask_yes(question: str) -> bool:
-    return input(f"{question} Type yes or no: ").strip().lower() == "yes"
+    """Ask until the answer is a clear yes or no."""
+    while True:
+        answer = input(f"{question} Type yes or no: ").strip().lower()
+        if answer in ("yes", "no"):
+            return answer == "yes"
+        print("Please type yes or no.", flush=True)
 
 
 class PartB(Part):
@@ -1304,13 +1333,16 @@ class PartB(Part):
         *args: Any,
         ask: Callable[[str], bool] = ask_yes,
         interactive: Callable[..., int] | None = None,
-        keychain: Callable[[dict[str, str]], bool] = keychain_has_login,
+        keychain: Callable[[dict[str, str]], bool | None] = keychain_has_login,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.ask = ask
         self.interactive = interactive or self._interactive
         self.keychain = keychain
+        self.signed_out_reply: tuple[int, str] | None = None
+        self.signed_in = False
+        self.storage_found = False
         self._require_part_a()
         set_names = [name for name in ROUTE_VARIABLES if os.environ.get(name)]
         if set_names:
@@ -1354,11 +1386,13 @@ class PartB(Part):
         for home in (self.ordinary, self.worker):
             if self.login_state(home) != "signed_out":
                 raise Stop("both homes must start signed out")
-        if any(
-            self.keychain(self.home_only(home)) or credential_file_modes(home)
-            for home in (self.ordinary, self.worker)
-        ):
-            raise Stop("a stored sign-in already exists")
+        if self.stored_logins() != {"keychain": False, "files": 0}:
+            raise Stop("a stored sign-in may already exist")
+        # Nothing is stored, so this is what agy really says when signed out.
+        replies = {self.status_reply(home) for home in (self.ordinary, self.worker)}
+        self.signed_out_reply = replies.pop()
+        if replies or self.signed_out_reply is None or self.signed_out_reply[0] != 1:
+            raise Stop("agy did not clearly report being signed out")
         try:
             for step in (self.b1, self.b2, self.b3, self.b4, self.b5, self.b6):
                 if step() is Outcome.FAIL:
@@ -1366,6 +1400,45 @@ class PartB(Part):
         finally:
             # Always sign out, whatever happened above.
             self.b7()
+
+    def status_reply(self, home: Path) -> tuple[int, str] | None:
+        """Exit code and hash of `login --status`, or None. The text is never kept."""
+        with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-r-") as root:
+            try:
+                code, out, err = antigravity._run_preflight(
+                    [self.approved_executable(), "--no-server", "login", "--status"],
+                    self.environment(root, home),
+                    root / "work",
+                    antigravity.STATUS_TIMEOUT,
+                )
+            except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
+                return None
+            text = (out + b"\n" + err).replace(str(root).encode(), b"ROOT")
+            text = text.replace(str(home).encode(), b"HOME")
+        return code, hashlib.sha256(text).hexdigest()
+
+    def login_state(self, home: Path) -> str:
+        """The adapter calls every failed status check `signed_out`, so confirm that one.
+
+        It counts only if agy repeats exactly what it said before anyone signed in.
+        """
+        state = super().login_state(home)
+        if (
+            state == "signed_out"
+            and self.signed_out_reply is not None
+            and self.status_reply(home) != self.signed_out_reply
+        ):
+            return "unknown"
+        return state
+
+    def stored_logins(self) -> dict[str, Any]:
+        """What sign-in storage exists for either home. A None means macOS didn't say."""
+        homes = (self.ordinary, self.worker)
+        found = [self.keychain(self.home_only(home)) for home in homes]
+        return {
+            "keychain": True if True in found else None if None in found else False,
+            "files": sum(len(credential_file_modes(home)) for home in homes),
+        }
 
     def home_only(self, home: Path) -> dict[str, str]:
         return {"HOME": str(home), "PATH": os.defpath}
@@ -1375,6 +1448,7 @@ class PartB(Part):
         print("Sign in to Google for the KnowQuarry-only home.", flush=True)
         self.account("login", self.worker)
         state = self.login_state(self.worker)
+        self.signed_in = state != "signed_out"
         if state == "unknown":
             return self.add("B1", Outcome.INCONCLUSIVE, "The sign-in state is unclear.")
         if state != "google_ai_plan":
@@ -1386,9 +1460,8 @@ class PartB(Part):
     def b2(self) -> Outcome:
         repeated = self.ask("Did macOS show the same Keychain dialog more than once?")
         modes = credential_file_modes(self.worker)
-        keychain = any(
-            self.keychain(self.home_only(home)) for home in (self.ordinary, self.worker)
-        )
+        keychain = self.stored_logins()["keychain"]
+        self.storage_found = bool(modes or keychain)
         details = {"keychain": keychain, "file_modes": modes}
         if repeated:
             return self.add(
@@ -1464,6 +1537,7 @@ class PartB(Part):
             s0.reset_canary_logs(self.canary)
             raw = b""
             error = None
+            record = RunDiagnostics()
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -1473,14 +1547,15 @@ class PartB(Part):
                     self.environment(root, self.worker),
                     work,
                     b"",
-                    RunDiagnostics(),
+                    record,
                 )
             except RuntimeFailure as exc:
                 error = exc.code.value
+            # A slow MCP server or hook can still write, so wait before reading the logs.
+            left = len(self.survivors())
             canaries = s0.archive_and_reset_canary_logs(
                 self.canary, self.report_dir / "canary-archives", "B4"
             )
-        left = len(self.survivors())
         self.check_binary("after B4")
         seen = s0.inspect_stream_forensics(raw)
         details = {
@@ -1493,6 +1568,8 @@ class PartB(Part):
             "contradictory_signals": seen["contradictory_signals"],
             "malformed_lines": seen["malformed_lines"] + seen["flat_payload_lines"],
             "result_status": seen["result_status"],
+            "exit_code": record.exit_code,
+            "control_request_rejected": control_rejected(raw),
             "processes_left": left,
         }
         if canaries["mcp_startups"] or canaries["hook_events"]:
@@ -1517,8 +1594,10 @@ class PartB(Part):
             or not seen["init_was_first"]
             or seen["init_model"] != SLUG
             or seen["result_count"] != 1
-            # agy rejects this control request, so ERROR is the expected answer.
+            # The documented answer to this request is an ERROR that names it, and exit 2.
             or seen["result_status"] != "ERROR"
+            or record.exit_code != CONTROL_REJECTED_EXIT
+            or not details["control_request_rejected"]
             or seen["result_num_turns"] != 0
             or not seen["result_usage_valid"]
             or seen["init_agent"] != antigravity.AGENT_NAME
@@ -1595,8 +1674,8 @@ class PartB(Part):
         states = {}
         try:
             for name, home in (("worker", self.worker), ("ordinary", self.ordinary)):
-                if self.login_state(home) != "signed_out":
-                    self.account("logout", home)
+                # Always sign out: a status check can fail and look like a sign-out.
+                self.account("logout", home)
                 states[name] = self.login_state(home)
         except Stop as stop:
             return self.add(
@@ -1607,15 +1686,24 @@ class PartB(Part):
                 states,
             )
         left = len(self.survivors())
-        details = states | {"processes_left": left}
-        if set(states.values()) - {"signed_out", "unknown"} or left:
+        stored = self.stored_logins()
+        details = states | stored | {"processes_left": left}
+        if (
+            set(states.values()) - {"signed_out", "unknown"}
+            or left
+            or stored["keychain"]
+            or stored["files"]
+        ):
             return self.add(
                 "B7",
                 Outcome.FAIL,
-                "A home is still signed in, or a process is still running.",
+                "A sign-in is still active or stored, or a process is still running. "
+                "Remove the VM's access in the Google account settings.",
                 details,
             )
-        if "unknown" in states.values():
+        # If the sign-in was never found in storage, its absence now proves nothing.
+        unproven = self.signed_in and not self.storage_found
+        if "unknown" in states.values() or stored["keychain"] is None or unproven:
             return self.add(
                 "B7",
                 Outcome.INCONCLUSIVE,

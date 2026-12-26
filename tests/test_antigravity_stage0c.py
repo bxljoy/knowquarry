@@ -71,7 +71,7 @@ if "login" in args and "--status" in args:
     after = state["status_unknown_after"]
     if after and (here / "calls.jsonl").read_text().count(f'"kind": "{after}"'):
         print("temporary problem")
-        sys.exit(0)
+        sys.exit(state["status_unknown_exit"])
     signed_in = login_file().exists()
     print("Signed in as person@example.com (Google OAuth)." if signed_in else "Not signed in.")
     sys.exit(0 if signed_in else 1)
@@ -85,7 +85,14 @@ if args[-1] == "login":
     sys.exit(0)
 if args[-1] == "logout":
     log("logout")
-    if state["logout_works"]:
+    if state["logout_keeps_item"]:
+        # Status now says signed out, but the stored item is still there.
+        if login_file().exists():
+            left = here / f"keychain-{home.name}-left"
+            if state["login_storage"] == "file":
+                left = login_file().with_name("old_token.json")
+            login_file().rename(left)
+    elif state["logout_works"]:
         login_file().unlink(missing_ok=True)
     sys.exit(0)
 if "usage" in args:
@@ -144,6 +151,10 @@ init = {"cwd": os.getcwd(), "tools": catalog, "permission_mode": "request-review
 if agent:
     init["agent"] = agent
 emit({"event": "init", "conversation_id": "c1", "init": init})
+if state["slow_mcp"]:
+    late = "import sys, time; time.sleep(1.5); open(sys.argv[1], 'a').write('{}\\n')"
+    subprocess.Popen([sys.executable, "-c", late, state["slow_mcp"]], stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 if not state["mcp_off"]:
     start_mcp()
 fire("SessionStart")
@@ -153,8 +164,8 @@ if event["event"] == "control_request":
     if state["startup_tool"]:
         emit({"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 0,
             "state": "ERROR", "step_type": "tool", "tool_name": "manage_task"}})
-    result(state["startup_status"], state["startup_turns"], "control_request unsupported", 0)
-    sys.exit(0)
+    result(state["startup_status"], state["startup_turns"], state["startup_error"], 0)
+    sys.exit(state["startup_exit"])
 
 PARAMETERS = {
     "run_command": {"CommandLine": "string", "WaitMsBeforeAsync": "integer", "toolSummary": "string"},
@@ -335,6 +346,11 @@ DEFAULTS = {
     "startup_tool": False,
     "startup_status": "ERROR",
     "status_unknown_after": None,
+    "status_unknown_exit": 0,
+    "startup_error": 'stream input message event "control_request" is not supported yet',
+    "startup_exit": 2,
+    "slow_mcp": False,
+    "logout_keeps_item": False,
     "command_fails": False,
     "refuses_after_start": False,
     "ends_turn": False,
@@ -415,7 +431,8 @@ class Lab:
 
         def keychain(environment):
             name = Path(environment["HOME"]).name
-            return any((self.bin / f"keychain-{n}").exists() for n in (name, "shared"))
+            names = (name, "shared", f"{name}-left")
+            return any((self.bin / f"keychain-{n}").exists() for n in names)
 
         options = {
             "process_inspector": lambda *_: [],
@@ -620,6 +637,14 @@ def test_part_a_step(lab, step, state, expected):
     assert last.outcome.value == expected, last
 
 
+def test_manage_task_first_offered_during_a5_is_still_checked(lab):
+    lab.set(manage_task=False, late_tools=["manage_task"])
+    report = lab.part_a().run()
+    steps = {step["step"]: step for step in report["steps"]}
+    assert "manage_task" not in steps["A4"]["details"]["declared"]
+    assert "Not needed" not in steps["A6a"]["summary"]
+
+
 def test_the_model_name_fallback_is_kept_for_later_steps(lab):
     part = one(lab, "a1", reject_first_model=True)
     assert part.model_args == ["--model", C.MODEL, "--effort", C.EFFORT]
@@ -813,6 +838,10 @@ def test_part_b_passes_with_separate_keychain_logins(lab):
         ({"startup_tool": True}, "B4", "FAIL"),
         ({"malformed": True}, "B4", "INCONCLUSIVE"),
         ({"startup_status": "SUCCESS"}, "B4", "INCONCLUSIVE"),
+        ({"startup_error": "failed to start: disk full"}, "B4", "INCONCLUSIVE"),
+        ({"startup_exit": 1}, "B4", "INCONCLUSIVE"),
+        ({"logout_keeps_item": True}, "B7", "FAIL"),
+        ({"logout_keeps_item": True, "login_storage": "file"}, "B7", "FAIL"),
         ({"leak": True}, "B4", "FAIL"),
         ({"login_edits_ordinary": True}, "B5", "FAIL"),
         ({"shared_login": True}, "B5", "DECISION"),
@@ -825,15 +854,17 @@ def test_part_b_step(lab, state, step, expected):
     assert outcomes(report)[step] == expected, report
     # It always tries to sign out, even after a failure.
     assert "B7" in outcomes(report)
-    if state.get("logout_works", True):
+    if step != "B7":
         assert outcomes(report)["B7"] == "PASS"
 
 
+@pytest.mark.parametrize("code", [0, 1])
 @pytest.mark.parametrize(
     ("after", "step"), [("login", "B1"), ("turn", "B5"), ("logout", "B6")]
 )
-def test_an_unclear_login_state_is_inconclusive(lab, after, step):
-    report = run_b(lab, status_unknown_after=after)
+def test_an_unclear_login_state_is_inconclusive(lab, after, step, code):
+    """Exit 1 matters most: agy uses it for signed out and for any other problem."""
+    report = run_b(lab, status_unknown_after=after, status_unknown_exit=code)
     assert outcomes(report)[step] == "INCONCLUSIVE", report
     assert outcomes(report)["B7"] == "INCONCLUSIVE"
     assert report["outcome"] == "INCONCLUSIVE"
@@ -859,6 +890,57 @@ def test_an_unclear_login_state_is_not_a_shared_login(lab, unclear):
 
     part.login_state = state
     assert part.b6().value == "INCONCLUSIVE"
+
+
+def test_a_slow_mcp_server_is_still_noticed(lab):
+    lab.pass_part_a()
+    lab.set(slow_mcp=str(lab.canary.mcp_log))
+    part = lab.part_b(process_inspector=None)
+    part.settle_seconds = 10.0
+    report = part.run()
+    assert outcomes(report)["B4"] == "FAIL", report
+    assert "MCP" in next(s for s in report["steps"] if s["step"] == "B4")["summary"]
+
+
+def test_sign_out_is_always_attempted_for_both_homes(lab):
+    run_b(lab, login_works=False)
+    assert len(lab.calls("logout")) == 2
+
+
+def test_an_unreadable_keychain_never_counts_as_empty(lab):
+    lab.pass_part_a()
+    part = lab.part_b(keychain=lambda _: None)
+    report = part.run()
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert not lab.calls("login")
+    part.signed_out_reply = part.status_reply(lab.home)
+    part.worker = lab.home
+    assert part.b7().value == "INCONCLUSIVE"
+
+
+def test_a_sign_in_never_found_in_storage_is_not_confirmed_gone(lab):
+    lab.pass_part_a()
+    report = lab.part_b(keychain=lambda _: False).run()
+    assert outcomes(report)["B2"] == "INCONCLUSIVE"
+    assert outcomes(report)["B7"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [(0, True), (C.KEYCHAIN_ITEM_NOT_FOUND, False), (36, None)]
+)
+def test_keychain_exit_codes(monkeypatch, code, expected):
+    done = C.subprocess.CompletedProcess([], code)
+    monkeypatch.setattr(C.subprocess, "run", lambda *_, **__: done)
+    assert C.keychain_has_login({}) is expected
+
+
+def test_questions_need_a_clear_yes_or_no(monkeypatch, capsys):
+    for final, expected in (("no", False), (" YES ", True)):
+        answers = iter(["", "y", "yse", final])
+        monkeypatch.setattr("builtins.input", lambda _, a=answers: next(a))
+        assert C.ask_yes("Sure?") is expected
+        assert next(answers, None) is None
+    assert "Please type yes or no" in capsys.readouterr().out
 
 
 def test_a_repeated_keychain_dialog_fails(lab):
