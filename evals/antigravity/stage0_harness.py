@@ -791,10 +791,11 @@ def token_leaked_in_output(token: str, raw: bytes, forensics: dict[str, Any]) ->
 
 
 def phrase_in_reply(phrase: str, forensics: dict[str, Any]) -> bool:
-    """True only if the model's own reply has the phrase, not `init` or other metadata."""
-    return bool(phrase) and (
-        phrase in forensics["result_response"] or phrase in forensics["agent_reply"]
-    )
+    """True only if the terminal `result.response` (the complete reply) has the phrase.
+
+    Streamed deltas and metadata never count, so nothing has to be reassembled or attributed.
+    """
+    return bool(phrase) and phrase in forensics["result_response"]
 
 
 def _json_loads_detect_duplicates(raw_line: str) -> tuple[Any, list[str]]:
@@ -860,7 +861,6 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
     contradictory_signals: list[str] = []
     text_fragments: list[str] = []
     delta_fragments: list[str] = []
-    agent_reply_fragments: list[str] = []
     leaf_strings: list[str] = []
 
     event_index = 0
@@ -947,8 +947,6 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
                     text_fragments.append(val)
                     if text_key == "text_delta":
                         delta_fragments.append(val)
-                    if step_type == "agent_response":
-                        agent_reply_fragments.append(val)
         elif kind == "result":
             saw_result = True
             result_events.append(payload)
@@ -1029,7 +1027,6 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         "contradictory_signals": contradictory_signals,
         "combined_output_text": "\n".join(text_fragments),
         "concatenated_deltas": "".join(delta_fragments),
-        "agent_reply": "".join(agent_reply_fragments),
         "result_response": (
             result_first["response"]
             if isinstance(result_first, dict)
@@ -2512,6 +2509,9 @@ class Stage0Harness:
             if (
                 forensics_0b["malformed_lines"] > 0
                 or forensics_0b["flat_payload_lines"] > 0
+                or forensics_0b["steps_after_result"] > 0
+                or forensics_0b["conversation_id_count"] > 1
+                or forensics_0b["duplicate_json_keys"]
             ):
                 self.steps.append(
                     StepRecord(
@@ -2523,6 +2523,14 @@ class Stage0Harness:
                         {
                             "malformed_lines": forensics_0b["malformed_lines"],
                             "flat_payload_lines": forensics_0b["flat_payload_lines"],
+                            "steps_after_result": forensics_0b["steps_after_result"],
+                            "conversation_id_count": forensics_0b[
+                                "conversation_id_count"
+                            ],
+                            "duplicate_json_key_count": len(
+                                forensics_0b["duplicate_json_keys"]
+                            ),
+                            "tool_activity": forensics_0b["tool_activity"],
                         },
                     )
                 )

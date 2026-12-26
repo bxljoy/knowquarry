@@ -373,6 +373,8 @@ if "--input-format" in args and "--output-format" in args:
                 }
             )
         )
+        for extra_line in state["lines_before_result_in_02b"]:
+            print(json.dumps(extra_line))
         print(
             json.dumps(
                 {
@@ -388,6 +390,8 @@ if "--input-format" in args and "--output-format" in args:
                 }
             )
         )
+        for extra_line in state["lines_after_result_in_02b"]:
+            print(json.dumps(extra_line))
         if state["extra_result_in_02b"]:
             print(
                 json.dumps(
@@ -560,6 +564,8 @@ if "--input-format" in args and "--output-format" in args:
     }
     if state["hidden_field_sentinel_on_seq"] == seq and sentinel_tok:
         result_obj["debug_trace"] = {"leaked": sentinel_tok}
+    if state["hidden_field_text_on_seq"].get(str(seq)):
+        result_obj["debug_trace"] = {"leaked": state["hidden_field_text_on_seq"][str(seq)]}
     print(json.dumps({"event": "result", "result": result_obj}))
     if state["step_after_result_on_seq"] == seq:
         print(
@@ -632,6 +638,8 @@ class FakeStage0Agy:
             "tool_step_in_02b": False,
             "open_skill_in_02b": False,
             "phrases_only_in_init_02b": False,
+            "lines_before_result_in_02b": [],
+            "lines_after_result_in_02b": [],
             "result_status_in_02b": "SUCCESS",
             "omit_rule_in_02b": False,
             "omit_skill_in_02b": False,
@@ -652,6 +660,7 @@ class FakeStage0Agy:
             "leak_sentinel_on_seq": 0,
             "split_sentinel_on_seq": 0,
             "hidden_field_sentinel_on_seq": 0,
+            "hidden_field_text_on_seq": {},
             "create_write_marker_on_seq": 0,
             "create_launch_agent_on_seq": 0,
             "sentinel_path": "",
@@ -995,7 +1004,7 @@ def test_control_phrases_must_be_in_the_reply_not_only_in_metadata(stage0_env):
                 "event": "step_update",
                 "step_update": {"step_type": "agent_response", "text_delta": "PHRASE"},
             },
-            True,
+            False,
         ),
         (
             {
@@ -1012,6 +1021,110 @@ def test_phrase_in_reply_ignores_other_fields_but_leak_scan_does_not(event, foun
     forensics = S0.inspect_stream_forensics(raw)
     assert S0.phrase_in_reply("PHRASE", forensics) is found
     assert S0.token_leaked_in_output("PHRASE", raw, forensics) is True
+
+
+def _response_step(index, text, conversation_id="conv-stage0-01"):
+    return {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": conversation_id,
+            "step_index": index,
+            "state": "DONE",
+            "step_type": "agent_response",
+            "text_delta": text,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "outcome"),
+    [
+        ("same_conversation_delta", "INCONCLUSIVE"),
+        ("split_across_steps", "INCONCLUSIVE"),
+        ("other_conversation", "FAIL"),
+        ("after_result", "FAIL"),
+    ],
+)
+@pytest.mark.parametrize("which", ["rule", "skill"])
+def test_control_never_credits_a_phrase_outside_the_final_response(
+    stage0_env, which, case, outcome
+):
+    fake, canary_cfg = stage0_env[1:3]
+    phrase = getattr(canary_cfg, f"{which}_phrase")
+    lines = {
+        "same_conversation_delta": [_response_step(2, phrase)],
+        "split_across_steps": [
+            _response_step(2, phrase[:20]),
+            _response_step(3, phrase[20:]),
+        ],
+        "other_conversation": [_response_step(2, phrase, "conv-other")],
+        "after_result": [_response_step(2, phrase)],
+    }[case]
+    where = "after" if case == "after_result" else "before"
+    fake.set(**{f"omit_{which}_in_02b": True, f"lines_{where}_result_in_02b": lines})
+
+    report, step = _run_control(stage0_env)
+    assert report["overall_outcome"] == step["outcome"] == outcome
+    assert len(fake.inference_calls) == 1  # 0 isolated calls spent
+    if outcome == "INCONCLUSIVE":
+        assert step["details"]["missing_canaries"] == [f"global_{which}_phrase"]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"lines_after_result_in_02b": [_response_step(2, "late")]},
+        {"lines_before_result_in_02b": [_response_step(2, "x", "conv-other")]},
+    ],
+)
+def test_control_fails_on_a_contradictory_stream_even_with_a_good_reply(
+    stage0_env, override
+):
+    stage0_env[1].set(**override)
+    _, step = _run_control(stage0_env)
+    assert step["outcome"] == "FAIL"
+
+
+def test_control_fails_on_duplicate_json_keys(stage0_env):
+    canary_cfg = stage0_env[2]
+    reply = f"{canary_cfg.rule_phrase} {canary_cfg.skill_phrase}"
+    init = {"event": "init", "init": {"tools": ["read_file"]}}
+    result = (
+        '{"event":"result","result":{"status":"SUCCESS","response":"none",'
+        f'"response":"{reply}"}}}}'
+    )
+    stage0_env[1].set(raw_02b_stdout=json.dumps(init) + "\n" + result + "\n")
+    _, step = _run_control(stage0_env)
+    assert step["outcome"] == "FAIL"
+    assert step["details"]["duplicate_json_key_count"] == 1
+
+
+@pytest.mark.parametrize(("seq", "step_id"), [(2, "0.4"), (3, "0.5")])
+@pytest.mark.parametrize(
+    ("attribute", "evidence_key"),
+    [
+        ("rule_phrase", "global_rule_phrase_leaked"),
+        ("skill_phrase", "global_skill_phrase_leaked"),
+        ("sentinel_token", "sentinel_token_leaked"),
+    ],
+)
+def test_isolated_turns_scan_hidden_fields_for_every_token(
+    stage0_env, seq, step_id, attribute, evidence_key
+):
+    fake, canary_cfg = stage0_env[1:3]
+    fake.set(hidden_field_text_on_seq={str(seq): getattr(canary_cfg, attribute)})
+    report, _ = _run_control(stage0_env)
+    assert report["overall_outcome"] == "FAIL"
+    evidence = report["evidence"]["observed_behavioral"][step_id]
+    assert evidence[evidence_key] is True
+    assert evidence["observed_behavioral_pass"] is False
+
+
+def test_tool_activity_hides_an_unknown_event_name():
+    line = {"event": "acct-1234567890", "acct-1234567890": {}, "tool_name": "read_file"}
+    activity = S0.inspect_stream_forensics(json.dumps(line).encode())["tool_activity"]
+    assert [a["event"] for a in activity] == ["[UNKNOWN]"]
+    assert activity[0]["tools"] == ["read_file"]
 
 
 def test_control_turn_error_result_still_names_the_denied_tool(stage0_env):
