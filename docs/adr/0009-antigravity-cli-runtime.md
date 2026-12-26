@@ -1,7 +1,7 @@
 # ADR 0009 · Antigravity CLI runtime architecture, modified Option B, and fail-closed contract
 
-Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B.**
-**Status: Offline implementation and Stage 0B harness (PR #67 at `52cf878`) integrated behind `UNAVAILABLE`; live dispatch remains disabled pending Stage 0B verification on `agy 1.6.3` and separate maintainer approval.**
+Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`.**
+**Status: Offline implementation and Stage 0B harness (PR #67 at `52cf878`) integrated behind `UNAVAILABLE`; live dispatch remains disabled pending Stage 0B verification on `agy 1.6.4` and separate maintainer approval.**
 
 ## Context
 
@@ -32,7 +32,7 @@ On 2026-12-22, the maintainer approved the overall Antigravity CLI architecture 
    - **XIA-109** (adapter) and **XIA-111** (engine UX) are authorized to proceed in parallel in separate worktrees against the frozen interface in [research/antigravity-cli-feasibility.md](../../research/antigravity-cli-feasibility.md), verified with fake providers only, and **retaining a non-empty `UNAVAILABLE` gate** that blocks every dispatch entry point.
    - Reuse `runtime.Task` (XIA-100) so single note generation, sequential batches, and Ask (after XIA-102 merges) share one task-neutral pipeline. Existing `codex`, `claude-plan`, and retired `claude-code` identities, configs, notes, and paused batches remain byte-identical.
 8. **Staged safety validation and separate acceptance gates (XIA-118 / XIA-120; originally XIA-108 / XIA-112).**
-   - Remaining live isolation and wire-format validations (custom zero-tool agent `init.tools == []`, global hooks/MCP/rules/skills suppression vs. optional OS-level masking, `--settings` nested-object merge/replace semantics, and `--json-schema` nullable `span` compatibility on `agy 1.6.3`) are tracked under XIA-118 (Stage 0B safety harness merged via PR #67 at `52cf878`, execution next) and XIA-120 (live-dispatch blockers), building on the offline fixtures and integration baseline from XIA-108 / XIA-112.
+   - Remaining live isolation and wire-format validations (custom zero-tool agent `init.tools == []`, global hooks/MCP/rules/skills suppression vs. optional OS-level masking, `--settings` nested-object merge/replace semantics, and `--json-schema` nullable `span` compatibility on `agy 1.6.4`) are tracked under XIA-118 (Stage 0B safety harness merged via PR #67 at `52cf878`, execution next) and XIA-120 (live-dispatch blockers), building on the offline fixtures and integration baseline from XIA-108 / XIA-112.
    - Executing Stage 0B, clearing `UNAVAILABLE`, synthetic live smoke, real-library sample comparison, bulk missing-note analysis, PR merge, and release placement each remain separate explicit approval gates.
 
 ## Policy and terms reading (verified 2026-12-22, not legal advice)
@@ -71,19 +71,29 @@ Superseding the 2026-12-24 hold decision for personal use of KnowQuarry:
 - **Stage 0B target version & harness status:** `VERIFIED_VERSIONS` is updated to `("1.6.3",)` as the **Stage 0B target version** matching `stage0a-002` (**not yet Stage 0B passed**). PR #67 (Stage 0B safety harness & protocol hardening) is merged on `main` at `52cf878`.
 - **Gate remains active:** `antigravity.UNAVAILABLE` remains active across every dispatch surface. Stage 0B execution (max 3 synthetic calls in a disposable `agent-lab-base` VM clone against a fresh manifest pinned to the merged Step 1 commit) and clearing `UNAVAILABLE` each still require separate maintainer approval.
 
+## Amendment (2026-12-26 — Stage 0B target moves to `agy 1.6.4`, XIA-120)
+
+The exact `agy` **1.6.3** file observed in `stage0a-002` is no longer available: its VM was deleted, no other copy was found, and Google's installer has no version option and now serves 1.6.4. The Stage 0B manifest pinned to it (`stage0b-001`) was never run and is superseded.
+
+- **Stage 0A repeated on 1.6.4:** the separately reviewed and approved run `stage0a-003` completed on 2026-12-26 (`COLLECTED`, 5 of 5 process starts, 0 model calls) against Google's signed macOS arm64 binary (`SHA-256` `13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926`) from commit `6b96f43b8aa1a283866b534fa7f128f40312465a`.
+- **Finding:** the 48 usage field paths and types, the models and the quota groups are the same as on 1.6.3. There is still **no plan, tier, subscription, or account field**, so the 2026-12-25 personal-use policy and its limits apply unchanged. The adapter classified the real reply as `google_ai_plan` (information only).
+- **Decision:** `VERIFIED_VERSIONS` becomes `("1.6.4",)`, the new **Stage 0B target version** (**not yet Stage 0B passed**). 1.6.3 is no longer accepted.
+- **Limits:** one account, one version, one point in time. Seeing no update during the run does not prove that `AGY_CLI_DISABLE_AUTO_UPDATE` works.
+- **Gate remains active:** `UNAVAILABLE` stays active. Stage 0B needs a new manifest pinned to the merged commit, its own independent review, and separate maintainer approval.
+
 ## Remaining blockers before clearing `UNAVAILABLE`
 
 | Blocker | Status | Validation owner |
 |---|---|---|
-| **Preventive tool containment (`IS-01`)** (`--agent knowquarry-no-tools` with `excludeDefaultComponents: true` + `tools: []` yielding `init.tools == []`, including blocking uncovered built-in tools like `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`) | Unverified on live `agy 1.6.3` turn; **Stage 0B harness merged (PR #67 @ `52cf878`), execution next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
-| **Global customization isolation (`IS-02`–`IS-04`)** (whether `excludeDefaultComponents: true` suppresses `~/.gemini/config/hooks.json`, `mcp_config.json`, plugins, global `AGENTS.md`/`GEMINI.md`, and global skills—or whether scoped OS-level path masking is needed) | Unverified on live `agy 1.6.3` turn; **Stage 0B next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
-| **Real `stream-json` wire format, `--json-schema` nullable `span` compatibility, `AGY_CLI_DISABLE_AUTO_UPDATE=true` & `--settings` behavior on `agy 1.6.3`** | Unverified on live `agy 1.6.3` turn; **Stage 0B next** | XIA-118 / XIA-120 / XIA-112 |
+| **Preventive tool containment (`IS-01`)** (`--agent knowquarry-no-tools` with `excludeDefaultComponents: true` + `tools: []` yielding `init.tools == []`, including blocking uncovered built-in tools like `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`) | Unverified on live `agy 1.6.4` turn; **Stage 0B harness merged (PR #67 @ `52cf878`), execution next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
+| **Global customization isolation (`IS-02`–`IS-04`)** (whether `excludeDefaultComponents: true` suppresses `~/.gemini/config/hooks.json`, `mcp_config.json`, plugins, global `AGENTS.md`/`GEMINI.md`, and global skills—or whether scoped OS-level path masking is needed) | Unverified on live `agy 1.6.4` turn; **Stage 0B next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
+| **Real `stream-json` wire format, `--json-schema` nullable `span` compatibility, `AGY_CLI_DISABLE_AUTO_UPDATE=true` & `--settings` behavior on `agy 1.6.4`** | Unverified on live `agy 1.6.4` turn; **Stage 0B next** | XIA-118 / XIA-120 / XIA-112 |
 | **Personal-vs-Team CLI billing proof & Section C provider/OS limits** (`L5` credit override, internal retries, self-updates, Team shape, server-side tools, `IS-05` local persistence, `L7` POSIX orphan limits) | **Accepted by maintainer on 2026-12-25 for personal use** (with transparent disclosure & full-envelope negative/expired/inactive filtering); CLI still does not prove personal vs. Team | Maintainer decision recorded (revisit if `agy` adds a documented plan field) |
 
 ## Consequences
 
 - Offline adapter, UX, Stage 0A diagnostic tooling, and the Stage 0B safety harness (PR #67 @ `52cf878`) are integrated behind the fail-closed `UNAVAILABLE` gate without disturbing existing Codex, Claude Code, or YouTube behavior.
-- Following the 2026-12-25 maintainer amendment, the Stage 0B hold is lifted for personal use: `VERIFIED_VERSIONS = ("1.6.3",)` targets Stage 0B verification, `AGY_CLI_DISABLE_AUTO_UPDATE="true"` is added to the minimal environment, and `_classify_usage()` accepts the real `stage0a-002` quota-bucket shape while rejecting disqualifying and expired/inactive plan indicators. **`UNAVAILABLE` stays active** until Stage 0B passes on real `agy 1.6.3` and the maintainer separately approves clearing it.
+- Following the 2026-12-25 maintainer amendment, the Stage 0B hold is lifted for personal use: `VERIFIED_VERSIONS = ("1.6.4",)` (since 2026-12-26) targets Stage 0B verification, `AGY_CLI_DISABLE_AUTO_UPDATE="true"` is added to the minimal environment, and `_classify_usage()` accepts the real `stage0a-002` / `stage0a-003` quota-bucket shape while rejecting disqualifying and expired/inactive plan indicators. **`UNAVAILABLE` stays active** until Stage 0B passes on real `agy 1.6.4` and the maintainer separately approves clearing it.
 - Consent and settings disclosures honestly state that the CLI does not prove personal plan vs. Workspace Team, does not report Pro vs. Ultra, persists headless conversations locally under `~/.gemini/antigravity-cli/`, may draw AI credits if overages are enabled in the user's account/settings, and may perform internal retries or background updates (`AGY_CLI_DISABLE_AUTO_UPDATE="true"` is set in the minimal environment but untested until Stage 0B).
 - Real inference, personal workspace access, merges, version bumps, and releases remain unauthorized by this ADR.
 

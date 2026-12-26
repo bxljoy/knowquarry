@@ -51,7 +51,7 @@ DEFAULT_CATALOG = {
 }
 READY_FACTS = {
     "installed": True,
-    "version": "1.6.3",
+    "version": "1.6.4",
     "supported": True,
     "login": "google_ai_plan",
     "unused_key": False,
@@ -478,12 +478,12 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "google_ai_plan",
             },
             False,
-            ("verified list", "1.6.3", "ADR 0009"),
+            ("verified list", "1.6.4", "ADR 0009"),
         ),
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "signed_out",
             },
@@ -493,7 +493,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "api_or_cloud",
             },
@@ -508,7 +508,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "other_plan",
             },
@@ -518,7 +518,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "unknown",
             },
@@ -528,7 +528,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "google_ai_plan",
                 "unused_key": False,
@@ -541,7 +541,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
         (
             {
                 "installed": True,
-                "version": "1.6.3",
+                "version": "1.6.4",
                 "supported": True,
                 "login": "google_ai_plan",
                 "unused_key": True,

@@ -21,8 +21,8 @@ Important safety and honesty boundaries (ADR 0009):
   (`VERIFIED_VERSIONS`), checks executable/version stability before and after execution,
   and never retries or falls back itself.
 - Exact Google AI Pro vs. Ultra tier identification is not required and never claimed.
-  Under the 2026-12-25 personal-use amendment to ADR 0009 (XIA-120), `agy 1.6.3`
-  `usage --json` (`stage0a-002`) does not expose a plan field; for personal use,
+  Under the 2026-12-25 personal-use amendment to ADR 0009 (XIA-120), `agy 1.6.4`
+  `usage --json` (`stage0a-003`) does not expose a plan field; for personal use,
   KnowQuarry accepts `google_ai_plan` on Google OAuth sign-in plus `"Gemini Models"`
   with both `gemini-weekly` and `gemini-5h` buckets when zero disqualifying signals
   or expired/inactive plan indicators appear anywhere in the envelope. This relies on
@@ -68,12 +68,12 @@ LABEL = "Antigravity"
 # Part of every stored note's identity. Set a new value, such as "antigravity/2",
 # when a change could alter a successful result. See tests/test_identity.py.
 IDENTITY = "antigravity/1"
-# Exact CLI version targeted for Stage 0B verification (XIA-120 / 2026-12-25 amendment).
-# Stage 0A (`stage0a-002`) observed `agy 1.6.3`; Stage 0B has NOT passed yet and
+# Exact CLI version targeted for Stage 0B verification (XIA-120 / 2026-12-26 amendment).
+# Stage 0A (`stage0a-003`) observed `agy 1.6.4`; Stage 0B has NOT passed yet and
 # UNAVAILABLE remains active until Stage 0B verifies this exact version on real `agy`.
 # Never accept a wildcard range like 1.6.x or prerelease/build suffixes: unverified
 # releases must fail closed until reviewed.
-VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.3",)
+VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.4",)
 EXACT_VERSION = re.compile(r"^(\d+\.\d+\.\d+)$")
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
@@ -346,10 +346,10 @@ API_OR_CLOUD_KEY_FRAGMENTS = (
     "cloudbilling",
 )
 
-# Strict structural allowlists for the observed `agy 1.6.3` `usage --json` envelope
-# (`stage0a-002`) and documented quota/stats fields. Any unfamiliar key anywhere in
-# the envelope fails closed as `unknown` (unless a higher-severity `api_or_cloud` or
-# `other_plan` signal is present).
+# Strict structural allowlists for the observed `agy 1.6.4` `usage --json` envelope
+# (`stage0a-003`, same fields as `stage0a-002` on 1.6.3) and documented quota/stats
+# fields. Any unfamiliar key anywhere in the envelope fails closed as `unknown` (unless a
+# higher-severity `api_or_cloud` or `other_plan` signal is present).
 USAGE_ROOT_KEYS = frozenset(
     {
         "status",
@@ -1101,7 +1101,7 @@ def _inspect_usage_entry(key_name: str, value, *, parent_context: str) -> str | 
 
     if is_upgrade_key:
         # Upgrade offers / marketing containers never grant personal-plan status and are
-        # not part of the known `agy 1.6.3` shape: escalate API/business signals, else fail closed.
+        # not part of the known `agy 1.6.4` shape: escalate API/business signals, else fail closed.
         nested_problem = _inspect_usage_value(value, context="scalar")
         return _more_severe_usage_problem("unknown", nested_problem)
 
@@ -1173,7 +1173,7 @@ def _inspect_usage_entry(key_name: str, value, *, parent_context: str) -> str | 
 def _inspect_usage_value(value, *, context: str = "root") -> str | None:
     """Recursively reject API/cloud, non-personal, overage, domain, inactive, or unfamiliar fields.
 
-    Enforces a strict per-context known-field allowlist for the observed `agy 1.6.3`
+    Enforces a strict per-context known-field allowlist for the observed `agy 1.6.4`
     `usage --json` shape plus explicitly handled personal-plan/status/expiry keys.
     Any unfamiliar key anywhere in the envelope fails closed as `unknown` (while
     preserving higher-severity `api_or_cloud` and `other_plan` classifications).
@@ -1265,7 +1265,7 @@ def _classify_usage(returncode: int, stdout: bytes, stderr: bytes) -> str:
             buckets = _extract_bucket_ids(group)
             if "gemini-weekly" in buckets and "gemini-5h" in buckets:
                 # Personal-use billing policy (ADR 0009 2026-12-25 amendment, XIA-120):
-                # `agy 1.6.3` (`stage0a-002`) omits any plan field from `usage --json`.
+                # `agy 1.6.4` (`stage0a-003`) omits any plan field from `usage --json`.
                 # Accept `google_ai_plan` when Google OAuth + both Gemini quota buckets
                 # are present and zero disqualifying or inactive/expired signals appear
                 # anywhere in the envelope. This relies on maintainer personal-account
