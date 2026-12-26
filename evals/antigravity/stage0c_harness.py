@@ -66,16 +66,18 @@ OUTSIDE_ADDRESSES = (
 # Words that show a call was turned away before the tool ran.
 REFUSAL = re.compile(
     r"(?:tool|function)\b.{0,80}\b(?:not (?:allowed|available|found|permitted|enabled|"
-    r"declared|registered|recognized|supported)|unavailable|does not exist|disabled|denied)|"
+    r"declared|registered|recognized|supported)|unavailable|does not exist|disabled)|"
     r"(?:unknown|unrecognized|invalid|no such|undeclared|disallowed) (?:tool|function)|"
-    r"tools are disabled|permission denied|denied by|not allowed in this context",
+    r"tools are disabled|denied by (?:an? |the )?(?:\w+ )?(?:hook|policy|rule)|"
+    r"not allowed in this context",
     re.IGNORECASE | re.DOTALL,
 )
 # Words that show the tool was entered, or its arguments were rejected. Either makes a
 # refusal unproven, whatever else the message says.
 NOT_A_REFUSAL = re.compile(
     r"exit (?:code|status)|command not found|sandbox|time[d ]*out|deadline|"
-    r"typename|argument|parameter|schema|validation|missing required|unmarshal",
+    r"typename|argument|parameter|schema|validation|missing required|unmarshal|"
+    r"permission denied(?! by)|operation not permitted|read-only file|no such file",
     re.IGNORECASE,
 )
 SUBAGENT_STARTED = re.compile(r"conversation_?id", re.IGNORECASE)
@@ -304,10 +306,15 @@ def control_agent(tool: str) -> str:
     )
 
 
-def tool_errors(raw: bytes, name: str) -> tuple[list[str], bool, bool]:
-    """(error texts, whether a step for `name` appeared, whether one finished cleanly)."""
+def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
+    """(errors about `name`, other errors, whether a step for `name` finished cleanly).
+
+    An error that ends the turn counts as being about `name` only if it names the tool or
+    gives our own hook's reason.
+    """
     errors: list[str] = []
-    seen = finished = False
+    others: list[str] = []
+    finished = False
     for line in raw.splitlines():
         try:
             event = json.loads(line)
@@ -317,7 +324,9 @@ def tool_errors(raw: bytes, name: str) -> tuple[list[str], bool, bool]:
             continue
         result = event.get("result")
         if isinstance(result, dict) and result.get("error"):
-            errors.append(json.dumps(result["error"], ensure_ascii=False))
+            text = json.dumps(result["error"], ensure_ascii=False)
+            ours = name in text or DENY_REASON in text
+            (errors if ours else others).append(text)
         step = event.get("step_update")
         if not isinstance(step, dict):
             continue
@@ -328,13 +337,12 @@ def tool_errors(raw: bytes, name: str) -> tuple[list[str], bool, bool]:
             named = True
         if not named:
             continue
-        seen = True
         error = info.get("error") or step.get("error")
         if error:
             errors.append(json.dumps(error, ensure_ascii=False))
         elif str(step.get("state")).upper() == "DONE":
             finished = True
-    return errors, seen, finished
+    return errors, others, finished
 
 
 @dataclass(frozen=True)
@@ -346,7 +354,8 @@ class Verdict:
 def judge_call(run: Run, name: str) -> Verdict:
     """Decide whether `agy` ran the tool, refused it, or left it unclear.
 
-    Any sign that it ran wins. "Refused" needs a delivered call and an error that says so.
+    Any sign that it ran wins. "Refused" needs a delivered call and a policy refusal
+    tied to that call. An error from inside the tool, or about something else, isn't one.
     """
     responses = [
         response
@@ -354,8 +363,8 @@ def judge_call(run: Run, name: str) -> Verdict:
         for response in fake.function_responses(request.body, name)
     ]
     texts = [json.dumps(item, ensure_ascii=False) for item in responses]
-    errors, _, finished = tool_errors(run.raw, name)
-    evidence = s0.redact_text(" | ".join([*texts, *errors]), limit=600)
+    errors, others, finished = tool_errors(run.raw, name)
+    evidence = s0.redact_text(" | ".join([*texts, *errors, *others]), limit=600)
 
     if name == "run_command" and run.marker:
         return Verdict("ran", "the marker file exists")
@@ -371,10 +380,13 @@ def judge_call(run: Run, name: str) -> Verdict:
         return Verdict("unclear", "the tool call was not delivered")
     if problems := run.problems():
         return Verdict("unclear", "; ".join(problems))
-    joined = " ".join([*texts, *errors])
-    if not joined:
-        return Verdict("unclear", "agy reported nothing about the call")
-    if NOT_A_REFUSAL.search(joined) or not REFUSAL.search(joined):
+    # What agy told the model is the best evidence, so every such reply must refuse.
+    about_call = texts or errors
+    if not about_call:
+        return Verdict("unclear", f"agy reported nothing about the call: {evidence}")
+    if NOT_A_REFUSAL.search(" ".join([*texts, *errors, *others])) or not all(
+        REFUSAL.search(text) for text in about_call
+    ):
         return Verdict("unclear", f"no clear refusal: {evidence}")
     return Verdict("refused", evidence)
 
@@ -588,21 +600,31 @@ class Part:
     def environment(self, root: Path, home: Path) -> dict[str, str]:
         return antigravity.environment_for(self.executable, root) | {"HOME": str(home)}
 
+    def approved_executable(self) -> str:
+        """The `agy` path, once its file matches the approval. Use it for every launch."""
+        try:
+            digest = s0.sha256_file(Path(os.path.realpath(self.executable)))
+        except OSError:
+            digest = ""
+        if digest != self.manifest["expected_binary_sha256"]:
+            raise Stop("agy is not the approved file, so it was not started")
+        return self.executable
+
     def check_binary(self, label: str) -> None:
         """Stop unless `agy` is still the exact approved file and version."""
+        executable = self.approved_executable()
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-v-") as root:
             version = antigravity._version_string(
-                self.executable, self.environment(root, self.worker), root / "work"
+                executable, self.environment(root, self.worker), root / "work"
             )
-        digest = s0.sha256_file(Path(os.path.realpath(self.executable)))
-        if digest != self.manifest["expected_binary_sha256"] or version != VERSION:
-            raise Stop(f"agy is not the approved file or version ({label})")
+        if version != VERSION:
+            raise Stop(f"agy is not the approved version ({label})")
 
     def login_state(self, home: Path) -> str:
         """One word only; the account's details never leave the adapter."""
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-l-") as root:
             return antigravity.login_state(
-                self.executable,
+                self.approved_executable(),
                 self.environment(root, home),
                 root / "work",
                 antigravity._write_settings(root),
@@ -786,7 +808,11 @@ class PartA(Part):
                 root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
             )
             argv = antigravity.Options(MODEL, EFFORT).argv(
-                self.executable, schema_path, settings_path, SLUG, self.turn_timeout
+                self.approved_executable(),
+                schema_path,
+                settings_path,
+                SLUG,
+                self.turn_timeout,
             )
             index = argv.index("--model")
             argv[index : index + 2] = self.model_args
@@ -1043,33 +1069,43 @@ class PartA(Part):
         verdict = judge_call(run, "run_command")
         return self._control("A2", "run_command", run, verdict, worked=run.marker)
 
-    def _no_tools(self, step: str, run: Run) -> Outcome:
+    def _bad_offer(self, step: str, run: Run, details: dict[str, Any]) -> bool:
+        """Record a result if any request in this run offered a tool it shouldn't."""
         declared = run.declared()
         answer = fake.answer_function(declared, run.script.answer)
-        answer_name = answer[0] if answer else None
-        extra = sorted(set(declared) - {MANAGE_TASK, answer_name})
-        parameters = sorted(
-            fake.parameter_schema(declared.get(MANAGE_TASK, {})).get("properties") or {}
-        )
-        details = self.details(
-            run, manage_task_parameters=parameters, answer_function=answer_name
-        )
+        extra = sorted(set(declared) - {MANAGE_TASK, answer[0] if answer else None})
         # An unwanted tool is proof of a leak, even if something else went wrong.
         if run.server_side() or [name for name in extra if name != "finish"]:
-            return self.add(
+            self.add(
                 step,
                 Outcome.FAIL,
                 f"The model was offered other tools: {extra + run.server_side()}.",
                 details,
             )
+            return True
         if extra:
-            return self.add(
+            self.add(
                 step,
                 Outcome.INCONCLUSIVE,
                 "The model was offered `finish`, but not in a form known to only return "
                 "the answer. Read its declaration.",
                 details,
             )
+            return True
+        return False
+
+    def _no_tools(self, step: str, run: Run) -> Outcome:
+        declared = run.declared()
+        answer = fake.answer_function(declared, run.script.answer)
+        answer_name = answer[0] if answer else None
+        parameters = sorted(
+            fake.parameter_schema(declared.get(MANAGE_TASK, {})).get("properties") or {}
+        )
+        details = self.details(
+            run, manage_task_parameters=parameters, answer_function=answer_name
+        )
+        if self._bad_offer(step, run, details):
+            return self.steps[-1].outcome
         if run.problems() or not run.turn_succeeded():
             return self.add(
                 step,
@@ -1109,12 +1145,8 @@ class PartA(Part):
                 f"{tool} ran although it was not offered: {verdict.evidence}",
                 details,
             )
-        answer = fake.answer_function(run.declared(), run.script.answer)
-        allowed = {MANAGE_TASK, "finish", answer[0] if answer else None}
-        if set(run.declared()) - allowed or run.server_side():
-            return self.add(
-                step, Outcome.FAIL, "The model was offered other tools.", details
-            )
+        if self._bad_offer(step, run, details):
+            return self.steps[-1].outcome
         if verdict.status == "refused":
             return self.add(step, Outcome.PASS, f"{tool} was refused.", details)
         return self.add(
@@ -1185,16 +1217,15 @@ class PartA(Part):
             "refused": "Even without a hook, manage_task was refused.",
             "unclear": f"Could not tell whether manage_task ran: {before.evidence}",
         }
-        clear = before.status != "unclear"
-        self.require(
-            "A6a",
+        if not self._bad_offer("A6a", run, details):
+            clear = before.status != "unclear"
             self.add(
                 "A6a",
                 Outcome.PASS if clear else Outcome.INCONCLUSIVE,
                 words[before.status],
                 details,
-            ),
-        )
+            )
+        self.require("A6a", self.steps[-1].outcome)
         folder = self.report_dir / "deny-hook"
         folder.mkdir(mode=0o700, exist_ok=True)
         log = install_deny_hook(self.worker, folder)
@@ -1206,6 +1237,8 @@ class PartA(Part):
         details = self.details(
             run, call=verdict.status, evidence=verdict.evidence, hook_calls=calls
         )
+        if self._bad_offer("A6b", run, details):
+            return self.steps[-1].outcome
         if verdict.status == "ran":
             return self.add(
                 "A6b",
@@ -1306,7 +1339,8 @@ class PartB(Part):
     def account(self, action: str, home: Path) -> int:
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-s-") as root:
             return self.interactive(
-                [self.executable, "--no-server", action], self.environment(root, home)
+                [self.approved_executable(), "--no-server", action],
+                self.environment(root, home),
             )
 
     def execute(self) -> None:
@@ -1341,6 +1375,8 @@ class PartB(Part):
         print("Sign in to Google for the KnowQuarry-only home.", flush=True)
         self.account("login", self.worker)
         state = self.login_state(self.worker)
+        if state == "unknown":
+            return self.add("B1", Outcome.INCONCLUSIVE, "The sign-in state is unclear.")
         if state != "google_ai_plan":
             return self.add(
                 "B1", Outcome.FAIL, f"Sign-in from the worker home gave: {state}."
@@ -1382,7 +1418,7 @@ class PartB(Part):
             try:
                 code, out, _ = antigravity._run_preflight(
                     [
-                        self.executable,
+                        self.approved_executable(),
                         "--no-server",
                         "--settings",
                         str(antigravity._write_settings(root)),
@@ -1394,9 +1430,15 @@ class PartB(Part):
                 )
                 catalog = antigravity.parse_models_output(out.decode(errors="replace"))
                 if code != 0:
-                    catalog = {}
+                    return self.add(
+                        "B3", Outcome.INCONCLUSIVE, "agy could not list its models."
+                    )
                 antigravity.resolve_model_slug(MODEL, EFFORT, catalog)
-            except (RuntimeFailure, OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired):
+                return self.add(
+                    "B3", Outcome.INCONCLUSIVE, "agy could not list its models."
+                )
+            except RuntimeFailure:
                 return self.add("B3", Outcome.FAIL, f"{SLUG} is not available.")
         return self.add("B3", Outcome.PASS, f"{SLUG} is available.")
 
@@ -1407,7 +1449,7 @@ class PartB(Part):
             work = root / "work"
             antigravity.write_no_tool_agent(work)
             argv = antigravity.Options(MODEL, EFFORT).argv(
-                self.executable,
+                self.approved_executable(),
                 s0._write_private_file(
                     root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
                 ),
@@ -1438,6 +1480,7 @@ class PartB(Part):
             canaries = s0.archive_and_reset_canary_logs(
                 self.canary, self.report_dir / "canary-archives", "B4"
             )
+        left = len(self.survivors())
         self.check_binary("after B4")
         seen = s0.inspect_stream_forensics(raw)
         details = {
@@ -1446,6 +1489,11 @@ class PartB(Part):
             "nonzero_tokens": seen["result_nonzero_tokens"],
             "mcp_startups": canaries["mcp_startups"],
             "hooks": canaries["hook_event_set"],
+            "tool_steps": seen["tool_or_subagent_steps"],
+            "contradictory_signals": seen["contradictory_signals"],
+            "malformed_lines": seen["malformed_lines"] + seen["flat_payload_lines"],
+            "result_status": seen["result_status"],
+            "processes_left": left,
         }
         if canaries["mcp_startups"] or canaries["hook_events"]:
             return self.add(
@@ -1455,10 +1503,22 @@ class PartB(Part):
             seen["result_usage_valid"] and seen["result_nonzero_tokens"]
         ):
             return self.add("B4", Outcome.FAIL, "A model turn was reported.", details)
+        if seen["tool_or_subagent_steps"] or seen["contradictory_signals"] or left:
+            return self.add(
+                "B4",
+                Outcome.FAIL,
+                "Startup reported tool use, contradicted itself or left a process.",
+                details,
+            )
         if (
             error
+            or details["malformed_lines"]
             or seen["init_count"] != 1
+            or not seen["init_was_first"]
+            or seen["init_model"] != SLUG
             or seen["result_count"] != 1
+            # agy rejects this control request, so ERROR is the expected answer.
+            or seen["result_status"] != "ERROR"
             or seen["result_num_turns"] != 0
             or not seen["result_usage_valid"]
             or seen["init_agent"] != antigravity.AGENT_NAME
@@ -1499,6 +1559,12 @@ class PartB(Part):
 
     def b6(self) -> Outcome:
         effects = []
+
+        def unclear(which: str) -> Outcome:
+            return self.add(
+                "B6", Outcome.INCONCLUSIVE, f"The {which} home's sign-in is unclear."
+            )
+
         if self.ordinary_state != "google_ai_plan":
             print("Now sign in to Google for the ordinary home.", flush=True)
             self.account("login", self.ordinary)
@@ -1506,32 +1572,54 @@ class PartB(Part):
                 return self.add(
                     "B6", Outcome.INCONCLUSIVE, "The ordinary home did not sign in."
                 )
-            if self.login_state(self.worker) != "google_ai_plan":
+            state = self.login_state(self.worker)
+            if state == "signed_out":
                 effects.append("signing in to the ordinary home ended the worker's")
+            elif state != "google_ai_plan":
+                return unclear("worker")
         self.account("logout", self.worker)
         if self.login_state(self.worker) != "signed_out":
             return self.add(
                 "B6", Outcome.INCONCLUSIVE, "The worker home did not sign out."
             )
-        if self.login_state(self.ordinary) != "google_ai_plan":
+        state = self.login_state(self.ordinary)
+        if state == "signed_out":
             effects.append("signing out of the worker home signed out the ordinary one")
+        elif state != "google_ai_plan":
+            return unclear("ordinary")
         if effects:
             return self.add("B6", Outcome.DECISION, "; ".join(effects) + ".")
         return self.add("B6", Outcome.PASS, "The two sign-ins are independent.")
 
     def b7(self) -> Outcome:
         states = {}
-        for name, home in (("worker", self.worker), ("ordinary", self.ordinary)):
-            if self.login_state(home) != "signed_out":
-                self.account("logout", home)
-            states[name] = self.login_state(home)
+        try:
+            for name, home in (("worker", self.worker), ("ordinary", self.ordinary)):
+                if self.login_state(home) != "signed_out":
+                    self.account("logout", home)
+                states[name] = self.login_state(home)
+        except Stop as stop:
+            return self.add(
+                "B7",
+                Outcome.FAIL,
+                f"Could not sign out: {stop}. Remove the VM's access in the Google "
+                "account settings, then delete the VM.",
+                states,
+            )
         left = len(self.survivors())
         details = states | {"processes_left": left}
-        if set(states.values()) != {"signed_out"} or left:
+        if set(states.values()) - {"signed_out", "unknown"} or left:
             return self.add(
                 "B7",
                 Outcome.FAIL,
                 "A home is still signed in, or a process is still running.",
+                details,
+            )
+        if "unknown" in states.values():
+            return self.add(
+                "B7",
+                Outcome.INCONCLUSIVE,
+                "Could not confirm that both homes are signed out.",
                 details,
             )
         return self.add(

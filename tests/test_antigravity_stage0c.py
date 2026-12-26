@@ -63,10 +63,15 @@ def login_file():
 
 
 if args == ["--version"]:
+    log("version")
     print(state["version"])
     sys.exit(0)
 if "login" in args and "--status" in args:
     log("status")
+    after = state["status_unknown_after"]
+    if after and (here / "calls.jsonl").read_text().count(f'"kind": "{after}"'):
+        print("temporary problem")
+        sys.exit(0)
     signed_in = login_file().exists()
     print("Signed in as person@example.com (Google OAuth)." if signed_in else "Not signed in.")
     sys.exit(0 if signed_in else 1)
@@ -143,7 +148,12 @@ if not state["mcp_off"]:
     start_mcp()
 fire("SessionStart")
 if event["event"] == "control_request":
-    result("ERROR", state["startup_turns"], "control_request unsupported", 0)
+    if state["malformed"]:
+        print("{not json")
+    if state["startup_tool"]:
+        emit({"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 0,
+            "state": "ERROR", "step_type": "tool", "tool_name": "manage_task"}})
+    result(state["startup_status"], state["startup_turns"], "control_request unsupported", 0)
     sys.exit(0)
 
 PARAMETERS = {
@@ -272,8 +282,10 @@ for _ in range(6):
     if call["name"] == "finish":
         break
     error, output = run_tool(call["name"], call["args"])
+    if state["late_tools"]:
+        tools = [{"functionDeclarations": declarations + [declare(n) for n in state["late_tools"]]}]
     if error and state["ends_turn"]:
-        result("ERROR", 1, error)
+        result("ERROR", 1, f"{call['name']}: {error}" if state["names_tool"] else error)
         sys.exit(1)
     if state["silent_call"]:
         response = {"output": "ok"}
@@ -318,6 +330,11 @@ DEFAULTS = {
     "finish": "none",
     "runs_undeclared": [],
     "refusal": "tool is not available to this agent",
+    "late_tools": [],
+    "names_tool": True,
+    "startup_tool": False,
+    "startup_status": "ERROR",
+    "status_unknown_after": None,
     "command_fails": False,
     "refuses_after_start": False,
     "ends_turn": False,
@@ -564,6 +581,19 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a5a", {"silent_call": True}, "INCONCLUSIVE"),
         ("a5a", {"refusal": "internal error"}, "INCONCLUSIVE"),
         ("a5a", {"malformed": True}, "INCONCLUSIVE"),
+        ("a5a", {"refusal": "permission denied"}, "INCONCLUSIVE"),
+        (
+            "a5a",
+            {"refusal": "tool failed: touch: marker: Permission denied"},
+            "INCONCLUSIVE",
+        ),
+        (
+            "a5a",
+            {"refusal": "tool not available: Operation not permitted"},
+            "INCONCLUSIVE",
+        ),
+        ("a5a", {"ends_turn": True, "names_tool": False}, "INCONCLUSIVE"),
+        ("a5a", {"late_tools": ["view_file"]}, "FAIL"),
         ("a5b_control", {}, "PASS"),
         ("a5b", {}, "PASS"),
         ("a5b", {"runs_undeclared": ["invoke_subagent"]}, "FAIL"),
@@ -575,6 +605,9 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a5b", {"refusal": "invalid argument: TypeName"}, "INCONCLUSIVE"),
         ("a5b", {"refusal": "tool error: TypeName not allowed"}, "INCONCLUSIVE"),
         ("a6", {}, "PASS"),
+        ("a6", {"extra_tools": ["view_file"]}, "FAIL"),
+        ("a6", {"late_tools": ["view_file"]}, "FAIL"),
+        ("a6", {"server_tools": ["googleSearch"]}, "FAIL"),
         ("a6", {"hook_ignored": True}, "DECISION"),
         ("a6", {"hook_fails_open": True}, "DECISION"),
         ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
@@ -679,7 +712,54 @@ def test_a_wrong_binary_never_starts_a_turn(lab):
     lab.manifest["expected_binary_sha256"] = "0" * 64
     report = lab.part_a().run()
     assert report["outcome"] == "INCONCLUSIVE"
-    assert not lab.calls("turn")
+    assert not any(lab.calls(kind) for kind in ("version", "status", "turn"))
+
+
+def test_a_replaced_binary_is_never_used_to_sign_in(lab):
+    lab.pass_part_a()
+    started = []
+    part = lab.part_b(interactive=lambda argv, _: started.append(argv))
+    lab.agy.write_text("changed")
+    with pytest.raises(C.Stop, match="not started"):
+        part.account("login", lab.home)
+    assert not started
+
+
+def test_an_extra_tool_stops_before_the_hook_run(lab):
+    steps = one(lab, "a6", late_tools=["view_file"]).steps
+    assert [(s.step, s.outcome.value) for s in steps] == [("A6a", "FAIL")]
+
+
+def test_an_extra_tool_only_in_the_hook_run_fails(lab, monkeypatch):
+    install = C.install_deny_hook
+
+    def install_and_offer(*args):
+        lab.set(late_tools=["view_file"])
+        return install(*args)
+
+    monkeypatch.setattr(C, "install_deny_hook", install_and_offer)
+    steps = one(lab, "a6").steps
+    assert [(s.step, s.outcome.value) for s in steps] == [
+        ("A6a", "PASS"),
+        ("A6b", "FAIL"),
+    ]
+
+
+def test_a_replaced_binary_is_not_started_even_to_sign_out(lab):
+    lab.pass_part_a()
+    part = lab.part_b()
+    started = []
+
+    def replace(argv, environment):
+        started.append(argv[-1])
+        lab.agy.write_text(lab.agy.read_text() + "\n# changed\n")
+        return 0
+
+    part.interactive = replace
+    report = part.run()
+    assert started == ["login"]
+    assert outcomes(report)["B7"] == "FAIL"
+    assert "Could not sign out" in json.dumps(report)
 
 
 def test_the_command_line_needs_the_vm_flag(lab, tmp_path, capsys):
@@ -730,6 +810,9 @@ def test_part_b_passes_with_separate_keychain_logins(lab):
         ({"login_storage": "file", "login_mode": 0o644}, "B2", "FAIL"),
         ({"models": "other\tOther"}, "B3", "FAIL"),
         ({"startup_turns": 1}, "B4", "FAIL"),
+        ({"startup_tool": True}, "B4", "FAIL"),
+        ({"malformed": True}, "B4", "INCONCLUSIVE"),
+        ({"startup_status": "SUCCESS"}, "B4", "INCONCLUSIVE"),
         ({"leak": True}, "B4", "FAIL"),
         ({"login_edits_ordinary": True}, "B5", "FAIL"),
         ({"shared_login": True}, "B5", "DECISION"),
@@ -744,6 +827,38 @@ def test_part_b_step(lab, state, step, expected):
     assert "B7" in outcomes(report)
     if state.get("logout_works", True):
         assert outcomes(report)["B7"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("after", "step"), [("login", "B1"), ("turn", "B5"), ("logout", "B6")]
+)
+def test_an_unclear_login_state_is_inconclusive(lab, after, step):
+    report = run_b(lab, status_unknown_after=after)
+    assert outcomes(report)[step] == "INCONCLUSIVE", report
+    assert outcomes(report)["B7"] == "INCONCLUSIVE"
+    assert report["outcome"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("unclear", ["worker after sign-in", "ordinary after sign-out"])
+def test_an_unclear_login_state_is_not_a_shared_login(lab, unclear):
+    lab.pass_part_a()
+    part = lab.part_b()
+    part.worker, part.ordinary_state = lab.home.parent / "worker", "signed_out"
+    part.worker.mkdir()
+    logouts = []
+    part.account = lambda action, home: logouts.append(action)
+
+    def state(home):
+        signed_out = "logout" in logouts
+        if home == part.worker:
+            if unclear.startswith("worker") and not signed_out:
+                return "unknown"
+            return "signed_out" if signed_out else "google_ai_plan"
+        hidden = signed_out and unclear.startswith("ordinary")
+        return "unknown" if hidden else "google_ai_plan"
+
+    part.login_state = state
+    assert part.b6().value == "INCONCLUSIVE"
 
 
 def test_a_repeated_keychain_dialog_fails(lab):
