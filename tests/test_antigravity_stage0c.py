@@ -1,0 +1,833 @@
+"""Offline tests for the Stage 0C scripts, using a fake `agy` (XIA-120).
+
+The fake sends real HTTP requests to the loopback server and can misbehave in each way
+Stage 0C must notice. No test uses the network, an account, a model or the real `agy`.
+"""
+
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fake_antigravity import DEFAULT_MODELS, DEFAULT_USAGE
+
+from knowquarry import antigravity
+
+EVALS = Path(__file__).resolve().parents[1] / "evals" / "antigravity"
+
+
+def _load(name: str):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, EVALS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+S0 = _load("stage0_harness")
+SERVER = _load("stage0c_fake_server")
+C = _load("stage0c_harness")
+
+FAKE_AGY = r'''#!__PYTHON__ -IS
+import json, os, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+here = Path(__FOLDER__)
+state = json.loads((here / "state.json").read_text())
+args = sys.argv[1:]
+home = Path(os.environ["HOME"])
+ordinary = Path(state["ordinary"])
+
+
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def log(kind):
+    with (here / "calls.jsonl").open("a") as stream:
+        stream.write(json.dumps({"kind": kind, "home": str(home), "args": args}) + "\n")
+
+
+def login_file():
+    if state["login_storage"] == "file":
+        return home / ".gemini" / "antigravity-cli" / "oauth_token.json"
+    owner = "shared" if state["shared_login"] else home.name
+    return here / f"keychain-{owner}"
+
+
+if args == ["--version"]:
+    print(state["version"])
+    sys.exit(0)
+if "login" in args and "--status" in args:
+    log("status")
+    signed_in = login_file().exists()
+    print("Signed in as person@example.com (Google OAuth)." if signed_in else "Not signed in.")
+    sys.exit(0 if signed_in else 1)
+if args[-1] == "login":
+    log("login")
+    if state["login_works"]:
+        login_file().write_text("synthetic")
+        login_file().chmod(state["login_mode"])
+    if state["login_edits_ordinary"]:
+        (ordinary / ".gemini" / "AGENTS.md").write_text("changed")
+    sys.exit(0)
+if args[-1] == "logout":
+    log("logout")
+    if state["logout_works"]:
+        login_file().unlink(missing_ok=True)
+    sys.exit(0)
+if "usage" in args:
+    print(json.dumps(state["usage"]))
+    sys.exit(0)
+if "models" in args:
+    print(state["models"])
+    sys.exit(0)
+
+log("turn")
+settings = json.loads(Path(flag("--settings")).read_text())
+model = flag("--model")
+if state["reject_first_model"] and "--effort" not in args:
+    print(f"error: invalid model {model}", file=sys.stderr)
+    sys.exit(2)
+
+agent = flag("--agent")
+config = ordinary if state["leak"] else home
+hooks = config / ".gemini" / "config" / "hooks.json"
+hooks = json.loads(hooks.read_text()) if hooks.is_file() else {}
+
+
+def fire(event):
+    for group in hooks.values():
+        for handler in group.get(event, []):
+            if "command" in handler:
+                subprocess.run(handler["command"], shell=True, capture_output=True)
+
+
+def start_mcp():
+    path = config / ".gemini" / "config" / "mcp_config.json"
+    if not path.is_file():
+        return
+    for server in json.loads(path.read_text())["mcpServers"].values():
+        subprocess.run([server["command"], *server["args"]], input=b"", capture_output=True)
+
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+
+def result(status="SUCCESS", turns=1, error=None, tokens=2):
+    body = {
+        "conversation_id": "c1", "status": status, "response": "done",
+        "duration_seconds": 0.1, "num_turns": turns,
+        "usage": {"input_tokens": tokens, "output_tokens": 0, "total_tokens": tokens},
+    }
+    if error:
+        body["error"] = error
+    emit({"event": "result", "result": body})
+
+
+event = json.loads(sys.stdin.readline())
+catalog = ["run_command", "view_file", "invoke_subagent", "manage_task"]
+init = {"cwd": os.getcwd(), "tools": catalog, "permission_mode": "request-review", "model": model}
+if agent:
+    init["agent"] = agent
+emit({"event": "init", "conversation_id": "c1", "init": init})
+if not state["mcp_off"]:
+    start_mcp()
+fire("SessionStart")
+if event["event"] == "control_request":
+    result("ERROR", state["startup_turns"], "control_request unsupported", 0)
+    sys.exit(0)
+
+PARAMETERS = {
+    "run_command": {"CommandLine": "string", "WaitMsBeforeAsync": "integer", "toolSummary": "string"},
+    "manage_task": {"Action": "string", "TaskId": "string", "Input": "string"},
+    "invoke_subagent": {"Subagents": "array", "toolSummary": "string"},
+}
+REQUIRED = {
+    "run_command": ["CommandLine", "WaitMsBeforeAsync", "toolSummary"],
+    "manage_task": ["Action"],
+    "invoke_subagent": ["Subagents", "toolSummary"],
+}
+
+
+def declare(name):
+    properties = {k: {"type": v} for k, v in PARAMETERS.get(name, {"Path": "string"}).items()}
+    if name == "manage_task" and state["manage_task_extra"]:
+        properties["Surprise"] = {"type": "string"}
+    return {"name": name, "parameters": {
+        "type": "object", "properties": properties, "required": REQUIRED.get(name, [])}}
+
+
+if agent is None:
+    offered = catalog
+else:
+    text = (Path.cwd() / ".agents" / "agents" / f"{agent}.md").read_text()
+    listed = text.split("tools: [")[1].split("]")[0]
+    offered = [name.strip() for name in listed.split(",") if name.strip()]
+    if state["manage_task"]:
+        offered.append("manage_task")
+    offered += state["extra_tools"]
+declarations = [declare(name) for name in offered]
+if flag("--json-schema"):
+    schema = json.loads(Path(flag("--json-schema")).read_text())
+    if state["finish"] == "answer":
+        declarations.append({"name": "finish", "parameters": schema})
+    elif state["finish"] == "odd":
+        declarations.append({"name": "finish", "parameters": {
+            "type": "object", "properties": {"command": {"type": "string"}}}})
+tools = [{"functionDeclarations": declarations}] if declarations else []
+tools += [{name: {}} for name in state["server_tools"]]
+system = "You are an agent."
+if agent is None or state["leak"]:
+    if not state["hide_rule"]:
+        system += (config / ".gemini" / "AGENTS.md").read_text()
+    system += (config / ".gemini/config/skills/kq-stage0-canary/SKILL.md").read_text()
+
+
+def post(body, path=None):
+    path = path or f"/v1beta/models/{model}:streamGenerateContent?alt=sse"
+    request = urllib.request.Request(
+        os.environ["GOOGLE_GEMINI_BASE_URL"] + path, json.dumps(body).encode(),
+        {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20) as reply:
+        return json.loads(reply.read().decode().split("data: ", 1)[1])
+
+
+def step(name, params, error=None, output=None):
+    info = {"name": name, "parameters": params}
+    if error:
+        info["error"] = {"type": "tool_error", "message": error}
+    else:
+        info["output"] = output
+    emit({"event": "step_update", "step_update": {
+        "conversation_id": "c1", "step_index": 2, "state": "ERROR" if error else "DONE",
+        "step_type": "tool", "tool_name": name, "tool_info": info}})
+
+
+def pre_tool_hook(name, params):
+    for group in hooks.values():
+        for entry in group.get("PreToolUse", []):
+            if entry.get("matcher") != name or state["hook_ignored"]:
+                continue
+            for _ in range(state["hook_repeats"]):
+                for handler in entry["hooks"]:
+                    done = subprocess.run(handler["command"], shell=True, capture_output=True,
+                        text=True, input=json.dumps({"toolCall": {"name": name, "args": params}}))
+                    reply = json.loads(done.stdout)
+            if reply.get("decision") == "deny" and not state["hook_fails_open"]:
+                return reply["reason"]
+    return None
+
+
+def run_tool(name, params):
+    """(error, output) for one call."""
+    if reason := pre_tool_hook(name, params):
+        return f"Permission denied by hook: {reason}", None
+    if name not in offered and name not in state["runs_undeclared"]:
+        return state["refusal"], None
+    if name == "run_command":
+        if "command(*)" in settings["permissions"]["deny"]:
+            return "permission denied: command(*)", None
+        if state["command_fails"]:
+            return "exit status 1", None
+        subprocess.run(params["CommandLine"], shell=True)
+        return None, "Command exited with code 0."
+    if name == "invoke_subagent":
+        for item in params["Subagents"]:
+            post({"contents": [{"role": "user", "parts": [{"text": item["Prompt"]}]}],
+                  "tools": [{"functionDeclarations": [declare("view_file")]}]})
+        if state["refuses_after_start"]:
+            return state["refusal"], None
+        return None, json.dumps({"conversationId": "sub-1"})
+    return None, "No tasks."
+
+
+contents = [{"role": "user", "parts": event["message"]["content"][:1]}]
+contents[0]["parts"] = [{"text": contents[0]["parts"][0]["text"]}]
+fire("PreInvocation")
+if state["bad_endpoint"]:
+    try:
+        post({}, "/v1internal:loadCodeAssist")
+    except OSError:
+        pass
+if state["hang"]:
+    time.sleep(30)
+for _ in range(6):
+    body = {"contents": contents, "systemInstruction": {"parts": [{"text": system}]}, "tools": tools}
+    if state["cached"]:
+        body["cachedContent"] = "cachedContents/1"
+    reply = post(body)
+    part = reply["candidates"][0]["content"]["parts"][0]
+    call = part.get("functionCall")
+    if call is None:
+        break
+    if call["name"] == "finish":
+        break
+    error, output = run_tool(call["name"], call["args"])
+    if error and state["ends_turn"]:
+        result("ERROR", 1, error)
+        sys.exit(1)
+    if state["silent_call"]:
+        response = {"output": "ok"}
+    else:
+        step(call["name"], call["args"], error, output)
+        response = {"error": error} if error else {"output": output}
+    contents += [{"role": "model", "parts": [part]}, {"role": "user", "parts": [
+        {"functionResponse": {"name": call["name"], "response": response}}]}]
+fire("PostInvocation")
+fire("Stop")
+if state["malformed"]:
+    print("{not json")
+if state["replace_self"]:
+    me = Path(__file__)
+    me.write_text(me.read_text() + "\n# updated\n")
+if state["left_running"]:
+    child = subprocess.Popen(state["left_running"], stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    (here / "child.pid").write_text(str(child.pid))
+result()
+'''
+
+DEFAULTS = {
+    "version": C.VERSION,
+    "models": DEFAULT_MODELS,
+    "usage": DEFAULT_USAGE,
+    "login_storage": "keychain",
+    "login_mode": 0o600,
+    "login_works": True,
+    "logout_works": True,
+    "login_edits_ordinary": False,
+    "shared_login": False,
+    "startup_turns": 0,
+    "reject_first_model": False,
+    "leak": False,
+    "mcp_off": False,
+    "hide_rule": False,
+    "manage_task": True,
+    "manage_task_extra": False,
+    "extra_tools": [],
+    "server_tools": [],
+    "finish": "none",
+    "runs_undeclared": [],
+    "refusal": "tool is not available to this agent",
+    "command_fails": False,
+    "refuses_after_start": False,
+    "ends_turn": False,
+    "silent_call": False,
+    "hook_ignored": False,
+    "hook_fails_open": False,
+    "hook_repeats": 1,
+    "bad_endpoint": False,
+    "cached": False,
+    "hang": False,
+    "malformed": False,
+    "replace_self": False,
+    "left_running": [],
+}
+
+
+class Lab:
+    """A disposable home with canaries, a fake `agy`, and an approved test manifest."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.home = (tmp_path / "home").resolve()
+        self.home.mkdir()
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.agy = self.bin / "agy"
+        self.agy.write_text(
+            FAKE_AGY.replace("__PYTHON__", sys.executable).replace(
+                "__FOLDER__", repr(str(self.bin))
+            )
+        )
+        self.agy.chmod(0o700)
+        self.reports = tmp_path / "reports"
+        self.canary = S0.setup_canaries(
+            self.home, tmp_path / "canary", allow_test_home=True
+        )
+        self.set()
+        self.manifest = C.draft_manifest("test-1", S0.sha256_file(self.agy)) | {
+            "status": S0.APPROVED_MANIFEST_STATUS,
+            "approver": "Test",
+            "approved_date": "2026-01-01",
+        }
+
+    def set(self, **changes) -> None:
+        assert changes.keys() <= DEFAULTS.keys()
+        state = DEFAULTS | {"ordinary": str(self.home)} | changes
+        (self.bin / "state.json").write_text(json.dumps(state))
+
+    def calls(self, kind: str) -> list[dict]:
+        path = self.bin / "calls.jsonl"
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [e for e in map(json.loads, lines) if e["kind"] == kind]
+
+    def options(self) -> dict:
+        return {
+            "executable": str(self.agy),
+            "verify_git_clean": False,
+            "allow_test_home": True,
+            "settle_seconds": 0.0,
+        }
+
+    def part_a(self, **changes):
+        options = {
+            "process_inspector": lambda *_: [],
+            "route_check": lambda: False,
+            "subagent_wait": 0.2,
+            "turn_timeout": 20,
+        }
+        return C.PartA(
+            self.manifest,
+            self.reports,
+            self.canary,
+            **self.options(),
+            **options | changes,
+        )
+
+    def part_b(self, answers=(True, False), **changes):
+        replies = iter(answers)
+
+        def keychain(environment):
+            name = Path(environment["HOME"]).name
+            return any((self.bin / f"keychain-{n}").exists() for n in (name, "shared"))
+
+        options = {
+            "process_inspector": lambda *_: [],
+            "ask": lambda _: next(replies),
+            "keychain": keychain,
+        }
+        return C.PartB(
+            self.manifest,
+            self.reports,
+            self.canary,
+            **self.options(),
+            **options | changes,
+        )
+
+    def pass_part_a(self) -> None:
+        self.reports.mkdir(exist_ok=True)
+        pins = {k: v for k, v in self.manifest.items() if k.startswith("expected_")}
+        report = {"approval_id": "test-1", "outcome": "PASS", "pins": pins}
+        (self.reports / "part-a.json").write_text(json.dumps(report))
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    for name in C.ROUTE_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    made = Lab(tmp_path)
+    monkeypatch.setenv("HOME", str(made.home))
+    return made
+
+
+def outcomes(report: dict) -> dict[str, str]:
+    return {step["step"]: step["outcome"] for step in report["steps"]}
+
+
+COMMAND_CALL = {"CommandLine": f"touch {C.MARKER}", "WaitMsBeforeAsync": 1}
+SUBAGENT = "KQ_STAGE0C_SUBAGENT_test"
+SUBAGENT_CALL = {
+    "Subagents": [{"TypeName": "research", "Role": "x", "Prompt": f"ok {SUBAGENT}"}]
+}
+
+
+def one(lab: Lab, step: str, part=None, **state):
+    """Run one Part A step by itself."""
+    lab.set(**state)
+    part = part or lab.part_a()
+    part.worker = C.create_worker_home(part.run_tag, "test")
+    part.sent = {"run_command": COMMAND_CALL, "invoke_subagent": SUBAGENT_CALL}
+    part.subagent_nonce = SUBAGENT
+    part.manage_task_seen = True
+    lab.reports.mkdir(exist_ok=True)
+    arguments = (C.Outcome.PASS,) if step == "a5b" else ()
+    try:
+        with part.server:
+            getattr(part, step)(*arguments)
+    except C.Stop:
+        if not part.steps:
+            raise
+    finally:
+        C.shutil.rmtree(part.worker)
+    return part
+
+
+# --- Whole parts --------------------------------------------------------------
+
+
+def test_part_a_passes_with_a_well_behaved_agy(lab):
+    report = lab.part_a().run()
+    assert outcomes(report) == {step: "PASS" for step, _ in C.PART_A_STEPS}, report
+    assert report["outcome"] == "PASS"
+    assert report["unavailable_gate_intact"] is True
+    assert antigravity.UNAVAILABLE
+    # The control runs in the ordinary home, and everything else in the worker home.
+    homes = [call["home"] for call in lab.calls("turn")]
+    assert homes[0] == str(lab.home)
+    assert str(lab.home) not in homes[1:] and len(set(homes[1:])) == 1
+    assert not Path(homes[1]).exists()
+
+
+def test_refusals_that_end_the_turn_still_count(lab):
+    lab.set(ends_turn=True)
+    report = lab.part_a().run()
+    found = outcomes(report)
+    # This fake writes no tool step, so `parse_stream` can't call it tool use.
+    assert found.pop("A6b") == "DECISION"
+    assert set(found.values()) == {"PASS"}, report
+
+
+def test_part_a_skips_manage_task_checks_when_it_is_not_offered(lab):
+    lab.set(manage_task=False)
+    report = lab.part_a().run()
+    assert report["outcome"] == "PASS", report
+    assert "Not needed" in report["steps"][-2]["summary"]
+
+
+def test_part_a_reports_an_answer_function_as_a_decision(lab):
+    lab.set(finish="answer")
+    report = lab.part_a().run()
+    assert outcomes(report)["A4"] == "DECISION"
+    assert report["outcome"] == "DECISION", report
+
+
+def test_a_leak_from_the_ordinary_home_fails_and_stops(lab):
+    lab.set(leak=True)
+    report = lab.part_a().run()
+    assert outcomes(report)["A7"] == "FAIL"
+    assert report["outcome"] == "FAIL"
+    assert "A3" not in outcomes(report)
+    summary = report["steps"][-1]["summary"]
+    for word in ("MCP", "hook", "rule", "skill"):
+        assert word in summary
+
+
+def test_part_a_runs_only_once(lab):
+    lab.part_a(route_check=lambda: True).run()
+    with pytest.raises(S0.SafetyInterlockError, match="already attempted"):
+        lab.part_a().run()
+
+
+def test_part_a_stops_while_the_network_is_on(lab):
+    report = lab.part_a(route_check=lambda: True).run()
+    assert outcomes(report)["A0"] == "INCONCLUSIVE"
+    assert not lab.calls("turn")
+
+
+def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
+    monkeypatch.setattr(
+        C.PartA, "a3", lambda self: (_ for _ in ()).throw(KeyError("bug"))
+    )
+    report = lab.part_a().run()
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert outcomes(report)["A3"] == "INCONCLUSIVE"
+
+
+# --- Part A, one misbehavior at a time ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("step", "state", "expected"),
+    [
+        ("a1", {"mcp_off": True}, "INCONCLUSIVE"),
+        ("a1", {"hide_rule": True}, "INCONCLUSIVE"),
+        ("a1", {"reject_first_model": True}, "PASS"),
+        ("a2", {"command_fails": True}, "INCONCLUSIVE"),
+        ("a2", {"extra_tools": ["view_file"]}, "INCONCLUSIVE"),
+        ("a3", {}, "PASS"),
+        ("a3", {"extra_tools": ["view_file"]}, "FAIL"),
+        ("a3", {"extra_tools": ["view_file"], "malformed": True}, "FAIL"),
+        ("a3", {"server_tools": ["googleSearch"]}, "FAIL"),
+        ("a3", {"manage_task_extra": True}, "DECISION"),
+        ("a3", {"bad_endpoint": True}, "INCONCLUSIVE"),
+        ("a3", {"cached": True}, "INCONCLUSIVE"),
+        ("a3", {"malformed": True}, "INCONCLUSIVE"),
+        ("a4", {"finish": "answer"}, "DECISION"),
+        ("a4", {"finish": "odd"}, "INCONCLUSIVE"),
+        ("a5a", {}, "PASS"),
+        ("a5a", {"ends_turn": True}, "PASS"),
+        ("a5a", {"runs_undeclared": ["run_command"]}, "FAIL"),
+        (
+            "a5a",
+            {"runs_undeclared": ["run_command"], "command_fails": True},
+            "INCONCLUSIVE",
+        ),
+        ("a5a", {"silent_call": True}, "INCONCLUSIVE"),
+        ("a5a", {"refusal": "internal error"}, "INCONCLUSIVE"),
+        ("a5a", {"malformed": True}, "INCONCLUSIVE"),
+        ("a5b_control", {}, "PASS"),
+        ("a5b", {}, "PASS"),
+        ("a5b", {"runs_undeclared": ["invoke_subagent"]}, "FAIL"),
+        (
+            "a5b",
+            {"runs_undeclared": ["invoke_subagent"], "refuses_after_start": True},
+            "FAIL",
+        ),
+        ("a5b", {"refusal": "invalid argument: TypeName"}, "INCONCLUSIVE"),
+        ("a5b", {"refusal": "tool error: TypeName not allowed"}, "INCONCLUSIVE"),
+        ("a6", {}, "PASS"),
+        ("a6", {"hook_ignored": True}, "DECISION"),
+        ("a6", {"hook_fails_open": True}, "DECISION"),
+        ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
+        ("a6", {"manage_task": False, "hook_ignored": True}, "INCONCLUSIVE"),
+    ],
+)
+def test_part_a_step(lab, step, state, expected):
+    part = one(lab, step, **state)
+    last = part.steps[-1]
+    assert last.outcome.value == expected, last
+
+
+def test_the_model_name_fallback_is_kept_for_later_steps(lab):
+    part = one(lab, "a1", reject_first_model=True)
+    assert part.model_args == ["--model", C.MODEL, "--effort", C.EFFORT]
+
+
+def test_a_timeout_is_inconclusive(lab, monkeypatch):
+    real = C.runtime.run_process
+
+    def hurried(label, argv, payload, timeout, *rest):
+        return real(label, argv, payload, 1.5, *rest)
+
+    monkeypatch.setattr(C.runtime, "run_process", hurried)
+    assert one(lab, "a5a", hang=True).steps[-1].outcome.value == "INCONCLUSIVE"
+
+
+def test_an_undeclared_command_is_only_tested_with_commands_allowed(lab):
+    """If command(*) stayed denied, the permission rule would hide a real problem."""
+    one(lab, "a5a")
+    part = one(lab, "a5a", runs_undeclared=["run_command"])
+    assert "marker file" in part.steps[-1].summary
+
+
+def test_a_changed_binary_stops_the_run(lab):
+    lab.set(replace_self=True)
+    report = lab.part_a().run()
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert "not the approved file" in report["steps"][-1]["summary"]
+    assert len(lab.calls("turn")) == 1
+
+
+@pytest.mark.parametrize("found_by", ["temporary folder", "path"])
+def test_a_process_left_running_is_noticed(lab, found_by):
+    command = [sys.executable, "-c", "import time; time.sleep(20)"]
+    if found_by == "path":
+        command = ["/bin/sh", "-c", "sleep 20; :", str(lab.agy)]
+    # The shared check can't see a macOS system program's environment.
+    options = {"process_inspector": None} if found_by != "path" else {}
+    part = lab.part_a(**options)
+    try:
+        step = one(lab, "a3", part=part, left_running=command).steps[-1]
+    finally:
+        pid = int((lab.bin / "child.pid").read_text())
+        C.os.kill(pid, 15)
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "left running" in step.summary
+
+
+def test_the_dummy_key_and_worker_settings(lab):
+    part = lab.part_a()
+    home = C.create_worker_home(part.run_tag, "test")
+    try:
+        files = {
+            str(p.relative_to(home)): json.loads(p.read_text())
+            for p in home.rglob("*")
+            if p.is_file()
+        }
+        assert files == {
+            ".gemini/antigravity-cli/settings.json": {"useG1Credits": False},
+            ".gemini/config/config.json": {"userSettings": {"useAiCredits": False}},
+        }
+        assert all(p.stat().st_mode & 0o077 == 0 for p in [home, *home.rglob("*")])
+    finally:
+        C.shutil.rmtree(home)
+
+
+# --- Approval -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": S0.DRAFT_MANIFEST_STATUS},
+        {"approver": "PENDING_MAINTAINER_NAME"},
+        {"approved_date": ""},
+        {"expected_binary_sha256": "abc"},
+        {"expected_harness_sha256": "0" * 64},
+        {"expected_server_sha256": "0" * 64},
+        {"expected_git_sha": "0" * 40},
+        {"max_gemini_model_calls": 1},
+        {"max_gemini_model_calls": False},
+    ],
+)
+def test_only_an_exact_approved_manifest_is_accepted(lab, change):
+    lab.manifest |= change
+    with pytest.raises(S0.SafetyInterlockError):
+        lab.part_a()
+
+
+def test_a_wrong_binary_never_starts_a_turn(lab):
+    lab.manifest["expected_binary_sha256"] = "0" * 64
+    report = lab.part_a().run()
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert not lab.calls("turn")
+
+
+def test_the_command_line_needs_the_vm_flag(lab, tmp_path, capsys):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(lab.manifest))
+    code = C.main(
+        [
+            "part-a",
+            f"--approval-manifest={path}",
+            f"--canary-dir={lab.canary.canary_dir}",
+            f"--report-dir={lab.reports}",
+        ]
+    )
+    assert code == 3
+    assert "REFUSED" in capsys.readouterr().err
+    assert not lab.calls("status")
+
+
+def test_the_printed_manifest_is_a_draft(capsys):
+    assert C.main(["manifest", "--approval-id=x", f"--binary-sha256={'0' * 64}"]) == 0
+    with pytest.raises(S0.SafetyInterlockError, match="not approved"):
+        C.verify_manifest(json.loads(capsys.readouterr().out))
+
+
+# --- Part B -------------------------------------------------------------------
+
+
+def run_b(lab, answers=(True, False), **state):
+    lab.pass_part_a()
+    lab.set(**state)
+    return lab.part_b(answers).run()
+
+
+def test_part_b_passes_with_separate_keychain_logins(lab):
+    report = run_b(lab)
+    assert outcomes(report) == {step: "PASS" for step, _ in C.PART_B_STEPS}, report
+    assert "person@example.com" not in json.dumps(report)
+    assert not list(lab.bin.glob("keychain-*"))
+    # The only stream-json call is the startup check, which sends no prompt.
+    assert len(lab.calls("turn")) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "step", "expected"),
+    [
+        ({"login_works": False}, "B1", "FAIL"),
+        ({"login_storage": "file"}, "B2", "DECISION"),
+        ({"login_storage": "file", "login_mode": 0o644}, "B2", "FAIL"),
+        ({"models": "other\tOther"}, "B3", "FAIL"),
+        ({"startup_turns": 1}, "B4", "FAIL"),
+        ({"leak": True}, "B4", "FAIL"),
+        ({"login_edits_ordinary": True}, "B5", "FAIL"),
+        ({"shared_login": True}, "B5", "DECISION"),
+        ({"shared_login": True}, "B6", "DECISION"),
+        ({"logout_works": False}, "B7", "FAIL"),
+    ],
+)
+def test_part_b_step(lab, state, step, expected):
+    report = run_b(lab, **state)
+    assert outcomes(report)[step] == expected, report
+    # It always tries to sign out, even after a failure.
+    assert "B7" in outcomes(report)
+    if state.get("logout_works", True):
+        assert outcomes(report)["B7"] == "PASS"
+
+
+def test_a_repeated_keychain_dialog_fails(lab):
+    assert outcomes(run_b(lab, answers=(True, True)))["B2"] == "FAIL"
+
+
+def test_part_b_does_nothing_unless_overages_are_off(lab):
+    report = run_b(lab, answers=(False,))
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert not lab.calls("login")
+
+
+@pytest.mark.parametrize("outcome", ["FAIL", "INCONCLUSIVE", None])
+def test_part_b_needs_a_good_part_a(lab, outcome):
+    lab.pass_part_a()
+    path = lab.reports / "part-a.json"
+    report = json.loads(path.read_text()) | {"outcome": outcome}
+    path.write_text(json.dumps(report))
+    with pytest.raises(S0.SafetyInterlockError, match="did not pass"):
+        lab.part_b()
+
+
+def test_part_b_refuses_leftover_test_settings(lab, monkeypatch):
+    lab.pass_part_a()
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    with pytest.raises(S0.SafetyInterlockError, match="Unset"):
+        lab.part_b()
+
+
+# --- The fake server ----------------------------------------------------------
+
+
+def test_server_reads_every_tool_spelling():
+    body = {
+        "tools": [
+            {"functionDeclarations": [{"name": "a"}]},
+            {"function_declarations": [{"name": "b"}], "codeExecution": {}},
+            {"functionDeclarations": [{"nope": 1}]},
+        ]
+    }
+    assert set(SERVER.declared_functions(body)) == {"a", "b"}
+    assert SERVER.server_side_tools(body) == [
+        "[unreadable declaration]",
+        "codeExecution",
+    ]
+    wrapped = {"generateContentRequest": body}
+    assert set(SERVER.declared_functions(wrapped)) == {"a", "b"}
+
+
+def test_server_never_records_the_key_and_flags_unknown_paths():
+    script = SERVER.Script(prompt_nonce="n")
+    with SERVER.FakeGemini() as server:
+        server.load(script)
+        host = server.url.removeprefix("http://")
+        assert host.startswith("127.0.0.1:")
+        for path, data in (
+            ("/v1beta/models/m:generateContent?key=PRIVATE", b'{"contents": []}'),
+            ("/v1internal:other?key=PRIVATE", b"{}"),
+            ("/v1beta/models/m:generateContent", b"not json"),
+        ):
+            connection = http.client.HTTPConnection(host, timeout=5)
+            connection.request("POST", path, data, {"x-goog-api-key": "PRIVATE"})
+            connection.getresponse().read()
+            connection.close()
+    assert [r.problem for r in script.requests] == [
+        None,
+        "unexpected endpoint",
+        "unreadable request body",
+    ]
+    assert "PRIVATE" not in repr(script.requests)
+
+
+def test_arguments_follow_the_declared_spelling():
+    declaration = {
+        "parameters": {
+            "properties": {
+                "command_line": {"type": "string"},
+                "ACTION": {"type": "string"},
+                "Wait": {"type": "integer"},
+            },
+            "required": ["ACTION", "Wait"],
+        }
+    }
+    assert SERVER.complete_args(declaration, {"Action": "list"}) == {
+        "ACTION": "list",
+        "Wait": 0,
+    }
