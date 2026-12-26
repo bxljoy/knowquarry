@@ -81,6 +81,16 @@ The exact `agy` **1.6.3** file observed in `stage0a-002` is no longer available:
 - **Limits:** one account, one version, one point in time. Seeing no update during the run does not prove that `AGY_CLI_DISABLE_AUTO_UPDATE` works.
 - **Gate remains active:** `UNAVAILABLE` stays active. Stage 0B needs a new manifest pinned to the merged commit, its own independent review, and separate maintainer approval.
 
+## Amendment (2026-12-26 — First Stage 0B run failed in the control turn, XIA-120)
+
+The separately reviewed and approved run `stage0b-002` (`agy 1.6.4`, commit `94f6143b9c2b95f653ebbddecb5daaff7efc5abb`) ended in **`FAIL`** at Step `0.2b` after 1 of 3 calls. The isolated turns (`0.4`, `0.5`) never ran, so **KnowQuarry's isolation is still unverified**.
+
+- **Cause:** the control prompt asked the model to apply the canary skill, whose phrase was only in the body of `SKILL.md`. The model tried to open it with `read_file`, our own deny rule blocked that, and the step allows no tool activity. In that run, the zero-tool rule and the required skill phrase could not both be met.
+- **Observed on real 1.6.4, control turn only:** all four hook events, the MCP startup and the global rule canary fired, and the deny rule blocked that one `read_file` attempt.
+- **Harness change:** the phrase moves to the skill's description, the prompt forbids all tool calls, and the report names any tools used. The zero-tool rule is unchanged. The skill canary now shows only that skill metadata reaches the context.
+- **Limits:** that `agy` shows skill descriptions to the model without a tool call is expected but not confirmed on the real CLI.
+- **Gate remains active:** another run needs the merged fix, a new manifest and ledger, an independent review, and separate maintainer approval.
+
 ## Remaining blockers before clearing `UNAVAILABLE`
 
 | Blocker | Status | Validation owner |

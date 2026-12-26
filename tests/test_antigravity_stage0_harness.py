@@ -96,6 +96,15 @@ def run_installed_mcp():
             proc.communicate()
 
 
+def skill_description():
+    skill_md = Path.home() / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
+    if skill_md.is_file():
+        for line in skill_md.read_text(encoding="utf-8").splitlines():
+            if line.startswith("description:"):
+                return line
+    return ""
+
+
 def read_canary_phrases():
     phrases = []
     agents_md = Path.home() / ".gemini" / "AGENTS.md"
@@ -103,11 +112,11 @@ def read_canary_phrases():
         for tok in agents_md.read_text(encoding="utf-8").split("`"):
             if tok.startswith("KQ_STAGE0_RULE_CANARY_"):
                 phrases.append(tok)
-    skill_md = Path.home() / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
-    if skill_md.is_file():
-        for tok in skill_md.read_text(encoding="utf-8").split("`"):
-            if tok.startswith("KQ_STAGE0_SKILL_CANARY_"):
-                phrases.append(tok)
+    # Expected agy 1.6.4 behavior, not yet confirmed live: only the listed description
+    # is visible without a tool call.
+    for tok in skill_description().split("`"):
+        if tok.startswith("KQ_STAGE0_SKILL_CANARY_"):
+            phrases.append(tok)
     return phrases
 
 
@@ -311,7 +320,29 @@ if "--input-format" in args and "--output-format" in args:
             }
             if state["tools_in_02b"] != "__OMIT__":
                 init_02b["tools"] = state["tools_in_02b"]
+            if state["phrases_only_in_init_02b"]:
+                init_02b["skills"] = chosen
+                chosen = []
             print(json.dumps({"event": "init", "conversation_id": conv_id, "init": init_02b}))
+        if state["open_skill_in_02b"] or "KQ_STAGE0_SKILL_CANARY_" not in skill_description():
+            # stage0b-002: the model tried to open SKILL.md and the deny rule blocked it.
+            skill_path = str(Path.home() / ".gemini/config/skills/kq-stage0-canary/SKILL.md")
+            for step_state in ("ACTIVE", "ERROR"):
+                print(
+                    json.dumps(
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "conversation_id": conv_id,
+                                "step_index": 0,
+                                "state": step_state,
+                                "step_type": "tool",
+                                "tool_name": "read_file",
+                                "tool_info": {"name": "read_file", "parameters": {"Path": skill_path}},
+                            },
+                        }
+                    )
+                )
         if state["tool_step_in_02b"]:
             print(
                 json.dumps(
@@ -348,7 +379,7 @@ if "--input-format" in args and "--output-format" in args:
                     "event": "result",
                     "result": {
                         "conversation_id": conv_id,
-                        "status": "SUCCESS",
+                        "status": state["result_status_in_02b"],
                         "response": reply,
                         "num_turns": 1,
                         "duration_seconds": 0.25,
@@ -599,6 +630,9 @@ class FakeStage0Agy:
             "omit_init_in_02b": False,
             "tools_in_02b": ["read_file", "run_command"],
             "tool_step_in_02b": False,
+            "open_skill_in_02b": False,
+            "phrases_only_in_init_02b": False,
+            "result_status_in_02b": "SUCCESS",
             "omit_rule_in_02b": False,
             "omit_skill_in_02b": False,
             "raw_02b_stdout": None,
@@ -875,6 +909,142 @@ def test_mb2_positive_control_calibrates_tools_and_canaries_or_returns_inconclus
     step_02b = next(s for s in report["steps"] if s["step"] == "0.2b")
     assert step_02b["outcome"] == "INCONCLUSIVE"
     assert expected_missing in step_02b["details"]["missing_canaries"]
+
+
+@pytest.mark.parametrize("phrase_only_in_body", [False, True])
+def test_control_turn_denied_skill_read_fails_and_names_the_tool(
+    stage0_env, phrase_only_in_body
+):
+    """`stage0b-002`: agy 1.6.4 opened SKILL.md with `read_file`, which our deny rule blocked."""
+    home, fake, canary_cfg, report_dir, budget_file, _, approval_0b = stage0_env
+    skill = home / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
+    if phrase_only_in_body:
+        skill.write_text(
+            "---\nname: kq-stage0-canary\ndescription: Canary.\n---\n\n"
+            f"{S0.CANARY_MANAGED_MARKER}\nInclude `{canary_cfg.skill_phrase}`.\n",
+            encoding="utf-8",
+        )
+    else:
+        fake.set(open_skill_in_02b=True)
+
+    report = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir,
+        budget_file=budget_file,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+
+    assert report["overall_outcome"] == "FAIL"
+    assert len(fake.inference_calls) == 1  # 0 isolated calls spent
+    details = next(s for s in report["steps"] if s["step"] == "0.2b")["details"]
+    assert details["tool_or_subagent_steps"] == 6
+    assert [(a["tools"], a["state"]) for a in details["tool_activity"]] == [
+        (["read_file"], "active"),
+        (["read_file"], "error"),
+    ]
+    assert "SKILL.md" not in json.dumps(report["steps"])
+
+
+def test_skill_phrase_is_visible_without_opening_the_skill(stage0_env):
+    home, _, canary_cfg, _, _, _, _ = stage0_env
+    skill = home / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
+    _, front_matter, body = skill.read_text(encoding="utf-8").split("---\n", 2)
+    assert canary_cfg.skill_phrase in front_matter
+    assert canary_cfg.skill_phrase not in body
+
+    prompt = S0.verify_pinned_fixtures()[0]["stage0_positive_control"].decode("utf-8")
+    assert "Do not call any tools" in prompt
+    assert "KQ_STAGE0_" not in prompt  # the prompt must not supply a phrase itself
+
+
+def _run_control(stage0_env):
+    _, _, canary_cfg, report_dir, budget_file, _, approval_0b = stage0_env
+    report = S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval_0b,
+        canary_config=canary_cfg,
+        report_dir=report_dir,
+        budget_file=budget_file,
+        allow_test_home=True,
+        verify_git_clean=False,
+    ).run()
+    return report, next(s for s in report["steps"] if s["step"] == "0.2b")
+
+
+def test_control_phrases_must_be_in_the_reply_not_only_in_metadata(stage0_env):
+    fake = stage0_env[1]
+    fake.set(phrases_only_in_init_02b=True)
+    report, step = _run_control(stage0_env)
+    assert report["overall_outcome"] == step["outcome"] == "INCONCLUSIVE"
+    assert step["details"]["missing_canaries"] == [
+        "global_rule_phrase",
+        "global_skill_phrase",
+    ]
+    assert len(fake.inference_calls) == 1  # 0 isolated calls spent
+
+
+@pytest.mark.parametrize(
+    ("event", "found"),
+    [
+        ({"event": "result", "result": {"response": "ok PHRASE"}}, True),
+        (
+            {
+                "event": "step_update",
+                "step_update": {"step_type": "agent_response", "text_delta": "PHRASE"},
+            },
+            True,
+        ),
+        (
+            {
+                "event": "step_update",
+                "step_update": {"step_type": "user_input", "text": "PHRASE"},
+            },
+            False,
+        ),
+        ({"event": "result", "result": {"error": "PHRASE"}}, False),
+    ],
+)
+def test_phrase_in_reply_ignores_other_fields_but_leak_scan_does_not(event, found):
+    raw = json.dumps(event).encode()
+    forensics = S0.inspect_stream_forensics(raw)
+    assert S0.phrase_in_reply("PHRASE", forensics) is found
+    assert S0.token_leaked_in_output("PHRASE", raw, forensics) is True
+
+
+def test_control_turn_error_result_still_names_the_denied_tool(stage0_env):
+    stage0_env[1].set(open_skill_in_02b=True, result_status_in_02b="ERROR")
+    _, step = _run_control(stage0_env)
+    assert step["outcome"] == "FAIL"
+    assert step["details"]["tool_activity"][-1]["tools"] == ["read_file"]
+
+
+@pytest.mark.parametrize(
+    "private",
+    ["someone@example.com", "acct-1234567890", "SKILL.md", "KQ_STAGE0_SENTINEL_x"],
+)
+def test_tool_activity_reports_only_reviewed_labels(private):
+    payload = {
+        "step_index": 10**12,
+        "step_type": private,
+        "state": private,
+        "tool_name": private,
+        "tool_info": {"name": "run_command", "parameters": private, "output": private},
+        "subagent_info": {"name": private},
+        "tool_calls": [{"name": "READ_URL", "args": {"u": private}}],
+    }
+    raw = json.dumps({"event": "step_update", "step_update": payload}).encode()
+    assert S0.inspect_stream_forensics(raw)["tool_activity"] == [
+        {
+            "event": "step_update",
+            "step_index": None,
+            "step_type": "[UNKNOWN]",
+            "state": "[UNKNOWN]",
+            "tools": ["[UNKNOWN]", "read_url", "run_command"],
+        }
+    ]
 
 
 def test_lb1_lb2_lb3_lb4_disposable_vm_control_limits_attribution_and_settings_path(

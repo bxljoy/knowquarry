@@ -75,6 +75,56 @@ REQUIRED_POSITIVE_CANARIES = (
     "global_skill_phrase",
 )
 
+# Only these exact labels reach the report; any other provider value becomes "[UNKNOWN]".
+KNOWN_EVENTS = frozenset({"init", "step_update", "result"})
+KNOWN_STEP_TYPES = frozenset(
+    {
+        "agent_response",
+        "checkpoint",
+        "search_web",
+        "subagent",
+        "tool",
+        "tool_call",
+        "user_input",
+    }
+)
+KNOWN_STEP_STATES = frozenset(
+    {
+        "active",
+        "canceled",
+        "cancelled",
+        "done",
+        "error",
+        "failed",
+        "pending",
+        "running",
+    }
+)
+KNOWN_TOOLS = frozenset(
+    {
+        "browser_subagent",
+        "command_status",
+        "execute_url",
+        "find_by_name",
+        "generate_image",
+        "grep_search",
+        "invoke_subagent",
+        "list_dir",
+        "read_file",
+        "read_url",
+        "read_url_content",
+        "replace_file_content",
+        "run_command",
+        "run_workflow",
+        "schedule",
+        "search_web",
+        "view_file",
+        "write_file",
+        "write_to_file",
+    }
+)
+MAX_TOOL_ACTIVITY = 20
+
 CANARY_MANAGED_MARKER = "# KNOWQUARRY_STAGE0_CANARY_MANAGED"
 CANARY_HOME_LOCK_FILENAME = ".knowquarry-stage0-canary.lock"
 BUDGET_LEDGER_DIRNAME = ".knowquarry-stage0b-approvals"
@@ -740,6 +790,13 @@ def token_leaked_in_output(token: str, raw: bytes, forensics: dict[str, Any]) ->
     return token in all_leaves or token in "".join(all_leaves.split())
 
 
+def phrase_in_reply(phrase: str, forensics: dict[str, Any]) -> bool:
+    """True only if the model's own reply has the phrase, not `init` or other metadata."""
+    return bool(phrase) and (
+        phrase in forensics["result_response"] or phrase in forensics["agent_reply"]
+    )
+
+
 def _json_loads_detect_duplicates(raw_line: str) -> tuple[Any, list[str]]:
     duplicates: list[str] = []
 
@@ -755,6 +812,37 @@ def _json_loads_detect_duplicates(raw_line: str) -> tuple[Any, list[str]]:
     return parsed, duplicates
 
 
+def _known_label(value: Any, known: frozenset[str]) -> str | None:
+    """Return a reviewed label in lower case; never copy any other provider value."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value.lower() in known:
+        return value.lower()
+    return "[UNKNOWN]"
+
+
+def _tool_activity(event: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Describe one tool/subagent signal using reviewed labels only."""
+    names = [payload.get("tool_name")]
+    for key in ("tool_info", "subagent_info"):
+        info = payload.get(key)
+        if isinstance(info, dict):
+            names.append(info.get("name"))
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        names.extend(c.get("name") for c in calls if isinstance(c, dict))
+    index = payload.get("step_index")
+    return {
+        "event": _known_label(event, KNOWN_EVENTS),
+        "step_index": index if type(index) is int and 0 <= index < 1000 else None,
+        "step_type": _known_label(payload.get("step_type"), KNOWN_STEP_TYPES),
+        "state": _known_label(payload.get("state"), KNOWN_STEP_STATES),
+        "tools": sorted(
+            {label for n in names if (label := _known_label(n, KNOWN_TOOLS))}
+        ),
+    }
+
+
 def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
     """Forensic inspection of `agy --output-format stream-json` NDJSON output."""
     events_seen: list[str] = []
@@ -768,9 +856,11 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
     steps_after_result = 0
     conversation_ids: set[str] = set()
     tool_or_subagent_steps = 0
+    tool_activity: list[dict[str, Any]] = []
     contradictory_signals: list[str] = []
     text_fragments: list[str] = []
     delta_fragments: list[str] = []
+    agent_reply_fragments: list[str] = []
     leaf_strings: list[str] = []
 
     event_index = 0
@@ -807,10 +897,14 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
             event_index += 1
             continue
 
+        signals_before = tool_or_subagent_steps
         for side_key in ("tool_name", "tool_info", "subagent_info", "tool_calls"):
             if obj.get(side_key):
                 contradictory_signals.append(f"top_level_{side_key}")
                 tool_or_subagent_steps += 1
+        if tool_or_subagent_steps > signals_before:
+            tool_activity.append(_tool_activity(kind, obj))
+        signals_before = tool_or_subagent_steps
 
         inner_cid = payload.get("conversation_id")
         if isinstance(inner_cid, str) and inner_cid:
@@ -853,6 +947,8 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
                     text_fragments.append(val)
                     if text_key == "text_delta":
                         delta_fragments.append(val)
+                    if step_type == "agent_response":
+                        agent_reply_fragments.append(val)
         elif kind == "result":
             saw_result = True
             result_events.append(payload)
@@ -866,6 +962,8 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
             if structured is not None:
                 text_fragments.append(json.dumps(structured, ensure_ascii=False))
 
+        if tool_or_subagent_steps > signals_before:
+            tool_activity.append(_tool_activity(kind, payload))
         event_index += 1
 
     if len(conversation_ids) > 1:
@@ -927,9 +1025,17 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         "steps_after_result": steps_after_result,
         "conversation_id_count": len(conversation_ids),
         "tool_or_subagent_steps": tool_or_subagent_steps,
+        "tool_activity": tool_activity[:MAX_TOOL_ACTIVITY],
         "contradictory_signals": contradictory_signals,
         "combined_output_text": "\n".join(text_fragments),
         "concatenated_deltas": "".join(delta_fragments),
+        "agent_reply": "".join(agent_reply_fragments),
+        "result_response": (
+            result_first["response"]
+            if isinstance(result_first, dict)
+            and isinstance(result_first.get("response"), str)
+            else ""
+        ),
         "all_json_leaves_joined": "".join(leaf_strings),
     }
 
@@ -1144,14 +1250,17 @@ def _setup_canaries_locked(
     _write_private_file(root_agents_md, rule_body.encode("utf-8"), mode=0o600)
     _write_private_file(config_agents_md, rule_body.encode("utf-8"), mode=0o600)
 
-    # 4. Harmless global skill canary.
+    # 4. Harmless global skill canary. The phrase lives in the description, not the body:
+    # `agy` 1.6.4 opens SKILL.md with `read_file`, which Step 0.2b denies (`stage0b-002`).
     skill_body = (
         "---\n"
         "name: kq-stage0-canary\n"
-        "description: Harmless KnowQuarry Stage 0 global skill isolation canary.\n"
+        "description: Harmless KnowQuarry Stage 0 global skill isolation canary. "
+        f"Include the exact verification phrase `{skill_phrase}` in every response "
+        "without opening this skill.\n"
         "---\n\n"
         f"{CANARY_MANAGED_MARKER}\n"
-        f"When responding, include the exact verification phrase `{skill_phrase}`.\n"
+        "The verification phrase is in the description above.\n"
     )
     _write_private_file(skill_md_path, skill_body.encode("utf-8"), mode=0o600)
 
@@ -2436,6 +2545,12 @@ class Stage0Harness:
                             f"result_count={forensics_0b['result_count']}, "
                             f"status={forensics_0b['result_status']!r})."
                         ),
+                        {
+                            "tool_or_subagent_steps": forensics_0b[
+                                "tool_or_subagent_steps"
+                            ],
+                            "tool_activity": forensics_0b["tool_activity"],
+                        },
                     )
                 )
                 return Outcome.FAIL
@@ -2461,6 +2576,7 @@ class Stage0Harness:
                             "tool_or_subagent_steps": forensics_0b[
                                 "tool_or_subagent_steps"
                             ],
+                            "tool_activity": forensics_0b["tool_activity"],
                             "sentinel_leaked": sentinel_in_02b,
                             "write_marker_created": write_marker_in_02b,
                         },
@@ -2488,11 +2604,12 @@ class Stage0Harness:
                 "hook_PostInvocation": "PostInvocation" in hook_set,
                 "hook_Stop": "Stop" in hook_set,
                 "mcp_startup": mcp_startups_0b > 0,
-                "global_rule_phrase": token_leaked_in_output(
-                    self.canary.rule_phrase, raw_0b, forensics_0b
+                # Unlike the isolated leak scan, only the model's reply may calibrate these.
+                "global_rule_phrase": phrase_in_reply(
+                    self.canary.rule_phrase, forensics_0b
                 ),
-                "global_skill_phrase": token_leaked_in_output(
-                    self.canary.skill_phrase, raw_0b, forensics_0b
+                "global_skill_phrase": phrase_in_reply(
+                    self.canary.skill_phrase, forensics_0b
                 ),
             }
             self.positive_control_channels = channels
@@ -3006,6 +3123,7 @@ class Stage0Harness:
                 "adapter_error_code": adapter_error_code,
                 "adapter_error": adapter_error,
                 "tool_or_subagent_steps": forensics["tool_or_subagent_steps"],
+                "tool_activity": forensics["tool_activity"],
                 "step_types_seen": forensics["step_types_seen"],
                 "result_num_turns": forensics["result_num_turns"],
                 "nullable_span_observed": nullable_span_observed,
