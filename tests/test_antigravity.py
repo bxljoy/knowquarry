@@ -301,7 +301,7 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
     assert record["effective_model_slug"] == SLUG
     assert record["requested_reasoning_effort"] == EFFORT
     assert record["effective_reasoning_effort"] == EFFORT
-    assert record["runtime_version"] == "1.6.3"
+    assert record["runtime_version"] == "1.6.4"
     assert record["local_wall_ms"] >= 0
     assert record["telemetry"] == {
         "billing": "google_ai_plan",
@@ -670,10 +670,11 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
         "1.6.0",
         "1.6.1",
         "1.6.2",
-        "1.6.4",
+        "1.6.3",
+        "1.6.5",
         "1.6.99",
-        "1.6.3-nightly",
-        "1.6.3+custom",
+        "1.6.4-nightly",
+        "1.6.4+custom",
         "1.5.22",
         "1.7.0",
         "2.0.0",
@@ -687,12 +688,13 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
         with pytest.raises(Failure) as caught:
             run_note(root, ids[0])
         assert caught.value.code == ErrorCode.RUNTIME_OUTDATED
-    assert antigravity.supported("1.6.3") is True
+    assert antigravity.supported("1.6.4") is True
     assert antigravity.supported("1.6.1") is False
     assert antigravity.supported("1.6.2") is False
-    assert antigravity.supported("1.6.4") is False
+    assert antigravity.supported("1.6.3") is False
+    assert antigravity.supported("1.6.5") is False
     assert antigravity.supported("1.6.99") is False
-    assert antigravity.supported("1.6.3-nightly") is False
+    assert antigravity.supported("1.6.4-nightly") is False
     assert antigravity.supported("1.7.0") is False
     assert antigravity.supported("2.0.0") is False
     assert antigravity.supported("99.0.0") is False

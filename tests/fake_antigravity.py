@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-DEFAULT_VERSION = "1.6.3"
+DEFAULT_VERSION = "1.6.4"
 DEFAULT_LOGIN_STATUS = "Signed in as person@example.com (Google OAuth)."
 ALLOWLISTED_WORK_FILES = frozenset({".agents/agents/knowquarry-no-tools.md"})
 
@@ -31,11 +31,12 @@ DEFAULT_MODELS = (
     "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)"
 )
 
-# Offline usage fixture with every field path of the real `agy 1.6.3` `stage0a-002` reply
+# Offline usage fixture with every field path of the real `agy` replies in
+# `stage0a-002` (1.6.3) and `stage0a-003` (1.6.4), which have the same 48 paths
 # (quota groups/buckets without a plan field; ADR 0009 2026-12-25 amendment). Values are
-# synthetic. The archived report masks three top-level names; `conversation_id`,
+# synthetic. The archived reports mask three top-level names; `conversation_id`,
 # `duration_seconds` and `response` are inferred from their order, types and Google's
-# documented JSON envelope.
+# documented JSON envelope. The real 1.6.4 reply passed the strict allowlist with them.
 DEFAULT_USAGE = {
     "conversation_id": "usage-conversation",
     "duration_seconds": 0,
