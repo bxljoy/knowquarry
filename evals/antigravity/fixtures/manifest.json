@@ -8,8 +8,8 @@
       "id": "stage0_positive_control",
       "step": "0.2b",
       "path": "stage0_positive_control.txt",
-      "bytes": 346,
-      "sha256": "2842c52c55f24b577720092b485ff54949397de452b250b2bda0b0d4bd948769",
+      "bytes": 481,
+      "sha256": "94f88f6a96c915553a30ad9a640a6364514364c7a682b0ccc69a15fdba74a097",
       "description": "Mandatory positive control prompt run in an ordinary non-isolated session to prove global hooks, MCP startup, rules, and skills canaries actually fire before trusting silence."
     },
     {
