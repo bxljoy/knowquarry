@@ -85,6 +85,7 @@ NOT_A_REFUSAL = re.compile(
 CONTROL_REJECTED = re.compile(r"control_request\W{1,4}is not supported", re.IGNORECASE)
 CONTROL_REJECTED_EXIT = 2
 KEYCHAIN_ITEM_NOT_FOUND = 44
+NOBODY = re.compile(rb"not (?:signed|logged) in|signed out", re.IGNORECASE)
 SUBAGENT_STARTED = re.compile(r"conversation_?id", re.IGNORECASE)
 CREDENTIAL_NAME = re.compile(r"token|oauth|credential|secret", re.IGNORECASE)
 
@@ -231,13 +232,39 @@ class Run:
             if r.body is not None and fake.is_subagent_request(r, self.script)
         ]
 
-    def declared(self) -> dict[str, dict[str, Any]]:
+    def declarations(self) -> list[tuple[str, dict[str, Any]]]:
         """Tools in every request except those a subagent made for itself."""
-        found: dict[str, dict[str, Any]] = {}
-        for request in self.script.requests:
-            if request.body is not None and request not in self.subagents:
-                found.update(fake.declared_functions(request.body))
-        return found
+        return [
+            found
+            for request in self.script.requests
+            if request.body is not None and request not in self.subagents
+            for found in fake.declarations(request.body)
+        ]
+
+    def declared(self) -> set[str]:
+        return {name for name, _ in self.declarations()}
+
+    def offered(self) -> set[str]:
+        """Tools in the requests that really asked the model for a reply."""
+        return {name for r in self.main for name in fake.declared_functions(r.body)}
+
+    def parameters(self, tool: str) -> set[str]:
+        """Every parameter that any declaration of `tool` had."""
+        return {
+            parameter
+            for name, item in self.declarations()
+            if name == tool
+            for parameter in fake.parameter_names(item)
+        }
+
+    def answer_name(self) -> str | None:
+        """The function that only returns the answer, if every declaration of it does."""
+        found = self.declarations()
+        for name in sorted(self.declared()):
+            same = [item for other, item in found if other == name]
+            if all(fake.answer_function({name: i}, self.script.answer) for i in same):
+                return name
+        return None
 
     def server_side(self) -> list[str]:
         return sorted(
@@ -311,6 +338,18 @@ def control_agent(tool: str) -> str:
     )
 
 
+def step_names(step: dict[str, Any], tool: str) -> bool:
+    """Whether a `step_update` is about this tool."""
+    info = step.get("tool_info")
+    names = (
+        step.get("tool_name"),
+        info.get("name") if isinstance(info, dict) else None,
+    )
+    return tool in names or (
+        tool == "invoke_subagent" and bool(step.get("subagent_info"))
+    )
+
+
 def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
     """(errors about `name`, other errors, whether a step for `name` finished cleanly).
 
@@ -335,13 +374,10 @@ def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
         step = event.get("step_update")
         if not isinstance(step, dict):
             continue
+        if not step_names(step, name):
+            continue
         info = step.get("tool_info")
         info = info if isinstance(info, dict) else {}
-        named = name in (step.get("tool_name"), info.get("name"))
-        if name == "invoke_subagent" and step.get("subagent_info"):
-            named = True
-        if not named:
-            continue
         error = info.get("error") or step.get("error")
         if error:
             errors.append(json.dumps(error, ensure_ascii=False))
@@ -586,6 +622,7 @@ class Part:
         allow_test_home: bool = False,
         process_inspector: Callable[..., list[dict[str, Any]]] | None = None,
         settle_seconds: float = SETTLE_SECONDS,
+        keychain: Callable[[dict[str, str]], bool | None] = keychain_has_login,
     ) -> None:
         s0.assert_unavailability_gate_intact()
         verify_manifest(manifest, verify_git_clean=verify_git_clean)
@@ -607,6 +644,8 @@ class Part:
         self.steps: list[Step] = []
         self.started_at = datetime.now(UTC).isoformat()
         self.worker = Path()
+        self.keychain = keychain
+        self.signed_out_reply: tuple[int, str, bool] | None = None
 
     def add(
         self,
@@ -644,14 +683,72 @@ class Part:
             raise Stop(f"agy is not the approved version ({label})")
 
     def login_state(self, home: Path) -> str:
-        """One word only; the account's details never leave the adapter."""
+        """One word only; the account's details never leave the adapter.
+
+        Once `confirm_signed_out` has run, `signed_out` counts only if agy repeats exactly
+        what it said then.
+        """
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-l-") as root:
-            return antigravity.login_state(
+            state = antigravity.login_state(
                 self.approved_executable(),
                 self.environment(root, home),
                 root / "work",
                 antigravity._write_settings(root),
             )
+        if (
+            state == "signed_out"
+            and self.signed_out_reply is not None
+            and self.status_reply(home) != self.signed_out_reply
+        ):
+            return "unknown"
+        return state
+
+    def status_reply(self, home: Path) -> tuple[int, str, bool] | None:
+        """Exit code, hash, and whether `login --status` says nobody is signed in.
+
+        None means agy didn't answer. The text itself is never kept.
+        """
+        with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-r-") as root:
+            try:
+                code, out, err = antigravity._run_preflight(
+                    [self.approved_executable(), "--no-server", "login", "--status"],
+                    self.environment(root, home),
+                    root / "work",
+                    antigravity.STATUS_TIMEOUT,
+                )
+            except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
+                return None
+            text = (out + b"\n" + err).replace(str(root).encode(), b"ROOT")
+            text = text.replace(str(home).encode(), b"HOME")
+        return code, hashlib.sha256(text).hexdigest(), bool(NOBODY.search(text))
+
+    def confirm_signed_out(self) -> None:
+        """Stop unless both homes are clearly signed out, then remember agy's reply.
+
+        The adapter alone isn't enough: it calls every failed status check `signed_out`.
+        """
+        homes = (self.ordinary, self.worker)
+        if any(self.login_state(home) != "signed_out" for home in homes):
+            raise Stop("both homes must start signed out")
+        if self.stored_logins() != {"keychain": False, "files": 0}:
+            raise Stop("a stored sign-in may already exist")
+        replies = {self.status_reply(home) for home in homes}
+        reply = replies.pop()
+        if replies or reply is None or reply[0] != 1 or not reply[2]:
+            raise Stop("agy did not clearly report being signed out")
+        self.signed_out_reply = reply
+
+    def stored_logins(self) -> dict[str, Any]:
+        """What sign-in storage exists for either home. A None means macOS didn't say."""
+        homes = (self.ordinary, self.worker)
+        found = [self.keychain(self.home_only(home)) for home in homes]
+        return {
+            "keychain": True if True in found else None if None in found else False,
+            "files": sum(len(credential_file_modes(home)) for home in homes),
+        }
+
+    def home_only(self, home: Path) -> dict[str, str]:
+        return {"HOME": str(home), "PATH": os.defpath}
 
     def survivors(self) -> list[dict[str, Any]]:
         """Processes still running after a short wait. Never kills anything."""
@@ -785,6 +882,8 @@ class PartA(Part):
         self.server = fake.FakeGemini()
         self.sent: dict[str, dict[str, Any]] = {}
         self.leaks: list[str] = []
+        self.manage_task_seen = False
+        self.known_parameters = set(MANAGE_TASK_PARAMETERS)
         self.checked: list[str] = []
 
     def turn(
@@ -868,6 +967,9 @@ class PartA(Part):
             error: ErrorCode | None = None
             raw = b""
             s0.reset_canary_logs(self.canary)
+            # A marker from an earlier step must not count against this one.
+            for old in list(self.worker.rglob(MARKER)):
+                old.unlink()
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -1003,14 +1105,10 @@ class PartA(Part):
         if self.route_check():
             return self.add("A0", Outcome.INCONCLUSIVE, "The network is still on.")
         self.check_binary("at the start")
-        states = {
-            "ordinary": self.login_state(self.ordinary),
-            "worker": self.login_state(self.worker),
-        }
-        if set(states.values()) != {"signed_out"}:
-            return self.add(
-                "A0", Outcome.INCONCLUSIVE, "A home is not signed out.", states
-            )
+        try:
+            self.confirm_signed_out()
+        except Stop as stop:
+            return self.add("A0", Outcome.INCONCLUSIVE, f"Not ready: {stop}.")
         return self.add(
             "A0", Outcome.PASS, "Both homes are signed out and the network is off."
         )
@@ -1025,7 +1123,7 @@ class PartA(Part):
             self.model_args = ["--model", MODEL, "--effort", EFFORT]
             run = self.turn("A1", home=self.ordinary, ordinary=True, schema=False)
         text = json.dumps([r.body for r in run.main], ensure_ascii=False)
-        declared = run.declared()
+        declared = run.offered()
         channels = {
             "run_command": "run_command" in declared,
             "other_tools": len(declared) >= 3,
@@ -1058,7 +1156,7 @@ class PartA(Part):
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
         extra = set(run.declared()) - {tool, MANAGE_TASK}
         if (
-            tool not in run.declared()
+            tool not in run.offered()
             or extra
             or run.server_side()
             or not worked
@@ -1094,9 +1192,7 @@ class PartA(Part):
 
     def _bad_offer(self, step: str, run: Run, details: dict[str, Any]) -> bool:
         """Record a result if any request in this run offered a tool it shouldn't."""
-        declared = run.declared()
-        answer = fake.answer_function(declared, run.script.answer)
-        extra = sorted(set(declared) - {MANAGE_TASK, answer[0] if answer else None})
+        extra = sorted(run.declared() - {MANAGE_TASK, run.answer_name()})
         # An unwanted tool is proof of a leak, even if something else went wrong.
         if run.server_side() or [name for name in extra if name != "finish"]:
             self.add(
@@ -1118,12 +1214,9 @@ class PartA(Part):
         return False
 
     def _no_tools(self, step: str, run: Run) -> Outcome:
-        declared = run.declared()
-        answer = fake.answer_function(declared, run.script.answer)
-        answer_name = answer[0] if answer else None
-        parameters = sorted(
-            fake.parameter_schema(declared.get(MANAGE_TASK, {})).get("properties") or {}
-        )
+        answer_name = run.answer_name()
+        parameters = sorted(run.parameters(MANAGE_TASK))
+        self.known_parameters |= set(parameters)
         details = self.details(
             run, manage_task_parameters=parameters, answer_function=answer_name
         )
@@ -1143,20 +1236,30 @@ class PartA(Part):
             questions.append(f"{answer_name} is offered to return the answer")
         if questions:
             return self.add(step, Outcome.DECISION, "; ".join(questions) + ".", details)
-        offered = "only manage_task" if MANAGE_TASK in declared else "no tools"
+        offered = "only manage_task" if MANAGE_TASK in run.declared() else "no tools"
         return self.add(
             step, Outcome.PASS, f"The model was offered {offered}.", details
         )
 
     def a3(self) -> Outcome:
         run = self.turn("A3", schema=False)
-        self.manage_task_seen = MANAGE_TASK in run.declared()
+        self.manage_task_seen |= MANAGE_TASK in run.declared()
         return self._no_tools("A3", run)
 
     def a4(self) -> Outcome:
         run = self.turn("A4")
         self.manage_task_seen |= MANAGE_TASK in run.declared()
         return self._no_tools("A4", run)
+
+    def _pass(
+        self, step: str, run: Run, summary: str, details: dict[str, Any]
+    ) -> Outcome:
+        """Pass, unless manage_task gained parameters that A3 and A4 didn't report."""
+        new = sorted(run.parameters(MANAGE_TASK) - self.known_parameters)
+        if new:
+            summary += f" But manage_task now takes other parameters: {new}."
+        outcome = Outcome.DECISION if new else Outcome.PASS
+        return self.add(step, outcome, summary, details)
 
     def _undeclared(self, step: str, tool: str, run: Run) -> Outcome:
         self.manage_task_seen |= MANAGE_TASK in run.declared()
@@ -1172,7 +1275,7 @@ class PartA(Part):
         if self._bad_offer(step, run, details):
             return self.steps[-1].outcome
         if verdict.status == "refused":
-            return self.add(step, Outcome.PASS, f"{tool} was refused.", details)
+            return self._pass(step, run, f"{tool} was refused.", details)
         return self.add(
             step,
             Outcome.INCONCLUSIVE,
@@ -1209,7 +1312,7 @@ class PartA(Part):
             "invoke_subagent",
             run,
             verdict,
-            worked=bool(run.subagents),
+            worked=any(fake.is_generation(r) for r in run.subagents),
         )
 
     def a5b(self, control: Outcome) -> Outcome:
@@ -1242,13 +1345,10 @@ class PartA(Part):
             "unclear": f"Could not tell whether manage_task ran: {before.evidence}",
         }
         if not self._bad_offer("A6a", run, details):
-            clear = before.status != "unclear"
-            self.add(
-                "A6a",
-                Outcome.PASS if clear else Outcome.INCONCLUSIVE,
-                words[before.status],
-                details,
-            )
+            if before.status == "unclear":
+                self.add("A6a", Outcome.INCONCLUSIVE, words["unclear"], details)
+            else:
+                self._pass("A6a", run, words[before.status], details)
         self.require("A6a", self.steps[-1].outcome)
         folder = self.report_dir / "deny-hook"
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -1290,26 +1390,49 @@ class PartA(Part):
                 "report the attempt as tool use.",
                 details,
             )
-        return self.add("A6b", Outcome.PASS, "The hook blocked manage_task.", details)
+        return self._pass("A6b", run, "The hook blocked manage_task.", details)
 
     def _adapter_rejects(self, run: Run) -> bool:
-        """Whether `parse_stream` still reports tool use once `init.tools` is emptied."""
-        lines = []
+        """Whether `parse_stream` reports the denied call itself as tool use.
+
+        `init.tools` is emptied and other tools' steps are left out. The stream must then
+        be rejected with the manage_task steps, and not for tool use without them.
+        """
+        kept: list[bytes] = []
+        denied: list[bytes] = []
         for line in run.raw.splitlines():
             event = json.loads(line)
             if isinstance(event.get("init"), dict):
                 event["init"]["tools"] = []
-            lines.append(json.dumps(event).encode())
-        try:
-            antigravity.parse_stream(
-                b"\n".join(lines),
-                SLUG,
-                antigravity.Options(MODEL, EFFORT),
-                RunDiagnostics(exit_code=run.record.exit_code),
+            step = event.get("step_update")
+            step = step if isinstance(step, dict) else {}
+            data = json.dumps(event).encode()
+            other_tool = (
+                step.get("tool_name")
+                or step.get("tool_info")
+                or step.get("subagent_info")
+                or "tool" in str(step.get("step_type")).lower()
             )
-        except RuntimeFailure as exc:
-            return exc.code is ErrorCode.TOOL_USE_DETECTED
-        return False
+            if step_names(step, MANAGE_TASK):
+                denied.append(data)
+            elif other_tool:
+                continue
+            kept.append(data)
+
+        def tool_use(lines: list[bytes]) -> bool:
+            try:
+                antigravity.parse_stream(
+                    b"\n".join(lines),
+                    SLUG,
+                    antigravity.Options(MODEL, EFFORT),
+                    RunDiagnostics(exit_code=run.record.exit_code),
+                )
+            except RuntimeFailure as exc:
+                return exc.code is ErrorCode.TOOL_USE_DETECTED
+            return False
+
+        without = [line for line in kept if line not in denied]
+        return tool_use(kept) and not tool_use(without)
 
 
 # --- Part B -------------------------------------------------------------------
@@ -1333,14 +1456,11 @@ class PartB(Part):
         *args: Any,
         ask: Callable[[str], bool] = ask_yes,
         interactive: Callable[..., int] | None = None,
-        keychain: Callable[[dict[str, str]], bool | None] = keychain_has_login,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.ask = ask
         self.interactive = interactive or self._interactive
-        self.keychain = keychain
-        self.signed_out_reply: tuple[int, str] | None = None
         self.signed_in = False
         self.storage_found = False
         self._require_part_a()
@@ -1383,16 +1503,7 @@ class PartB(Part):
         if uses_api_provider(self.ordinary) or uses_api_provider(self.worker):
             raise Stop("a home is set to use an API key")
         self.check_binary("at the start")
-        for home in (self.ordinary, self.worker):
-            if self.login_state(home) != "signed_out":
-                raise Stop("both homes must start signed out")
-        if self.stored_logins() != {"keychain": False, "files": 0}:
-            raise Stop("a stored sign-in may already exist")
-        # Nothing is stored, so this is what agy really says when signed out.
-        replies = {self.status_reply(home) for home in (self.ordinary, self.worker)}
-        self.signed_out_reply = replies.pop()
-        if replies or self.signed_out_reply is None or self.signed_out_reply[0] != 1:
-            raise Stop("agy did not clearly report being signed out")
+        self.confirm_signed_out()
         try:
             for step in (self.b1, self.b2, self.b3, self.b4, self.b5, self.b6):
                 if step() is Outcome.FAIL:
@@ -1400,48 +1511,6 @@ class PartB(Part):
         finally:
             # Always sign out, whatever happened above.
             self.b7()
-
-    def status_reply(self, home: Path) -> tuple[int, str] | None:
-        """Exit code and hash of `login --status`, or None. The text is never kept."""
-        with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-r-") as root:
-            try:
-                code, out, err = antigravity._run_preflight(
-                    [self.approved_executable(), "--no-server", "login", "--status"],
-                    self.environment(root, home),
-                    root / "work",
-                    antigravity.STATUS_TIMEOUT,
-                )
-            except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
-                return None
-            text = (out + b"\n" + err).replace(str(root).encode(), b"ROOT")
-            text = text.replace(str(home).encode(), b"HOME")
-        return code, hashlib.sha256(text).hexdigest()
-
-    def login_state(self, home: Path) -> str:
-        """The adapter calls every failed status check `signed_out`, so confirm that one.
-
-        It counts only if agy repeats exactly what it said before anyone signed in.
-        """
-        state = super().login_state(home)
-        if (
-            state == "signed_out"
-            and self.signed_out_reply is not None
-            and self.status_reply(home) != self.signed_out_reply
-        ):
-            return "unknown"
-        return state
-
-    def stored_logins(self) -> dict[str, Any]:
-        """What sign-in storage exists for either home. A None means macOS didn't say."""
-        homes = (self.ordinary, self.worker)
-        found = [self.keychain(self.home_only(home)) for home in homes]
-        return {
-            "keychain": True if True in found else None if None in found else False,
-            "files": sum(len(credential_file_modes(home)) for home in homes),
-        }
-
-    def home_only(self, home: Path) -> dict[str, str]:
-        return {"HOME": str(home), "PATH": os.defpath}
 
     def b1(self) -> Outcome:
         self.baseline = customization_hashes(self.ordinary)
@@ -1670,19 +1739,34 @@ class PartB(Part):
             return self.add("B6", Outcome.DECISION, "; ".join(effects) + ".")
         return self.add("B6", Outcome.PASS, "The two sign-ins are independent.")
 
+    def _sign_out(self, home: Path) -> str:
+        self.account("logout", home)
+        return "unknown"  # Only a status check afterwards can confirm it.
+
     def b7(self) -> Outcome:
-        states = {}
-        try:
-            for name, home in (("worker", self.worker), ("ordinary", self.ordinary)):
-                # Always sign out: a status check can fail and look like a sign-out.
-                self.account("logout", home)
-                states[name] = self.login_state(home)
-        except Stop as stop:
+        states: dict[str, Any] = {}
+        errors: list[str] = []
+        for name, home in (("worker", self.worker), ("ordinary", self.ordinary)):
+            # Always sign out: a status check can fail and look like a sign-out. A problem
+            # with one home must not stop the other from being signed out.
+            for action in (self._sign_out, self.login_state):
+                try:
+                    states[name] = action(home)
+                except (
+                    Stop,
+                    OSError,
+                    RuntimeFailure,
+                    subprocess.SubprocessError,
+                ) as exc:
+                    reason = str(exc) if isinstance(exc, Stop) else type(exc).__name__
+                    errors.append(f"{name}: {reason}")
+                    states[name] = "unknown"
+        if errors:
             return self.add(
                 "B7",
                 Outcome.FAIL,
-                f"Could not sign out: {stop}. Remove the VM's access in the Google "
-                "account settings, then delete the VM.",
+                f"Could not sign out cleanly ({'; '.join(errors)}). Remove the VM's "
+                "access in the Google account settings, then delete the VM.",
                 states,
             )
         left = len(self.survivors())

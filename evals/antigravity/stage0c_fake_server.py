@@ -67,21 +67,26 @@ def _request_payloads(body: Any) -> list[dict[str, Any]]:
     return found
 
 
-def declared_functions(body: Any) -> dict[str, dict[str, Any]]:
-    """Function declarations by name, from every accepted spelling."""
-    found: dict[str, dict[str, Any]] = {}
+def declarations(body: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Every function declaration, from every accepted spelling, repeats included."""
+    found: list[tuple[str, dict[str, Any]]] = []
     for payload in _request_payloads(body):
         tools = payload.get("tools")
         for entry in tools if isinstance(tools, list) else []:
             if not isinstance(entry, dict):
                 continue
             for key in ("functionDeclarations", "function_declarations"):
-                declarations = entry.get(key)
-                for item in declarations if isinstance(declarations, list) else []:
+                listed = entry.get(key)
+                for item in listed if isinstance(listed, list) else []:
                     name = item.get("name") if isinstance(item, dict) else None
                     if isinstance(name, str) and name:
-                        found[name] = item
+                        found.append((name, item))
     return found
+
+
+def declared_functions(body: Any) -> dict[str, dict[str, Any]]:
+    """One declaration for each name. To validate them, use `declarations`."""
+    return dict(declarations(body))
 
 
 def server_side_tools(body: Any) -> list[str]:
@@ -117,8 +122,21 @@ def uses_cached_content(body: Any) -> bool:
     )
 
 
+SCHEMA_KEYS = ("parameters", "parametersJsonSchema", "parameters_json_schema")
+
+
+def parameter_names(declaration: dict[str, Any]) -> set[str]:
+    """Every parameter a declaration mentions, under any schema key."""
+    names: set[str] = set()
+    for key in SCHEMA_KEYS:
+        schema = declaration.get(key)
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        names |= set(properties) if isinstance(properties, dict) else set()
+    return names
+
+
 def parameter_schema(declaration: dict[str, Any]) -> dict[str, Any]:
-    for key in ("parameters", "parametersJsonSchema", "parameters_json_schema"):
+    for key in SCHEMA_KEYS:
         if isinstance(declaration.get(key), dict):
             return declaration[key]
     return {}
@@ -152,8 +170,17 @@ def _contents_text(body: Any) -> str:
     return json.dumps(body.get("contents"), ensure_ascii=False)
 
 
+def is_generation(captured: Captured) -> bool:
+    """Whether this asks the model for a reply. `countTokens` doesn't."""
+    match = MODEL_CALL.match(captured.path)
+    return match is not None and match.group(2) != "countTokens"
+
+
 def is_main_request(captured: Captured, script: Script) -> bool:
-    return script.prompt_nonce in _contents_text(captured.body)
+    """A request for a model reply to the test prompt."""
+    return is_generation(captured) and script.prompt_nonce in _contents_text(
+        captured.body
+    )
 
 
 def is_subagent_request(captured: Captured, script: Script) -> bool:

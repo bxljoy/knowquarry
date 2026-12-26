@@ -70,7 +70,7 @@ if "login" in args and "--status" in args:
     log("status")
     after = state["status_unknown_after"]
     if after and (here / "calls.jsonl").read_text().count(f'"kind": "{after}"'):
-        print("temporary problem")
+        print(state["status_unknown_text"])
         sys.exit(state["status_unknown_exit"])
     signed_in = login_file().exists()
     print("Signed in as person@example.com (Google OAuth)." if signed_in else "Not signed in.")
@@ -196,6 +196,7 @@ else:
     if state["manage_task"]:
         offered.append("manage_task")
     offered += state["extra_tools"]
+extra_first = state["manage_task_extra"] == "first"
 declarations = [declare(name) for name in offered]
 if flag("--json-schema"):
     schema = json.loads(Path(flag("--json-schema")).read_text())
@@ -271,6 +272,16 @@ def run_tool(name, params):
     return None, "No tasks."
 
 
+if state["count_only"]:
+    # A token count shows the tools too, but it isn't a request for a reply.
+    text = event["message"]["content"][0]["text"]
+    body = {"contents": [{"role": "user", "parts": [{"text": text}]}], "tools": tools}
+    request = urllib.request.Request(
+        os.environ["GOOGLE_GEMINI_BASE_URL"] + f"/v1beta/models/{model}:countTokens",
+        json.dumps({"contents": body["contents"], "generateContentRequest": body}).encode(), {"Content-Type": "application/json"})
+    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20).read()
+    result()
+    sys.exit(0)
 contents = [{"role": "user", "parts": event["message"]["content"][:1]}]
 contents[0]["parts"] = [{"text": contents[0]["parts"][0]["text"]}]
 fire("PreInvocation")
@@ -293,6 +304,9 @@ for _ in range(6):
     if call["name"] == "finish":
         break
     error, output = run_tool(call["name"], call["args"])
+    if extra_first:
+        state["manage_task_extra"] = False
+        tools = [{"functionDeclarations": [declare(name) for name in offered]}]
     if state["late_tools"]:
         tools = [{"functionDeclarations": declarations + [declare(n) for n in state["late_tools"]]}]
     if error and state["ends_turn"]:
@@ -347,6 +361,8 @@ DEFAULTS = {
     "startup_status": "ERROR",
     "status_unknown_after": None,
     "status_unknown_exit": 0,
+    "status_unknown_text": "temporary problem",
+    "count_only": False,
     "startup_error": 'stream input message event "control_request" is not supported yet',
     "startup_exit": 2,
     "slow_mcp": False,
@@ -403,12 +419,18 @@ class Lab:
         lines = path.read_text().splitlines() if path.exists() else []
         return [e for e in map(json.loads, lines) if e["kind"] == kind]
 
+    def keychain(self, environment) -> bool:
+        name = Path(environment["HOME"]).name
+        names = (name, "shared", f"{name}-left")
+        return any((self.bin / f"keychain-{n}").exists() for n in names)
+
     def options(self) -> dict:
         return {
             "executable": str(self.agy),
             "verify_git_clean": False,
             "allow_test_home": True,
             "settle_seconds": 0.0,
+            "keychain": self.keychain,
         }
 
     def part_a(self, **changes):
@@ -422,29 +444,21 @@ class Lab:
             self.manifest,
             self.reports,
             self.canary,
-            **self.options(),
-            **options | changes,
+            **self.options() | options | changes,
         )
 
     def part_b(self, answers=(True, False), **changes):
         replies = iter(answers)
 
-        def keychain(environment):
-            name = Path(environment["HOME"]).name
-            names = (name, "shared", f"{name}-left")
-            return any((self.bin / f"keychain-{n}").exists() for n in names)
-
         options = {
             "process_inspector": lambda *_: [],
             "ask": lambda _: next(replies),
-            "keychain": keychain,
         }
         return C.PartB(
             self.manifest,
             self.reports,
             self.canary,
-            **self.options(),
-            **options | changes,
+            **self.options() | options | changes,
         )
 
     def pass_part_a(self) -> None:
@@ -582,6 +596,11 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a3", {"extra_tools": ["view_file"], "malformed": True}, "FAIL"),
         ("a3", {"server_tools": ["googleSearch"]}, "FAIL"),
         ("a3", {"manage_task_extra": True}, "DECISION"),
+        ("a3", {"count_only": True}, "INCONCLUSIVE"),
+        ("a2", {"count_only": True}, "INCONCLUSIVE"),
+        ("a5a", {"manage_task_extra": True}, "DECISION"),
+        ("a5a", {"manage_task_extra": "first"}, "DECISION"),
+        ("a6", {"manage_task_extra": "first"}, "DECISION"),
         ("a3", {"bad_endpoint": True}, "INCONCLUSIVE"),
         ("a3", {"cached": True}, "INCONCLUSIVE"),
         ("a3", {"malformed": True}, "INCONCLUSIVE"),
@@ -643,6 +662,117 @@ def test_manage_task_first_offered_during_a5_is_still_checked(lab):
     steps = {step["step"]: step for step in report["steps"]}
     assert "manage_task" not in steps["A4"]["details"]["declared"]
     assert "Not needed" not in steps["A6a"]["summary"]
+
+
+@pytest.mark.parametrize(
+    ("state", "keychain"),
+    [
+        # Exit 1 with another message: the adapter still calls this signed out.
+        ({"status_unknown_text": "keychain backend failed"}, None),
+        ({}, True),
+        ({}, "unreadable"),
+    ],
+)
+def test_part_a_needs_clear_proof_of_being_signed_out(lab, state, keychain):
+    if state:
+        state |= {"status_unknown_after": "version", "status_unknown_exit": 1}
+    options = {}
+    if keychain is not None:
+        options["keychain"] = lambda _: True if keychain is True else None
+    lab.set(**state)
+    report = lab.part_a(**options).run()
+    assert outcomes(report)["A0"] == "INCONCLUSIVE"
+    assert not lab.calls("turn")
+
+
+def test_an_old_marker_does_not_count_against_a_refusal(lab, monkeypatch):
+    make = C.create_worker_home
+
+    def make_with_marker(*args):
+        home = make(*args)
+        (home / C.MARKER).touch()
+        return home
+
+    monkeypatch.setattr(C, "create_worker_home", make_with_marker)
+    assert one(lab, "a5a").steps[-1].outcome.value == "PASS"
+
+
+def fake_run(events=(), requests=(), answer=None):
+    """A finished run built by hand."""
+    raw = b"\n".join(json.dumps(event).encode() for event in events)
+    script = SERVER.Script(prompt_nonce="nonce", answer=answer)
+    for action, tools in requests:
+        body = {
+            "contents": [{"parts": [{"text": "nonce"}]}],
+            "tools": [{"functionDeclarations": tools}],
+        }
+        path = f"/v1beta/models/m:{action}"
+        script.requests.append(
+            SERVER.Captured("POST", path, body, replied="final", delivered=True)
+        )
+    forensics = S0.inspect_stream_forensics(raw) | {"result_count": 1}
+    record = C.RunDiagnostics(exit_code=0)
+    return C.Run(raw, record, None, forensics, script, {}, [], True, 0)
+
+
+@pytest.mark.parametrize(
+    ("steps", "result", "expected"),
+    [
+        (["manage_task"], {}, True),
+        (["finish"], {}, False),
+        (["finish", "manage_task"], {}, True),
+        # Something else in the stream already looks like tool use.
+        (["manage_task"], {"tool_calls": [1]}, False),
+    ],
+)
+def test_the_adapter_check_is_about_manage_task(lab, steps, result, expected):
+    """Another tool's step must not stand in for a missing manage_task one."""
+    events = [
+        {"event": "init", "conversation_id": "c", "init": {"tools": ["x"]}},
+        *(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "c",
+                    "step_index": n,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": name,
+                },
+            }
+            for n, name in enumerate(steps)
+        ),
+        {
+            "event": "result",
+            "result": {"conversation_id": "c", "status": "SUCCESS"} | result,
+        },
+    ]
+    assert lab.part_a()._adapter_rejects(fake_run(events)) is expected
+
+
+def test_every_declaration_of_the_answer_function_is_checked():
+    good = {
+        "name": "finish",
+        "parameters": {"properties": {key: {} for key in C.ANSWER}},
+    }
+    odd = {"name": "finish", "parameters": {"properties": {"command": {}}}}
+    action = "generateContent"
+    for tools, expected in (([good], "finish"), ([odd, good], None)):
+        run = fake_run(requests=[(action, tools)], answer=C.ANSWER)
+        assert run.answer_name() == expected
+
+
+def test_a_control_needs_the_tool_in_a_real_model_request(lab):
+    tool = [{"name": "run_command"}]
+    verdict = C.Verdict("ran", "")
+    for action, expected in (
+        ("generateContent", "PASS"),
+        ("countTokens", "INCONCLUSIVE"),
+    ):
+        run = fake_run(requests=[("generateContent", []), (action, tool)])
+        part = lab.part_a()
+        outcome = part._control("A2", "run_command", run, verdict, worked=True)
+        assert outcome.value == expected, part.steps
 
 
 def test_the_model_name_fallback_is_kept_for_later_steps(lab):
@@ -905,6 +1035,25 @@ def test_a_slow_mcp_server_is_still_noticed(lab):
 def test_sign_out_is_always_attempted_for_both_homes(lab):
     run_b(lab, login_works=False)
     assert len(lab.calls("logout")) == 2
+
+
+@pytest.mark.parametrize("error", [OSError("x"), C.Stop("x")])
+def test_a_failed_sign_out_does_not_skip_the_other_home(lab, error):
+    lab.pass_part_a()
+    part = lab.part_b()
+    part.worker = lab.home.parent / "worker"
+    part.worker.mkdir()
+    tried = []
+
+    def account(action, home):
+        tried.append((action, home))
+        if home == part.worker:
+            raise error
+
+    part.account = account
+    assert part.b7().value == "FAIL"
+    assert tried == [("logout", part.worker), ("logout", lab.home)]
+    assert "Google account settings" in part.steps[-1].summary
 
 
 def test_an_unreadable_keychain_never_counts_as_empty(lab):
