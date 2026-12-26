@@ -330,6 +330,8 @@ if state["left_running"]:
     child = subprocess.Popen(state["left_running"], stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     (here / "child.pid").write_text(str(child.pid))
+if state["blank_lines"]:
+    print()
 result()
 '''
 
@@ -363,6 +365,7 @@ DEFAULTS = {
     "status_unknown_exit": 0,
     "status_unknown_text": "temporary problem",
     "count_only": False,
+    "blank_lines": False,
     "startup_error": 'stream input message event "control_request" is not supported yet',
     "startup_exit": 2,
     "slow_mcp": False,
@@ -644,6 +647,7 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a6", {"extra_tools": ["view_file"]}, "FAIL"),
         ("a6", {"late_tools": ["view_file"]}, "FAIL"),
         ("a6", {"server_tools": ["googleSearch"]}, "FAIL"),
+        ("a6", {"blank_lines": True}, "PASS"),
         ("a6", {"hook_ignored": True}, "DECISION"),
         ("a6", {"hook_fails_open": True}, "DECISION"),
         ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
@@ -683,6 +687,92 @@ def test_part_a_needs_clear_proof_of_being_signed_out(lab, state, keychain):
     report = lab.part_a(**options).run()
     assert outcomes(report)["A0"] == "INCONCLUSIVE"
     assert not lab.calls("turn")
+
+
+def test_the_network_coming_on_during_a_turn_stops_the_run(lab):
+    checks = iter([False, True])
+    part = lab.part_a(route_check=lambda: next(checks))
+    with pytest.raises(C.Stop, match="came on during A3"):
+        one(lab, "a3", part=part)
+
+
+LOOPBACK = (
+    "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\n\tinet6 ::1 prefixlen 128\n"
+)
+LINK_LOCAL = "en0: flags\n\tinet6 fe80::1%en0 prefixlen 64 scopeid 0x4\n"
+
+
+@pytest.mark.parametrize(
+    ("listing", "route", "on"),
+    [
+        (LOOPBACK, C.errno.ENETUNREACH, False),
+        (LOOPBACK + LINK_LOCAL, C.errno.EHOSTUNREACH, False),
+        # An address or a route is enough, even if a firewall blocks the usual hosts.
+        (LOOPBACK + "en0:\n\tinet 192.168.64.2 netmask x\n", C.errno.ENETUNREACH, True),
+        (LOOPBACK + "en0:\n\tinet6 fd00::2 prefixlen 64\n", C.errno.ENETUNREACH, True),
+        (LOOPBACK, None, True),
+        (LOOPBACK, C.errno.EPERM, True),
+        ("", C.errno.ENETUNREACH, True),
+        (LOOPBACK + "en0:\n\tinet nonsense\n", C.errno.ENETUNREACH, True),
+        (None, C.errno.ENETUNREACH, True),
+    ],
+)
+def test_the_network_check(monkeypatch, listing, route, on):
+    def ifconfig(command, **_):
+        if listing is None:
+            raise C.subprocess.CalledProcessError(1, command)
+        return C.subprocess.CompletedProcess(command, 0, stdout=listing.encode())
+
+    class Probe:
+        def __init__(self, _family, kind):
+            assert kind == C.socket.SOCK_DGRAM
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def connect(self, _address):
+            if route is not None:
+                raise OSError(route, "no route")
+
+    monkeypatch.setattr(C.subprocess, "run", ifconfig)
+    monkeypatch.setattr(C.socket, "socket", Probe)
+    assert C.network_is_on() is on
+
+
+def test_the_hook_works_with_awkward_and_relative_report_folders(
+    lab, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    lab.reports = Path("it's my folder")
+    steps = one(lab, "a6").steps
+    assert [(s.step, s.outcome.value) for s in steps] == [
+        ("A6a", "PASS"),
+        ("A6b", "PASS"),
+    ]
+
+
+@pytest.mark.parametrize("folder", [".", "reports", "private/reports"])
+def test_a_report_folder_inside_the_code_folder_is_refused(lab, monkeypatch, folder):
+    monkeypatch.chdir(S0.REPO_ROOT)
+    lab.reports = Path(folder)
+    with pytest.raises(S0.SafetyInterlockError, match="outside the code folder"):
+        lab.part_a()
+    assert not Path("reports").exists()
+
+
+@pytest.mark.parametrize("which", ["part_a", "part_b"])
+def test_canaries_removed_before_the_lock_are_noticed(lab, which):
+    lab.pass_part_a()
+    part = getattr(lab, which)()
+    S0.cleanup_canaries(lab.canary.canary_dir)
+    with pytest.raises(S0.SafetyInterlockError):
+        part.run()
+    # Nothing started, so the one attempt isn't used up.
+    assert not list(lab.reports.glob("*.attempt"))
+    assert not any(lab.calls(kind) for kind in ("version", "status", "turn"))
 
 
 def test_an_old_marker_does_not_count_against_a_refusal(lab, monkeypatch):

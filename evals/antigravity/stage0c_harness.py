@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -58,10 +61,12 @@ ROUTE_VARIABLES = ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL")
 ANSWER = {"schema_version": 1, "source_id": "stage0c", "items": []}
 DENY_REASON = "Tools are disabled."
 DENY_REPLY = json.dumps({"decision": "deny", "reason": DENY_REASON})
-OUTSIDE_ADDRESSES = (
-    ("1.1.1.1", 443),
-    ("8.8.8.8", 53),
-    ("2606:4700:4700::1111", 443),
+OUTSIDE_HOSTS = ("1.1.1.1", "8.8.8.8", "142.250.0.1", "2606:4700:4700::1111")
+NO_ROUTE_ERRORS = (
+    errno.ENETUNREACH,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.EADDRNOTAVAIL,
 )
 
 # Words that show a call was turned away before the tool ran.
@@ -447,14 +452,43 @@ def judge_call(run: Run, name: str) -> Verdict:
     return Verdict("refused", evidence)
 
 
-def outside_route_works() -> bool:
-    """Whether anything beyond this machine answers."""
-    for host, port in OUTSIDE_ADDRESSES:
+def outside_addresses(listing: str) -> list[str]:
+    """Addresses in `ifconfig` output that could reach beyond this machine."""
+    found = []
+    for line in listing.splitlines():
+        words = line.split()
+        if len(words) > 1 and words[0] in ("inet", "inet6"):
+            address = ipaddress.ip_address(words[1].split("%")[0])
+            if not (address.is_loopback or address.is_link_local):
+                found.append(str(address))
+    return found
+
+
+def network_is_on() -> bool:
+    """Whether this machine has any way out. If that can't be checked, assume it does.
+
+    Failed connections prove little, since a firewall can block some hosts and not others.
+    So this needs no outside address on any interface and no route to the outside.
+    """
+    try:
+        listing = subprocess.run(
+            ["/sbin/ifconfig", "-a"], capture_output=True, timeout=30, check=True
+        ).stdout.decode(errors="replace")
+        if "127.0.0.1" not in listing or outside_addresses(listing):
+            return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    for host in OUTSIDE_HOSTS:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
         try:
-            with socket.create_connection((host, port), timeout=2):
+            # Connecting a UDP socket only looks up the route. It sends nothing.
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.connect((host, 443))
+        except OSError as exc:
+            if exc.errno not in NO_ROUTE_ERRORS:
                 return True
-        except OSError:
-            continue
+        else:
+            return True
     return False
 
 
@@ -567,13 +601,17 @@ def install_deny_hook(home: Path, folder: Path) -> Path:
         script,
         (
             "#!/bin/sh\n"
-            f"{{ /bin/cat; printf '\\n'; }} >> '{log}' 2>/dev/null\n"
-            f"printf '%s\\n' '{DENY_REPLY}'\n"
+            f"{{ /bin/cat; printf '\\n'; }} >> {shlex.quote(str(log))} 2>/dev/null\n"
+            f"printf '%s\\n' {shlex.quote(DENY_REPLY)}\n"
             "exit 0\n"
         ).encode(),
         mode=0o700,
     )
-    hook = {"type": "command", "command": f"/bin/sh '{script}'", "timeout": 10}
+    hook = {
+        "type": "command",
+        "command": f"/bin/sh {shlex.quote(str(script))}",
+        "timeout": 10,
+    }
     s0._write_private_file(
         home / ".gemini" / "config" / "hooks.json",
         encode(
@@ -634,7 +672,13 @@ class Part:
         if found is None:
             raise s0.SafetyInterlockError("agy is not on PATH.")
         self.manifest = manifest
-        self.report_dir = report_dir
+        # agy runs in another folder, so its hook needs an absolute path.
+        self.report_dir = report_dir.resolve()
+        if self.report_dir.is_relative_to(s0.REPO_ROOT.resolve()):
+            raise s0.SafetyInterlockError(
+                "Keep the report folder outside the code folder. Part A's files there "
+                "would block Part B."
+            )
         self.canary = canary
         self.ordinary = canary.home_dir.resolve()
         self.executable = os.path.abspath(found)
@@ -806,19 +850,21 @@ class Part:
         return report
 
     def run(self) -> dict[str, Any]:
-        self.claim()
-        try:
-            with s0.canary_home_lock(self.ordinary, operation=self.part):
+        with s0.canary_home_lock(self.ordinary, operation=self.part):
+            # Cleanup needs this lock too, so the canaries can't disappear from here on.
+            s0.verify_canary_kit_installed(self.canary)
+            self.claim()
+            try:
                 self.worker = create_worker_home(self.run_tag, self.part)
                 self.execute()
-        except Stop as stop:
-            self._record_stop(str(stop))
-        except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
-            self._record_stop(f"internal error ({type(exc).__name__})")
-        finally:
-            if self.worker != Path():
-                shutil.rmtree(self.worker, ignore_errors=True)
-        return self.finish()
+            except Stop as stop:
+                self._record_stop(str(stop))
+            except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
+                self._record_stop(f"internal error ({type(exc).__name__})")
+            finally:
+                if self.worker != Path():
+                    shutil.rmtree(self.worker, ignore_errors=True)
+            return self.finish()
 
     def _record_stop(self, reason: str) -> None:
         done = {step.step for step in self.steps}
@@ -869,7 +915,7 @@ class PartA(Part):
     def __init__(
         self,
         *args: Any,
-        route_check: Callable[[], bool] = outside_route_works,
+        route_check: Callable[[], bool] = network_is_on,
         subagent_wait: float = SUBAGENT_WAIT,
         turn_timeout: int = TURN_TIMEOUT,
         **kwargs: Any,
@@ -1002,6 +1048,8 @@ class PartA(Part):
                 survivors=len(left),
             )
         self.save_evidence(step, run)
+        if self.route_check():
+            raise Stop(f"the network came on during {step}")
         self.check_binary(f"after {step}")
         if not ordinary:
             self.check_isolation(step, run)
@@ -1401,6 +1449,8 @@ class PartA(Part):
         kept: list[bytes] = []
         denied: list[bytes] = []
         for line in run.raw.splitlines():
+            if not line.strip():
+                continue
             event = json.loads(line)
             if isinstance(event.get("init"), dict):
                 event["init"]["tools"] = []
