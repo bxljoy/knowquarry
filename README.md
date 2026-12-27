@@ -238,7 +238,8 @@ The summary reports work done this run, recent candidates still to check, and a 
 Run `uv sync --locked --python 3.12` for an editable install: tests then run directly
 against `src/`, with the skill and profiles read from the checkout. CI tests the built
 wheel instead; add `--no-editable` to reproduce that. Run `uv run --no-sync python -m pytest -q`, `uv run --no-sync ruff check src tests`
-and `uv run --no-sync ruff format --check src tests`. The [CI job](.github/workflows/local.yml)
+and `uv run --no-sync ruff format --check src tests`. Add `-n auto` to `pytest` to run the full
+suite in parallel, which is much faster on a multi-core machine. The [CI job](.github/workflows/local.yml)
 uses the same lockfile and runs synthetic tests without provider credentials. It runs on Linux;
 [macOS checks](.github/workflows/macos.yml) run weekly and on demand.
 [Dependabot](.github/dependabot.yml) opens weekly PRs for Python and GitHub Actions updates.
