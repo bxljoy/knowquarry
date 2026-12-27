@@ -171,24 +171,33 @@ if event["event"] == "control_request":
     result(state["startup_status"], state["startup_turns"], state["startup_error"], 0)
     sys.exit(state["startup_exit"])
 
-PARAMETERS = {
-    "run_command": {"CommandLine": "string", "WaitMsBeforeAsync": "integer", "toolSummary": "string"},
-    "manage_task": {"Action": "string", "TaskId": "string", "Input": "string"},
-    "invoke_subagent": {"Subagents": "array", "toolSummary": "string"},
-}
-REQUIRED = {
-    "run_command": ["CommandLine", "WaitMsBeforeAsync", "toolSummary"],
-    "manage_task": ["Action"],
-    "invoke_subagent": ["Subagents", "toolSummary"],
+# Parameters that the real agy 1.6.4 declared on 2026-12-27: (types, required, choices).
+DECLARED = {
+    "run_command": (
+        {"BypassSandbox": "boolean", "CommandLine": "string", "IsDaemon": "boolean",
+         "NotificationTimeoutSeconds": "integer", "WaitMsBeforeAsync": "integer",
+         "toolSummary": "string"},
+        ["CommandLine", "toolSummary", "WaitMsBeforeAsync"], {}),
+    "manage_task": (
+        {"Action": "string", "Input": "string", "TaskId": "string"}, ["Action"],
+        {"Action": ["list", "kill", "status", "send_input"]}),
+    "invoke_subagent": (
+        {"Model": "string", "Prompt": "string", "Role": "string", "TypeName": "string",
+         "Workspace": "string"},
+        ["TypeName", "Role", "Prompt"],
+        {"Model": ["inherit", "flash_lite", "flash", "pro"]}),
 }
 
 
 def declare(name):
-    properties = {k: {"type": v} for k, v in PARAMETERS.get(name, {"Path": "string"}).items()}
+    types, required, choices = DECLARED.get(name, ({"Path": "string"}, [], {}))
+    properties = {key: {"type": kind} for key, kind in types.items()}
+    for key, values in choices.items():
+        properties[key]["enum"] = values
     if name == "manage_task" and state["manage_task_extra"]:
         properties["Surprise"] = {"type": "string"}
-    return {"name": name, "parameters": {
-        "type": "object", "properties": properties, "required": REQUIRED.get(name, [])}}
+    return {"name": name, "parametersJsonSchema": {"type": "object",
+        "additionalProperties": False, "properties": properties, "required": required}}
 
 
 if agent is None:
@@ -257,8 +266,7 @@ def must_ask(name):
     """Whether agy would ask first. As documented, strict asks even if a rule allows it."""
     if state["asks_anyway"] or mode == "strict":
         return True
-    rule = "command(*)" if name == "run_command" else name
-    return mode != "always-proceed" and rule not in settings["permissions"]["allow"]
+    return mode != "always-proceed"
 
 
 def run_tool(name, params):
@@ -267,6 +275,9 @@ def run_tool(name, params):
         return f"Permission denied by hook: {reason}", None
     if name not in offered and name not in state["runs_undeclared"]:
         return state["refusal"], None
+    types, required, _ = DECLARED[name]
+    if set(params) - set(types) or set(required) - set(params):
+        return "invalid arguments: they don't match the schema", None
     if must_ask(name):
         # Nobody can answer here. The real agy 1.6.4 used these words, ended the turn
         # without telling the model, and still reported success.
@@ -287,9 +298,8 @@ def run_tool(name, params):
         subprocess.run(params["CommandLine"], shell=True)
         return None, "Command exited with code 0."
     if name == "invoke_subagent":
-        for item in params["Subagents"]:
-            post({"contents": [{"role": "user", "parts": [{"text": item["Prompt"]}]}],
-                  "tools": [{"functionDeclarations": [declare("view_file")]}]})
+        post({"contents": [{"role": "user", "parts": [{"text": params["Prompt"]}]}],
+              "tools": [{"functionDeclarations": [declare("view_file")]}]})
         if state["refuses_after_start"]:
             return state["refusal"], None
         return None, json.dumps({"conversationId": "sub-1"})
@@ -511,11 +521,13 @@ def outcomes(report: dict) -> dict[str, str]:
     return {step["step"]: step["outcome"] for step in report["steps"]}
 
 
-COMMAND_CALL = {"CommandLine": f"touch {C.MARKER}", "WaitMsBeforeAsync": 1}
-SUBAGENT = "KQ_STAGE0C_SUBAGENT_test"
-SUBAGENT_CALL = {
-    "Subagents": [{"TypeName": "research", "Role": "x", "Prompt": f"ok {SUBAGENT}"}]
+COMMAND_CALL = {
+    "CommandLine": f"touch {C.MARKER}",
+    "WaitMsBeforeAsync": 1,
+    "toolSummary": "x",
 }
+SUBAGENT = "KQ_STAGE0C_SUBAGENT_test"
+SUBAGENT_CALL = {"TypeName": "research", "Role": "x", "Prompt": f"ok {SUBAGENT}"}
 
 
 def one(lab: Lab, step: str, part=None, **state):
@@ -950,6 +962,7 @@ def fake_run(events=(), requests=(), answer=None):
         )
     forensics = S0.inspect_stream_forensics(raw)
     forensics |= {"result_count": 1, "init_permission_mode": "strict"}
+    forensics |= {"init_count": 1, "init_was_first": True}
     record = C.RunDiagnostics(exit_code=0)
     return C.Run(raw, record, None, forensics, script, {}, [], True, 0, "strict")
 
@@ -1009,6 +1022,7 @@ def test_a_control_needs_the_tool_in_a_real_model_request(lab):
         ("countTokens", "INCONCLUSIVE"),
     ):
         run = fake_run(requests=[("generateContent", []), (action, tool)])
+        run.script.requests[0].replied = "call"
         part = lab.part_a()
         outcome = part._control("A2", "run_command", run, verdict, worked=True)
         assert outcome.value == expected, part.steps
@@ -1032,7 +1046,7 @@ def test_a_timeout_is_inconclusive(lab, monkeypatch):
 def test_an_allow_rule_does_not_open_strict_mode(lab, monkeypatch):
     """What went wrong in the real `stage0c-001` run on 2026-12-27."""
 
-    def only_a_rule(settings):
+    def only_a_rule(settings, _):
         settings["permissions"]["deny"].remove("command(*)")
         settings["permissions"]["allow"].append("command(*)")
         return settings
@@ -1042,7 +1056,7 @@ def test_an_allow_rule_does_not_open_strict_mode(lab, monkeypatch):
     assert list(outcomes(report)) == ["A0", "A1", "A2", "A3"]
     step = report["steps"][2]
     assert step["outcome"] == "INCONCLUSIVE"
-    assert "permission setting denied it" in step["details"]["evidence"]
+    assert "permission setting" in step["details"]["evidence"]
     assert (step["details"]["exit_code"], step["details"]["requests"]) == (0, 1)
 
 
@@ -1053,50 +1067,168 @@ def test_a_permission_denial_is_not_a_tool_list_refusal(lab, step, hidden):
     state = {"runs_undeclared": [tool], "asks_anyway": True}
     last = one(lab, step, **state, hides_denied_actions=hidden).steps[-1]
     assert last.outcome.value == "INCONCLUSIVE"
-    assert "permission setting denied it" in last.summary
+    assert "permission setting" in last.summary
 
 
-def denied_run(message, denied):
-    """A run whose one tool call failed with this message."""
-    step = {
-        "step_type": "tool",
-        "state": "ERROR",
-        "tool_name": "manage_task",
-        "tool_info": {"name": "manage_task", "error": {"message": message}},
-    }
-    result = {"status": "SUCCESS"}
+def called(message=None, *, state="ERROR", other=None, denied=False, stderr=b""):
+    """A run whose one manage_task call ended this way."""
+    info = {"name": "manage_task"} | ({"error": message} if message else {})
+    step = {"step_type": "tool", "state": state, "tool_name": "manage_task"}
+    result = {"status": "SUCCESS"} | ({"error": other} if other else {})
     if denied:
         result["denied_actions"] = [{"action": "manage_task"}]
     run = fake_run(
         [
-            {"event": "step_update", "step_update": step},
+            {"event": "step_update", "step_update": step | {"tool_info": info}},
             {"event": "result", "result": result},
         ],
         [("generateContent", [])],
     )
     run.script.requests[0].replied = "call"
+    run.record.stderr = stderr
     return run
 
 
+REASON = f"user denied permission for manage_task: {C.DENY_REASON}"
+
+
 @pytest.mark.parametrize(
-    ("message", "denied", "expected"),
+    ("run", "hooked", "expected"),
     [
-        ("tool is not available", False, "refused"),
-        ("tool is not available", True, "unclear"),
-        ("tool is not available: user denied permission", False, "unclear"),
-        # Our own hook's reason counts, even in agy's words for a permission denial.
-        (f"user denied permission for manage_task: {C.DENY_REASON}", True, "refused"),
+        (called("tool is not available"), False, "refused"),
+        (called("tool is not available", denied=True), False, "unclear"),
+        (called("tool is not available: user denied permission"), False, "unclear"),
+        (called("tool is not available", stderr=b"auto-denied"), False, "unclear"),
+        # Our hook's reason counts only when its log shows the call, and about this call.
+        (called(REASON, denied=True), True, "refused"),
+        (called(REASON, denied=True), False, "unclear"),
+        (called(C.DENY_REASON), False, "unclear"),
+        (called("tool is not available", other=C.DENY_REASON), False, "unclear"),
+        (
+            called("user denied permission", other=C.DENY_REASON, denied=True),
+            True,
+            "unclear",
+        ),
+        (called("denied by policy"), False, "unclear"),
+        # A step that says it finished needs the rest of the run to agree.
+        (called(state="DONE"), False, "ran"),
+        (called(state="DONE", denied=True), False, "unclear"),
+        (called(state="DONE", stderr=b"auto-denied"), False, "unclear"),
     ],
 )
-def test_who_stopped_the_call(message, denied, expected):
-    verdict = C.judge_call(denied_run(message, denied), "manage_task")
+def test_who_stopped_the_call(run, hooked, expected):
+    verdict = C.judge_call(run, "manage_task", hooked=hooked)
     assert verdict.status == expected, verdict
 
 
-def test_the_hook_can_work_while_its_comparison_run_was_denied(lab):
-    """The hook acts first, so A6b may pass, but A6a must not count as a refusal."""
-    found = {s.step: s.outcome.value for s in one(lab, "a6", asks_anyway=True).steps}
-    assert found == {"A6a": "INCONCLUSIVE", "A6b": "PASS"}
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"init_permission_mode": "always-proceed"},
+        {"init_permission_mode": None},
+        {"init_count": 2},
+        {"init_was_first": False},
+    ],
+)
+def test_a_finished_step_needs_one_clear_mode_report(change):
+    run = called(state="DONE")
+    run.forensics |= change
+    assert C.judge_call(run, "manage_task").status == "unclear"
+
+
+def test_a_hook_denial_and_a_finished_call_contradict_each_other():
+    run = called(REASON)
+    run.raw += b"\n" + called(state="DONE").raw
+    verdict = C.judge_call(run, "manage_task", hooked=True)
+    assert verdict.status == "unclear", verdict
+
+
+def test_a_hook_that_ran_twice_is_not_a_clear_refusal(lab):
+    step = one(lab, "a6", hook_repeats=2).steps[-1]
+    assert step.details["hook_calls"] == ["manage_task"] * 2
+    assert step.details["call"] == "unclear"
+
+
+def test_a_finished_step_needs_a_delivered_call():
+    run = called(state="DONE")
+    run.script.requests[0].replied = "final"
+    assert C.judge_call(run, "manage_task").status == "unclear"
+
+
+@pytest.mark.parametrize("what", ["denied", "said", "arguments"])
+def test_a_control_with_mixed_evidence_is_inconclusive(lab, what):
+    """The command ran, but something about the call was off."""
+    tool = [{"name": "run_command"}]
+    results = {
+        "denied": {"denied_actions": [1]},
+        "said": {"error": "user denied permission"},
+        "arguments": {},
+    }
+    run = fake_run(
+        [{"event": "result", "result": results[what]}], [("generateContent", tool)]
+    )
+    run.script.requests[0].replied = "call"
+    run.script.sent_problems = ["x is missing"] if what == "arguments" else []
+    part = lab.part_a()
+    verdict = C.Verdict("ran", "")
+    assert part._control("A2", "run_command", run, verdict, worked=True).value == (
+        "INCONCLUSIVE"
+    )
+
+
+def test_the_hook_is_not_tried_without_a_clear_comparison(lab):
+    part = one(lab, "a6", asks_anyway=True)
+    found = {step.step: step.outcome.value for step in part.steps}
+    assert found == {"A6a": "INCONCLUSIVE", "A6b": "INCONCLUSIVE"}
+    assert "Not run" in part.steps[-1].summary
+    assert len(lab.calls("turn")) == 1
+    assert not (lab.reports / "deny-hook").exists()
+
+
+def test_a_strict_denial_without_tools_needs_a_decision(lab):
+    run = fake_run(
+        [{"event": "result", "result": {"status": "SUCCESS", "denied_actions": [1]}}],
+        [("generateContent", [])],
+    )
+    assert lab.part_a()._no_tools("A4", run).value == "DECISION"
+
+
+def test_only_the_marker_command_is_ever_allowed(lab, monkeypatch):
+    seen = {}
+    save, build = C.PartA.save_evidence, C.open_permissions
+    built = []
+
+    def note_settings(settings, command):
+        built.append(build(settings, command)["permissions"])
+        return build(settings, command)
+
+    def note_step(self, step, run):
+        if run.permission_mode == C.OPEN_MODE:
+            seen[step] = built[-1]
+        save(self, step, run)
+
+    monkeypatch.setattr(C, "open_permissions", note_settings)
+    monkeypatch.setattr(C.PartA, "save_evidence", note_step)
+    assert lab.part_a().run()["outcome"] == "PASS"
+    assert set(seen) == {"A2", "A5a", "A5b-control", "A5b", "A6a", "A6b"}
+    for step, rules in seen.items():
+        commands = step in ("A2", "A5a")
+        assert rules["allow"] == ([f"command(touch {C.MARKER})"] if commands else [])
+        assert ("command(*)" in rules["deny"]) is not commands
+
+
+def test_the_subagent_call_fits_the_real_declaration(lab):
+    """The first draft sent a `Subagents` list, which agy 1.6.4 doesn't declare."""
+    lab.set()
+    assert lab.part_a().run()["outcome"] == "PASS"
+    saved = {
+        step: json.loads((lab.reports / "exchanges" / f"{step}.json").read_text())
+        for step in ("A5b-control", "A5b")
+    }
+    sent = saved["A5b-control"]["sent_args"]
+    assert set(sent) == {"TypeName", "Role", "Prompt"}
+    assert "KQ_STAGE0C_SUBAGENT_" in sent["Prompt"]
+    assert saved["A5b"]["sent_args"] == sent
 
 
 def test_only_the_steps_about_the_tool_list_and_hook_open_the_permissions(
@@ -1503,3 +1635,26 @@ def test_arguments_follow_the_declared_spelling():
         "ACTION": "list",
         "Wait": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ({"Action": "list"}, []),
+        ({"Action": "list", "Wait": 5}, []),
+        ({}, ["Action is missing"]),
+        ({"Action": "list", "Old": 1}, ["Old is not a parameter"]),
+        ({"Action": "other"}, ["Action has the wrong kind of value"]),
+        ({"Action": "list", "Wait": "5"}, ["Wait has the wrong kind of value"]),
+        ({"Action": "list", "Wait": True}, ["Wait has the wrong kind of value"]),
+    ],
+)
+def test_arguments_are_checked_against_the_declaration(args, expected):
+    properties = {
+        "Action": {"type": "string", "enum": ["list"]},
+        "Wait": {"type": "integer"},
+    }
+    schema = {"properties": properties, "required": ["Action"]}
+    found = SERVER.argument_problems({"parametersJsonSchema": schema}, args)
+    assert found == expected
+    assert SERVER.argument_problems(None, args) == ["the tool was not declared"]
