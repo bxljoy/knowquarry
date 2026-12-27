@@ -10,6 +10,8 @@ CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # These show text in another order than it is stored. Unlike `answers.CONTROL`, this leaves
 # joiners and direction marks (U+200B to U+200F): Persian words and emoji need them.
 BIDI = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+# For a statement from an earlier version with nothing left to read once cleaned.
+UNREADABLE = "(This statement has no readable text.)"
 
 HEADINGS = {
     "Overview": "What you’ll learn",
@@ -53,7 +55,11 @@ def paragraph(text):
 
 
 def source_url(origin):
-    if not isinstance(origin, str) or re.search(r"[\s<>\\]", origin):
+    if (
+        not isinstance(origin, str)
+        or re.search(r"[\s<>\\]", origin)
+        or clean(origin) != origin
+    ):
         return None
     try:
         url = urlsplit(origin)
@@ -90,7 +96,8 @@ def learning_note(meta, candidate, *, preview=False):
             continue
         lines.append("## " + heading)
         for item in items:
-            text = paragraph(item["text"])
+            # Citations count paragraphs, and Markdown drops an empty one.
+            text = paragraph(item["text"]) or UNREADABLE
             if item["kind"] == "background":
                 text = "For context, outside the source: " + text
             elif item["kind"] == "assumption":

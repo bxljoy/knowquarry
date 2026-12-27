@@ -248,13 +248,16 @@ def fingerprint(text):
 def current_text(root, ref):
     """The whole note statement or transcript paragraph a reference points to, or None.
 
+    As archived, to tell whether it changed. Not cleaned, so not for display.
+
     Refused access is an Unavailable failure: the passage may still be there."""
     key = ref.source_id.removeprefix("local:")
     try:
         if isinstance(ref, NoteRef):
             path = inside(root, "analyses", key, ref.analysis, "learning-notes.md")
             path.stat()  # Not is_file(): since Python 3.14 a refusal looks missing.
-            candidate = note_access.note_assets(root, path)[5]
+            files = note_access.note_assets(root, path)[6]
+            candidate = json.loads(files["analysis.json"])
             item = candidate["items"][ref.item]
             return item["text"] if isinstance(item["text"], str) else None
         _, segments = transcript_view.load(

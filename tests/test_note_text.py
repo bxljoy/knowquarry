@@ -14,7 +14,8 @@ import pytest
 from legacy import extracts
 from textual.app import App
 
-from knowquarry import analysis, archive, note_access, search, services
+from knowquarry import analysis, answers, archive, note_access, search, services
+from knowquarry.evidence import NoteRef
 from knowquarry.notes_ui import EvidenceScreen, NoteReader
 
 BIDI = [chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
@@ -54,13 +55,14 @@ def save(tmp_path, text):
     return root, note
 
 
-def save_as_before(tmp_path, text):
+def save_as_before(tmp_path, text, extra=()):
     """A note stored exactly as version 0.4.0 did, with its text unchanged."""
     root, source_id = workspace(tmp_path)
     args = request(tmp_path, root, source_id, text)
     args.provider = None
     prepared = analysis.prepare(root.resolve(), args, None, None)
     candidate = answer(root, source_id, text)
+    candidate["items"] += extra
     archive.publish(
         prepared.target,
         {
@@ -199,3 +201,62 @@ def test_search_reads_clean_statements(tmp_path, stored):
         (hit,) = index.search("notes", "limits").hits
     snippet = "".join(piece for piece, _ in hit.matches[0].snippet)
     assert "limits" in snippet and not UNSAFE.search(snippet)
+
+
+def test_a_saved_answer_finds_its_earlier_statement_unchanged(tmp_path):
+    root, note, args = save_as_before(tmp_path, DIRTY)
+    ref = NoteRef(
+        args.source_id, note.parent.name, 0, "Walkthrough", "source_claim", ("s0001",)
+    )
+    # An answer saved before notes were cleaned: its fingerprint is of the archived text.
+    cited = SimpleNamespace(
+        id="E1",
+        ref=ref,
+        source_id=args.source_id,
+        fingerprint=archive.digest(DIRTY.encode()),
+    )
+    states = answers.freshness(root.resolve(), SimpleNamespace(items=[cited]))
+    assert states["E1"] is answers.Freshness.CURRENT
+
+
+@pytest.mark.parametrize("char", ["\u202e", "\u2066", "\x00", "\x1b", "\x9b"])
+def test_an_address_cannot_carry_controls_into_the_note(tmp_path, char):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    transcript = tmp_path / "talk.txt"
+    transcript.write_text("Evaluation checks the goal.")
+    origin = f"https://example.test/a{char}b"
+    source_id = services.import_file(
+        root, services.ImportRequest(transcript, origin=origin)
+    )
+    args = request(tmp_path, root, source_id, "Fine.")
+    note = services.analyze_source(root, args).path
+    assert "https://example.test/a" in note.read_text()
+    assert not UNSAFE.search(note.read_text())
+    read = note_access.reading(root, note)
+    assert read.url is None and not UNSAFE.search(read.markdown)
+
+
+@pytest.mark.parametrize("blank", ["\x00", "\u202e"])
+def test_a_citation_after_an_unreadable_statement_opens_the_right_one(tmp_path, blank):
+    extra = [
+        {"section": "Concepts", "kind": "explanation", "text": text, "refs": ["s0001"]}
+        for text in (blank, "The cited statement.", "Another one.")
+    ]
+    root, note, args = save_as_before(tmp_path, "Fine.", extra)
+    ref = NoteRef(
+        args.source_id, note.parent.name, 2, "Concepts", "explanation", ("s0001",)
+    )
+    ordinal = answers.note_ordinal(root.resolve(), ref)
+
+    async def steps():
+        app = App()
+        async with app.run_test(size=(120, 50)) as pilot:
+            reader = NoteReader(root, note, "Concepts", ordinal)
+            app.push_screen(reader)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert reader.shown.source.strip() == "The cited statement."
+
+    asyncio.run(steps())
