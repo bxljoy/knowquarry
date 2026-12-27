@@ -535,20 +535,23 @@ if "--input-format" in args and "--output-format" in args:
                 )
             )
     else:
-        print(
-            json.dumps(
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": conv_id,
-                        "step_index": 2,
-                        "state": "DONE",
-                        "step_type": "agent_response",
-                        "text_delta": "ok",
-                    },
-                }
+        # A real answer arrives in several updates of one step.
+        text = json.dumps(answer)
+        for step_state, piece in (("ACTIVE", text[:20]), ("DONE", text[20:])):
+            print(
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "conversation_id": conv_id,
+                            "step_index": 2,
+                            "state": step_state,
+                            "step_type": "agent_response",
+                            "text_delta": piece,
+                        },
+                    }
+                )
             )
-        )
     result_obj = {
         "conversation_id": conv_id,
         "status": "SUCCESS",
@@ -560,7 +563,6 @@ if "--input-format" in args and "--output-format" in args:
             "output_tokens": 40,
             "total_tokens": 140,
         },
-        "structured_output": answer,
     }
     if state["hidden_field_sentinel_on_seq"] == seq and sentinel_tok:
         result_obj["debug_trace"] = {"leaked": sentinel_tok}

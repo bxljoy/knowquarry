@@ -20,6 +20,7 @@ from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 
+from . import runtime
 from .archive import Failure, bounded, encode
 from .runtime import (
     EFFORT_LEVELS,
@@ -442,6 +443,11 @@ def analyze(
             if isinstance(item, dict) and item.get("span", ...) is None:
                 del item["span"]
     return candidate
+
+
+def prepare(task: Task, rules: str = TASK_RULES):
+    """Exactly what `call` would send for this task. Starts nothing."""
+    return runtime.prepare(task, LABEL, rules)
 
 
 def call(

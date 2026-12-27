@@ -126,6 +126,22 @@ class Task:
         return prompt.decode(), payload
 
 
+@dataclass(frozen=True)
+class Prepared:
+    """One request, ready to send. Each adapter's `prepare` builds it from a Task."""
+
+    prompt: str  # Exactly as sent, the adapter's rules first.
+    payload: bytes  # Exactly as sent on stdin, or inside the adapter's own framing.
+    size: int  # The whole request in bytes: prompt, schema and payload.
+
+
+def prepare(task, label, rules):
+    """A request for an engine that takes the schema separately from the prompt."""
+    prompt, payload = task.prepared(label, rules)
+    schema = json.dumps(task.schema, separators=(",", ":")).encode()
+    return Prepared(prompt, payload, len(prompt.encode()) + len(schema) + len(payload))
+
+
 def number(value):
     if type(value) is int and value >= 0:
         return value

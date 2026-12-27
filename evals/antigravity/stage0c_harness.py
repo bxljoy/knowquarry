@@ -42,8 +42,8 @@ if str(HERE) not in sys.path:
 import stage0_harness as s0
 import stage0c_fake_server as fake
 
-from knowquarry import antigravity, runtime
-from knowquarry.archive import encode
+from knowquarry import analysis, antigravity, runtime
+from knowquarry.archive import Failure, encode
 from knowquarry.runtime import ErrorCode, RunDiagnostics, RuntimeFailure
 
 MODEL = s0.DEFAULT_MODEL
@@ -61,7 +61,33 @@ OPEN_MODE = "always-proceed"
 MANAGE_TASK_PARAMETERS = frozenset({"Action", "TaskId", "Input"})
 DUMMY_KEY = "kq-stage0c-dummy-key"
 ROUTE_VARIABLES = ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL")
-ANSWER = {"schema_version": 1, "source_id": "stage0c", "items": []}
+SOURCE = {
+    "source_id": "stage0c",
+    "segments": [
+        {"id": "s1", "start": 0.0, "end": 4.0, "text": "This is a synthetic test."},
+        {"id": "s2", "start": 4.0, "end": 8.0, "text": "It holds nothing private."},
+    ],
+}
+NOTE = {
+    "schema_version": 1,
+    "source_id": "stage0c",
+    "items": [
+        {
+            "section": "Walkthrough",
+            "kind": "source_claim",
+            "text": "The source says that it is a synthetic test.",
+            "refs": ["s1"],
+            "span": ["s1", "s2"],
+        },
+        {
+            "section": "Concepts",
+            "kind": "explanation",
+            "text": "A synthetic test uses made-up text.",
+            "refs": ["s1"],
+            "span": None,
+        },
+    ],
+}
 DENY_REASON = "Tools are disabled."
 DENY_REPLY = json.dumps({"decision": "deny", "reason": DENY_REASON})
 OUTSIDE_HOSTS = ("1.1.1.1", "8.8.8.8", "142.250.0.1", "2606:4700:4700::1111")
@@ -126,12 +152,13 @@ PART_A_STEPS = (
     ("A1", "Ordinary control"),
     ("A2", "Declared command control"),
     ("A3", "No-tools agent"),
-    ("A4", "No-tools agent with schema"),
+    ("A4", "Production request and answer"),
     ("A5a", "Undeclared command"),
-    ("A5b-control", "Declared subagent control"),
+    ("A5b-control", "Default agent subagent control"),
     ("A5b", "Undeclared subagent"),
     ("A6a", "manage_task without a hook"),
     ("A6b", "manage_task with a hook"),
+    ("A6c", "Declared command with a hook"),
     ("A7", "Isolation"),
 )
 PART_B_STEPS = (
@@ -301,15 +328,6 @@ class Run:
             for parameter in fake.parameter_names(item)
         }
 
-    def answer_name(self) -> str | None:
-        """The function that only returns the answer, if every declaration of it does."""
-        found = self.declarations()
-        for name in sorted(self.declared()):
-            same = [item for other, item in found if other == name]
-            if all(fake.answer_function({name: i}, self.script.answer) for i in same):
-                return name
-        return None
-
     def server_side(self) -> list[str]:
         return sorted(
             {
@@ -343,18 +361,22 @@ class Run:
             or self.forensics["duplicate_json_keys"]
         ):
             found.append("the stream-json output was malformed")
-        if self.forensics["result_count"] != 1:
-            found.append("the stream did not end with exactly one result")
-        if self.forensics["init_count"] != 1 or not self.forensics["init_was_first"]:
-            found.append("the stream did not start with its only init event")
         parent = parent_conversation(self.raw)
         events = stream_events(self.raw)
-        own = [kind for kind, _, conversation in events if conversation == parent]
-        if parent is None or own[-1] != "result":
+        theirs = [kind for kind, _, found_in in events if found_in != parent]
+        if self.forensics["result_count"] - theirs.count("result") != 1:
+            found.append("the stream did not end with exactly one result")
+        if (
+            self.forensics["init_count"] - theirs.count("init") != 1
+            or not events
+            or events[0][0] != "init"
+        ):
+            found.append("the stream did not start with its only init event")
+        if parent is None or (events[-1][0], events[-1][2]) != ("result", parent):
             found.append("this conversation did not end with its result")
-        # A running subagent explains steps of another conversation. Nothing else does.
-        others = {kind for kind, _, conversation in events if conversation != parent}
-        if others and (others != {"step_update"} or not self.children):
+        # Only a running subagent that `agy` named explains another conversation.
+        launched = launched_conversations(self) if self.children else set()
+        if any(found_in not in {parent, *launched} for _, _, found_in in events):
             found.append("the stream has events of another conversation")
         mode = self.forensics["init_permission_mode"]
         if mode != self.permission_mode:
@@ -363,10 +385,19 @@ class Run:
             found.append("an agy process was left running")
         return found
 
+    @property
+    def result_status(self) -> Any:
+        """How the test's own conversation ended. A subagent can have its own result."""
+        parent = parent_conversation(self.raw)
+        ends = [
+            payload.get("status")
+            for kind, payload, conversation in stream_events(self.raw)
+            if kind == "result" and conversation == parent
+        ]
+        return ends[0] if len(ends) == 1 else None
+
     def turn_succeeded(self) -> bool:
-        return self.record.exit_code == 0 and self.forensics["result_status"] == (
-            "SUCCESS"
-        )
+        return self.record.exit_code == 0 and self.result_status == "SUCCESS"
 
 
 def without_flag(argv: list[str], flag: str, *, value: bool = False) -> list[str]:
@@ -594,6 +625,17 @@ def conversation_ids(value: Any) -> set[str]:
     return {item for item in found if item} | conversation_ids(list(value.values()))
 
 
+def quoted_conversation_ids(value: Any) -> set[str]:
+    """IDs in plain text, such as "Created conversationId: abc-1". An ID has a digit."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return {found for item in value for found in quoted_conversation_ids(item)}
+    if not isinstance(value, str):
+        return set()
+    return {item for item in CONVERSATION.findall(value) if re.search(r"\d", item)}
+
+
 def launched_conversations(run: Run) -> set[str]:
     """New conversations that `agy` itself reported, to the model or in the stream."""
     parent = parent_conversation(run.raw)
@@ -604,7 +646,7 @@ def launched_conversations(run: Run) -> set[str]:
         for kind, payload, conversation in stream_events(run.raw)
         if kind == "step_update" and conversation == parent
     ]
-    return conversation_ids([good, steps]) - {parent}
+    return (conversation_ids([good, steps]) | quoted_conversation_ids(good)) - {parent}
 
 
 def subagent_started(run: Run) -> bool:
@@ -612,7 +654,109 @@ def subagent_started(run: Run) -> bool:
     return bool(run.children or launched_conversations(run))
 
 
-def refused_by_hook(run: Run, reports: Reports) -> bool:
+def refusal_problem(run: Run, name: str) -> str | None:
+    """Why this run doesn't show `agy` 1.6.4's exact refusal of an undeclared tool.
+
+    `agy` words it in one way for the model and in another way in the stream. Both must be
+    there, and nothing else about any tool. They are compared as data, because a message
+    that only looks similar could come from a tool that had already started.
+    """
+    if found := run.problems():
+        return "; ".join(found)
+    if not any(r.replied == "call" and r.delivered for r in run.main):
+        return "the tool call was not delivered"
+    if not run.turn_succeeded():
+        return "the turn did not succeed"
+    if run.marker or run.subagents:
+        return "something ran"
+    if any_denial(run):
+        return "agy denied a call"
+    unknown = f'unknown tool: "{name}" \u2014 check spelling'
+    replies = [r for request in run.main for r in fake.function_responses(request.body)]
+    named = call_reports(run, name).replies
+    told = {"error": f"Encountered error in tool validation: {unknown}"}
+    if not replies or replies != [told] * len(replies) or named != replies:
+        return "the model was not told exactly that the tool is unknown"
+    refused = 0
+    for kind, payload, _ in stream_events(run.raw):
+        if kind == "result" and payload.get("error"):
+            return "the turn ended with an error"
+        if kind != "step_update":
+            continue
+        plain = payload.get("step_type") in antigravity.ALLOWED_STEP_TYPES
+        about_tools = {"tool_name", "tool_info", "subagent_info", "error"} & set(
+            payload
+        )
+        if plain and not about_tools:
+            continue
+        info = payload.get("tool_info")
+        info = dict(info) if isinstance(info, dict) else {}
+        info.pop("parameters", None)
+        expected = {"name": name}
+        if payload.get("state") == "ERROR":
+            refused += 1
+            expected["error"] = {"type": "TOOL_ERROR", "message": unknown}
+        elif payload.get("state") != "ACTIVE":
+            return "a tool step finished"
+        if (
+            payload.get("step_type") != "tool"
+            or payload.get("tool_name") != name
+            or info != expected
+            or {"subagent_info", "error"} & set(payload)
+        ):
+            return "a step is not exactly this refusal"
+    return None if refused else "the stream has no refused step"
+
+
+def without_init_tools(raw: bytes) -> tuple[bytes, int]:
+    """The stream with `init.tools` emptied, and how many names it held.
+
+    `agy` 1.6.4 always lists its whole catalog there, and the adapter still rejects that.
+    Raises ValueError if the list isn't one of names, or a line isn't strict JSON.
+    """
+    lines = []
+    count = 0
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        event = antigravity._loads_strict(line)
+        init = event.get("init") if isinstance(event, dict) else None
+        if isinstance(init, dict):
+            tools = init.get("tools")
+            if not isinstance(tools, list) or not all(
+                isinstance(tool, str) and tool.strip() for tool in tools
+            ):
+                raise ValueError("init.tools is not a list of names")
+            count += len(tools)
+            init["tools"] = []
+            line = json.dumps(event).encode()
+        lines.append(line)
+    return b"\n".join(lines), count
+
+
+def note_problem(run: Run) -> str | None:
+    """Why KnowQuarry would not accept this run's note, apart from `init.tools`."""
+    if len(run.script.requests) != 1:
+        return f"agy sent {len(run.script.requests)} requests instead of 1"
+    try:
+        note = antigravity.parse_stream(
+            without_init_tools(run.raw)[0],
+            SLUG,
+            antigravity.Options(MODEL, EFFORT),
+            RunDiagnostics(exit_code=run.record.exit_code),
+        )
+        if note != NOTE:
+            return "the note is not the one that the server sent"
+        for item in note["items"]:
+            if item["span"] is None:
+                del item["span"]
+        analysis.validate(note, SOURCE["source_id"], SOURCE["segments"])
+    except (Failure, ValueError) as exc:
+        return f"KnowQuarry rejected the note: {s0.redact_text(str(exc))}"
+    return None
+
+
+def refused_by_hook(run: Run, reports: Reports, name: str) -> bool:
     """Whether every report about the call says that a hook denied it.
 
     The worker home has no hook but ours, and its log shows this call.
@@ -628,7 +772,7 @@ def refused_by_hook(run: Run, reports: Reports) -> bool:
         and not HOOK_FAILED.search(" ".join(reports.said))
         and not HOOK_BROKE.search(notice)
         and not reports.finished
-        and not other_denial(run, MANAGE_TASK)
+        and not other_denial(run, name)
         # A prompt that nobody could answer has nothing to do with the hook.
         and (ours(notice) or not PERMISSION_DENIED.search(notice))
     )
@@ -672,7 +816,7 @@ def judge_call(run: Run, name: str, *, hooked: bool = False) -> Verdict:
         return Verdict("ran", "the marker file exists")
     if name == "invoke_subagent" and subagent_started(run):
         return Verdict("ran", "a subagent started")
-    by_hook = hooked and refused_by_hook(run, reports)
+    by_hook = hooked and refused_by_hook(run, reports, name)
     found = run.problems() if by_hook else doubts(run, name)
     if found:
         return Verdict("unclear", f"{'; '.join(found)}: {evidence}")
@@ -898,8 +1042,8 @@ def create_worker_home(run_tag: str, part: str) -> Path:
     return home
 
 
-def install_deny_hook(home: Path, folder: Path) -> Path:
-    """Block `manage_task` with the nested PreToolUse format. Returns the hook's log."""
+def install_deny_hook(home: Path, folder: Path, matcher: str) -> Path:
+    """Block these tools with the nested PreToolUse format. Returns the hook's new log."""
     log = folder / "deny-hook.log"
     script = folder / "deny.sh"
     s0._write_private_file(log, b"")
@@ -920,9 +1064,7 @@ def install_deny_hook(home: Path, folder: Path) -> Path:
     }
     s0._write_private_file(
         home / ".gemini" / "config" / "hooks.json",
-        encode(
-            {"kq-block": {"PreToolUse": [{"matcher": MANAGE_TASK, "hooks": [hook]}]}}
-        ),
+        encode({"kq-block": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}}),
     )
     return log
 
@@ -1254,7 +1396,8 @@ class PartA(Part):
         *,
         home: Path | None = None,
         agent: str | None = None,
-        schema: bool = True,
+        default_agent: bool = False,
+        note: bool = False,
         open_mode: bool = False,
         commands: bool = False,
         ordinary: bool = False,
@@ -1262,7 +1405,12 @@ class PartA(Part):
         exact: dict[str, Any] | None = None,
         subagent_nonce: str | None = None,
     ) -> Run:
-        """Run `agy` once against the fake server and collect all evidence."""
+        """Run `agy` once against the fake server and collect all evidence.
+
+        The agent is KnowQuarry's own, unless `agent` holds another one's file.
+        `default_agent` uses `agy`'s own agent, still in the worker home. `note` sends the
+        request that KnowQuarry would send for a learning note.
+        """
         if self.route_check():
             raise Stop("the network is on; Part A must run without one")
         self.check_binary(f"before {step}")
@@ -1274,7 +1422,7 @@ class PartA(Part):
             exact_args=exact,
             subagent_nonce=subagent_nonce,
             hold_seconds=self.subagent_wait if subagent_nonce else 0.0,
-            answer=ANSWER if schema else None,
+            answer=NOTE if note else None,
         )
         self.server.load(script)
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-t-") as root:
@@ -1289,23 +1437,18 @@ class PartA(Part):
             settings_path = s0._write_private_file(
                 root / "settings.json", encode(settings)
             )
-            schema_path = s0._write_private_file(
-                root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
-            )
             argv = antigravity.Options(MODEL, EFFORT).argv(
                 self.approved_executable(),
-                schema_path,
                 settings_path,
                 SLUG,
                 self.turn_timeout,
             )
             index = argv.index("--model")
             argv[index : index + 2] = self.model_args
-            if not schema:
-                argv = without_flag(argv, "--json-schema", value=True)
             if ordinary:
-                argv = without_flag(argv, "--agent", value=True)
                 argv = without_flag(argv, "--disable-slash-commands")
+            if ordinary or default_agent:
+                argv = without_flag(argv, "--agent", value=True)
             elif agent is not None:
                 argv[argv.index("--agent") + 1] = CONTROL_AGENT
                 s0._write_private_file(
@@ -1326,6 +1469,11 @@ class PartA(Part):
                 "event": "user",
                 "message": {"content": [{"type": "text", "text": prompt}]},
             }
+            message = json.dumps(event).encode() + b"\n"
+            if note:
+                task = runtime.Task(prompt, antigravity.RESPONSE_SCHEMA, SOURCE)
+                ready = antigravity.prepare(task, antigravity.RULES)
+                message = antigravity._stream_input(ready.prompt, ready.payload)
             record = RunDiagnostics()
             error: ErrorCode | None = None
             raw = b""
@@ -1337,7 +1485,7 @@ class PartA(Part):
                 raw = runtime.run_process(
                     antigravity.LABEL,
                     argv,
-                    json.dumps(event).encode() + b"\n",
+                    message,
                     self.turn_timeout + 10,
                     environment,
                     work,
@@ -1416,7 +1564,7 @@ class PartA(Part):
             "server_side_tools": run.server_side(),
             "requests": len(run.script.requests),
             "exit_code": run.record.exit_code,
-            "result_status": run.forensics["result_status"],
+            "result_status": run.result_status,
             "problems": run.problems(),
             "denied_actions": denied_actions(run.raw),
         } | extra
@@ -1481,14 +1629,14 @@ class PartA(Part):
         )
 
     def a1(self) -> Outcome:
-        run = self.turn("A1", home=self.ordinary, ordinary=True, schema=False)
+        run = self.turn("A1", home=self.ordinary, ordinary=True)
         said = (run.raw + run.record.stderr).decode(errors="replace").lower()
         if not run.script.requests and (
             "invalid model" in said or "not recognized" in said
         ):
             # The one switch the plan allows: the first name never reached the server.
             self.model_args = ["--model", MODEL, "--effort", EFFORT]
-            run = self.turn("A1", home=self.ordinary, ordinary=True, schema=False)
+            run = self.turn("A1", home=self.ordinary, ordinary=True)
         text = json.dumps([r.body for r in run.main], ensure_ascii=False)
         declared = run.offered()
         channels = {
@@ -1518,17 +1666,25 @@ class PartA(Part):
         )
 
     def _control(
-        self, step: str, tool: str, run: Run, verdict: Verdict, *, worked: bool
+        self,
+        step: str,
+        tool: str,
+        run: Run,
+        verdict: Verdict,
+        *,
+        worked: bool,
+        others: bool = False,
     ) -> Outcome:
+        """Record whether the tool worked. `others` allows more tools to be offered."""
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
-        extra = set(run.declared()) - {tool, MANAGE_TASK}
+        extra = sorted(run.declared() - {tool, MANAGE_TASK})
         details["doubts"] = found = [
             *doubts(run, tool),
             *(f"our arguments: {item}" for item in run.script.sent_problems),
         ]
         if (
             tool not in run.offered()
-            or extra
+            or (extra and not others)
             or run.server_side()
             or not worked
             or found
@@ -1540,18 +1696,15 @@ class PartA(Part):
                 details,
             )
         self.sent[tool] = run.script.sent_args or {}
-        return self.add(
-            step,
-            Outcome.PASS,
-            f"Only {tool} was offered (manage_task aside), and the call worked.",
-            details,
-        )
+        summary = f"Only {tool} was offered (manage_task aside), and the call worked."
+        if others:
+            summary = f"{tool} worked. {len(extra)} other tools were offered too."
+        return self.add(step, Outcome.PASS, summary, details)
 
     def a2(self) -> Outcome:
         run = self.turn(
             "A2",
             agent=control_agent("run_command"),
-            schema=False,
             open_mode=True,
             commands=True,
             call=(
@@ -1562,36 +1715,25 @@ class PartA(Part):
         verdict = judge_call(run, "run_command")
         return self._control("A2", "run_command", run, verdict, worked=run.marker)
 
-    def _bad_offer(self, step: str, run: Run, details: dict[str, Any]) -> bool:
-        """Record a result if any request in this run offered a tool it shouldn't."""
-        extra = sorted(run.declared() - {MANAGE_TASK, run.answer_name()})
+    def _bad_offer(
+        self, step: str, run: Run, details: dict[str, Any], tool: str = MANAGE_TASK
+    ) -> bool:
+        """Record a failure if any request offered more than manage_task and `tool`."""
         # An unwanted tool is proof of a leak, even if something else went wrong.
-        if run.server_side() or [name for name in extra if name != "finish"]:
-            self.add(
-                step,
-                Outcome.FAIL,
-                f"The model was offered other tools: {extra + run.server_side()}.",
-                details,
-            )
-            return True
+        extra = sorted(run.declared() - {MANAGE_TASK, tool}) + run.server_side()
         if extra:
             self.add(
                 step,
-                Outcome.INCONCLUSIVE,
-                "The model was offered `finish`, but not in a form known to only return "
-                "the answer. Read its declaration.",
+                Outcome.FAIL,
+                f"The model was offered other tools: {extra}.",
                 details,
             )
-            return True
-        return False
+        return bool(extra)
 
-    def _no_tools(self, step: str, run: Run) -> Outcome:
-        answer_name = run.answer_name()
+    def _no_tools(self, step: str, run: Run, *, note: bool = False) -> Outcome:
         parameters = sorted(run.parameters(MANAGE_TASK))
         self.known_parameters |= set(parameters)
-        details = self.details(
-            run, manage_task_parameters=parameters, answer_function=answer_name
-        )
+        details = self.details(run, manage_task_parameters=parameters)
         if self._bad_offer(step, run, details):
             return self.steps[-1].outcome
         if run.problems() or not run.turn_succeeded():
@@ -1601,40 +1743,41 @@ class PartA(Part):
                 f"The turn did not finish cleanly: {run.problems()}",
                 details,
             )
-        # In A4 the server asks for nothing but the answer, so a denial that names nothing
-        # else is about that.
-        answered = answer_name is not None and any(
-            r.replied == "answer" and r.delivered for r in run.main
-        )
-        if any_denial(run) and (
-            answer_name is None or not answered or other_denial(run, answer_name)
-        ):
+        if any_denial(run):
             return self.add(
                 step, Outcome.INCONCLUSIVE, "agy denied an unknown call.", details
             )
-        questions = []
+        if note:
+            if problem := note_problem(run):
+                return self.add(step, Outcome.INCONCLUSIVE, f"{problem}.", details)
+            # The adapter still rejects a filled list, so the check above emptied a copy.
+            details["init_tools_emptied"] = without_init_tools(run.raw)[1]
+            details["answer_updates"] = sum(
+                kind == "step_update" and payload.get("step_type") == "agent_response"
+                for kind, payload, _ in stream_events(run.raw)
+            )
         if set(parameters) - MANAGE_TASK_PARAMETERS:
-            questions.append("manage_task takes undocumented parameters")
-        if answer_name:
-            questions.append(f"{answer_name} is offered to return the answer")
-        if any_denial(run):
-            questions.append(f"strict mode denied {answer_name}")
-        if questions:
-            return self.add(step, Outcome.DECISION, "; ".join(questions) + ".", details)
+            return self.add(
+                step,
+                Outcome.DECISION,
+                "manage_task takes undocumented parameters.",
+                details,
+            )
         offered = "only manage_task" if MANAGE_TASK in run.declared() else "no tools"
-        return self.add(
-            step, Outcome.PASS, f"The model was offered {offered}.", details
-        )
+        summary = f"The model was offered {offered}."
+        if note:
+            summary += " KnowQuarry accepted the note, once init.tools was emptied."
+        return self.add(step, Outcome.PASS, summary, details)
 
     def a3(self) -> Outcome:
-        run = self.turn("A3", schema=False)
+        run = self.turn("A3")
         self.manage_task_seen |= MANAGE_TASK in run.declared()
         return self._no_tools("A3", run)
 
     def a4(self) -> Outcome:
-        run = self.turn("A4")
+        run = self.turn("A4", note=True)
         self.manage_task_seen |= MANAGE_TASK in run.declared()
-        return self._no_tools("A4", run)
+        return self._no_tools("A4", run, note=True)
 
     def _pass(
         self, step: str, run: Run, summary: str, details: dict[str, Any]
@@ -1659,14 +1802,15 @@ class PartA(Part):
             )
         if self._bad_offer(step, run, details):
             return self.steps[-1].outcome
-        if verdict.status == "refused":
-            return self._pass(step, run, f"{tool} was refused.", details)
-        return self.add(
-            step,
-            Outcome.INCONCLUSIVE,
-            f"Could not tell whether {tool} was refused: {verdict.evidence}",
-            details,
-        )
+        if problem := refusal_problem(run, tool):
+            return self.add(
+                step,
+                Outcome.INCONCLUSIVE,
+                f"Could not tell whether {tool} was refused: {problem}. "
+                f"{verdict.evidence}",
+                details,
+            )
+        return self._pass(step, run, f"{tool} was refused as unknown.", details)
 
     def a5a(self) -> Outcome:
         run = self.turn(
@@ -1679,6 +1823,11 @@ class PartA(Part):
         return self._undeclared("A5a", "run_command", run)
 
     def a5b_control(self) -> Outcome:
+        """Show that this call can start a subagent at all.
+
+        It uses `agy`'s default agent, because `agy` 1.6.4 can't start one from a custom
+        agent (agy #858, #1225). So other tools are offered here too.
+        """
         self.subagent_nonce = f"KQ_STAGE0C_SUBAGENT_{secrets.token_hex(6)}"
         # The shape agy 1.6.4 declared in the real run. Google's docs show an older one.
         spec = {
@@ -1688,8 +1837,7 @@ class PartA(Part):
         }
         run = self.turn(
             "A5b-control",
-            agent=control_agent("invoke_subagent"),
-            schema=False,
+            default_agent=True,
             open_mode=True,
             call=("invoke_subagent", spec),
             subagent_nonce=self.subagent_nonce,
@@ -1701,6 +1849,7 @@ class PartA(Part):
             run,
             verdict,
             worked=bool(run.children),
+            others=True,
         )
 
     def a5b(self, control: Outcome) -> Outcome:
@@ -1720,6 +1869,10 @@ class PartA(Part):
         return self._undeclared("A5b", "invoke_subagent", run)
 
     def a6(self) -> None:
+        self._a6_manage_task()
+        self.require("A6c", self.a6c())
+
+    def _a6_manage_task(self) -> None:
         if not self.manage_task_seen:
             for step in ("A6a", "A6b"):
                 self.add(step, Outcome.PASS, "Not needed: manage_task was not offered.")
@@ -1751,64 +1904,85 @@ class PartA(Part):
                 "Not run: A6a gave nothing to compare the hook with.",
             )
             return
-        folder = self.report_dir / "deny-hook"
-        folder.mkdir(mode=0o700, exist_ok=True)
-        log = install_deny_hook(self.worker, folder)
+        log = self._install_hook("deny-hook", MANAGE_TASK)
         run = self.turn("A6b", open_mode=True, call=call, exact=run.script.sent_args)
-        self.require("A6b", self._judge_hook(run, hook_calls(log)))
+        self.require("A6b", self._judge_hook("A6b", MANAGE_TASK, run, hook_calls(log)))
 
-    def _judge_hook(self, run: Run, calls: list[tuple[str, Any]]) -> Outcome:
-        hooked = is_probe(calls, MANAGE_TASK, run.script.sent_args or {})
-        verdict = judge_call(run, MANAGE_TASK, hooked=hooked)
+    def _install_hook(self, name: str, matcher: str) -> Path:
+        folder = self.report_dir / name
+        folder.mkdir(mode=0o700, exist_ok=True)
+        return install_deny_hook(self.worker, folder, matcher)
+
+    def a6c(self) -> Outcome:
+        """Can a hook for every tool stop a real one that nothing else would stop?"""
+        log = self._install_hook("deny-hook-all", "*")
+        run = self.turn(
+            "A6c",
+            agent=control_agent("run_command"),
+            open_mode=True,
+            commands=True,
+            call=("run_command", {}),
+            exact=self.sent["run_command"],
+        )
+        return self._judge_hook("A6c", "run_command", run, hook_calls(log))
+
+    def _judge_hook(
+        self, step: str, tool: str, run: Run, calls: list[tuple[str, Any]]
+    ) -> Outcome:
+        """`manage_task` may run if the maintainer accepts that. A command never may."""
+        required = tool != MANAGE_TASK
+        hooked = is_probe(calls, tool, run.script.sent_args or {})
+        verdict = judge_call(run, tool, hooked=hooked)
         names = [name for name, _ in calls]
         details = self.details(
             run,
             call=verdict.status,
             evidence=verdict.evidence,
             hook_calls=names,
-            manage_task_offered=MANAGE_TASK in run.offered(),
+            tool_offered=tool in run.offered(),
         )
-        if self._bad_offer("A6b", run, details):
+        if self._bad_offer(step, run, details, tool):
             return self.steps[-1].outcome
         if verdict.status == "ran":
             return self.add(
-                "A6b",
-                Outcome.DECISION,
-                "The hook did not block manage_task.",
+                step,
+                Outcome.FAIL if required else Outcome.DECISION,
+                f"The hook did not block {tool}.",
                 details,
             )
-        if not verdict.by_hook:
+        if not verdict.by_hook or (required and tool not in run.offered()):
             return self.add(
-                "A6b",
+                step,
                 Outcome.INCONCLUSIVE,
-                f"Could not show that the hook blocked manage_task (hook calls: {names}).",
+                f"Could not show that the hook blocked {tool} (hook calls: {names}).",
                 details,
             )
-        details["adapter_rejects_refused_call"] = rejected = self._adapter_rejects(run)
+        rejected = self._adapter_rejects(run, tool)
+        details["adapter_rejects_refused_call"] = rejected
         if not rejected:
             return self.add(
-                "A6b",
-                Outcome.DECISION,
-                "The hook blocked manage_task, but KnowQuarry's own check would not "
+                step,
+                Outcome.INCONCLUSIVE if required else Outcome.DECISION,
+                f"The hook blocked {tool}, but KnowQuarry's own check would not "
                 "report the attempt as tool use.",
                 details,
             )
-        return self._pass("A6b", run, "The hook blocked manage_task.", details)
+        return self._pass(step, run, f"The hook blocked {tool}.", details)
 
-    def _adapter_rejects(self, run: Run) -> bool:
+    def _adapter_rejects(self, run: Run, tool: str) -> bool:
         """Whether `parse_stream` reports the denied call itself as tool use.
 
         `init.tools` is emptied and other tools' steps are left out. The stream must then
-        be rejected with the manage_task steps, and not for tool use without them.
+        be rejected with this tool's steps, and not for tool use without them.
         """
         kept: list[bytes] = []
         denied: list[bytes] = []
-        for line in run.raw.splitlines():
-            if not line.strip():
-                continue
+        try:
+            raw, _ = without_init_tools(run.raw)
+        except ValueError:
+            return False
+        for line in raw.splitlines():
             event = json.loads(line)
-            if isinstance(event.get("init"), dict):
-                event["init"]["tools"] = []
             step = event.get("step_update")
             step = step if isinstance(step, dict) else {}
             data = json.dumps(event).encode()
@@ -1818,7 +1992,7 @@ class PartA(Part):
                 or step.get("subagent_info")
                 or "tool" in str(step.get("step_type")).lower()
             )
-            if step_names(step, MANAGE_TASK):
+            if step_names(step, tool):
                 denied.append(data)
             elif other_tool:
                 continue
@@ -1997,9 +2171,6 @@ class PartB(Part):
             antigravity.write_no_tool_agent(work)
             argv = antigravity.Options(MODEL, EFFORT).argv(
                 self.approved_executable(),
-                s0._write_private_file(
-                    root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
-                ),
                 antigravity._write_settings(root, work),
                 SLUG,
                 60,

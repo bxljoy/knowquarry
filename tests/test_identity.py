@@ -71,12 +71,18 @@ RELEASED = {
 # unreleased behind `UNAVAILABLE` (zero published Antigravity notes exist); prior
 # `codex`, `claude-plan/1`, and `claude-code` identities and fingerprints remain
 # byte-identical. Previous fingerprint: d6483de7…5e6482.
+# 2026-12-27, XIA-120 answer as plain JSON (`stage0c-002` finding): `agy` 1.6.4 returns no
+# structured output without tools, so `--json-schema` is gone, the prompt ends with the
+# schema, and `parse_stream` reads the whole `result.response` under strict step rules.
+# The identity stays: still unreleased behind `UNAVAILABLE`, and no live note was ever
+# made with it. The other identities and fingerprints are unchanged. Previous
+# fingerprint: a3d2cc99…17883c.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "a3d2cc9917fd25acc3f1a4110bc69350fe5e468ce39be6ab4f8631f34617883c",
+    "antigravity/1": "956a85de13b786de2f71642da16efcdada60d074b9edc97ec1b7bffdc4043eff",
 }
 
 
@@ -106,13 +112,21 @@ def contract(adapter):
             adapter.AGENT_NAME,
             adapter.NO_TOOL_AGENT_BODY,
             adapter.Options("gemini-4-neon", "medium").argv(
-                "agy", "SCHEMA", "SETTINGS", "gemini-4-neon-medium", 600
+                "agy", "SETTINGS", "gemini-4-neon-medium", 600
             ),
             adapter.transient_settings(Path("WORK")),
             inspect.getsource(adapter.write_no_tool_agent),
             inspect.getsource(adapter.environment_for),
             inspect.getsource(adapter.analyze),
             inspect.getsource(adapter._stream_input),
+            inspect.getsource(adapter.prepare),
+            inspect.getsource(adapter.schema_block),
+            adapter.SCHEMA_REQUEST,
+            inspect.getsource(adapter._check_prompt),
+            inspect.getsource(adapter._steps_problem),
+            inspect.getsource(adapter._answer),
+            inspect.getsource(adapter._loads_strict),
+            adapter.RESPONSE_LIMIT,
             *execution(adapter),
         ]
     if adapter is claude_plan:

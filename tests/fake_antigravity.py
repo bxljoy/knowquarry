@@ -144,8 +144,14 @@ def log(entry):
     with (here / "calls.jsonl").open("a") as stream:
         stream.write(json.dumps(entry) + "\\n")
 
+def schema_in(prompt):
+    # The schema the prompt ends with, or None.
+    try:
+        return json.loads(prompt.rsplit("\\n", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
 settings_data, settings_mode = read_json_and_mode(flag("--settings"))
-schema_data, schema_mode = read_json_and_mode(flag("--json-schema"))
 work_files, work_user_files, agent_text, agent_mode = collect_work_files()
 base = {{
     "args": args,
@@ -155,8 +161,6 @@ base = {{
     "work_user_files": work_user_files,
     "settings": settings_data,
     "settings_mode": settings_mode,
-    "schema": schema_data,
-    "schema_mode": schema_mode,
     "agent_file": agent_text,
     "agent_mode": agent_mode,
 }}
@@ -253,6 +257,7 @@ if "--input-format" in args and "--output-format" in args:
         "stdin": raw_stdin,
         "stdin_event": stdin_event,
         "prompt": prompt_text,
+        "schema": schema_in(prompt_text),
         "payload": payload_text,
     }})
 
@@ -316,8 +321,6 @@ if "--input-format" in args and "--output-format" in args:
             "agent": flag("--agent"),
             "model": flag("--model"),
         }}
-        if schema_data is not None:
-            init_payload["json_schema"] = schema_data
         if isinstance(call_cfg["init_event"], dict):
             for k, v in call_cfg["init_event"].items():
                 if v == {delete!r}:
@@ -334,6 +337,38 @@ if "--input-format" in args and "--output-format" in args:
     for extra in call_cfg["extra_init_events"]:
         emit(extra)
 
+    answer = call_cfg["answer"]
+    if answer == {unset!r}:
+        data = json.loads(payload_text) if payload_text else {{}}
+        if isinstance(data, dict) and "segments" in data:
+            rows = [row["id"] for row in data["segments"]]
+            answer = {{
+                "schema_version": 1,
+                "source_id": data["source_id"],
+                "items": [
+                    {{
+                        "section": "Walkthrough",
+                        "kind": "source_claim",
+                        "text": "A demo note made by FakeAgy.",
+                        "refs": rows[:1],
+                        "span": [rows[0], rows[-1]],
+                    }},
+                    {{
+                        "section": "Concepts",
+                        "kind": "explanation",
+                        "text": "Synthetic explanation.",
+                        "refs": rows[:1],
+                        "span": None,
+                    }},
+                ],
+            }}
+        else:
+            answer = {{
+                "answer": "A fake answer.",
+                "keys": sorted(data) if isinstance(data, dict) else [],
+            }}
+    text = answer if isinstance(answer, str) else json.dumps(answer)
+
     steps = call_cfg["step_events"]
     if steps is None:
         steps = [
@@ -346,55 +381,33 @@ if "--input-format" in args and "--output-format" in args:
                     "step_type": "user_input",
                 }},
             }},
-            {{
-                "event": "step_update",
-                "step_update": {{
-                    "conversation_id": "conv-fake-0001",
-                    "step_index": 1,
-                    "state": "DONE",
-                    "step_type": "agent_response",
-                    "text_delta": "ok",
-                }},
-            }},
+            # A real answer arrives in several updates of one step.
+            *(
+                {{
+                    "event": "step_update",
+                    "step_update": {{
+                        "conversation_id": "conv-fake-0001",
+                        "step_index": 1,
+                        "state": state,
+                        "step_type": "agent_response",
+                        "text_delta": piece,
+                    }},
+                }}
+                for state, piece in (
+                    ("ACTIVE", text[:20]),
+                    ("ACTIVE", text[20:40]),
+                    ("DONE", text[40:]),
+                )
+            ),
         ]
     for step in steps:
         emit(step)
 
     if not call_cfg["omit_result"]:
-        answer = call_cfg["answer"]
-        if answer == {unset!r}:
-            data = json.loads(payload_text) if payload_text else {{}}
-            if isinstance(data, dict) and "segments" in data:
-                rows = [row["id"] for row in data["segments"]]
-                answer = {{
-                    "schema_version": 1,
-                    "source_id": data["source_id"],
-                    "items": [
-                        {{
-                            "section": "Walkthrough",
-                            "kind": "source_claim",
-                            "text": "A demo note made by FakeAgy.",
-                            "refs": rows[:1],
-                            "span": [rows[0], rows[-1]],
-                        }},
-                        {{
-                            "section": "Concepts",
-                            "kind": "explanation",
-                            "text": "Synthetic explanation.",
-                            "refs": rows[:1],
-                            "span": None,
-                        }},
-                    ],
-                }}
-            else:
-                answer = {{
-                    "answer": "A fake answer.",
-                    "keys": sorted(data) if isinstance(data, dict) else [],
-                }}
         result_payload = {{
             "conversation_id": "conv-fake-0001",
             "status": "SUCCESS",
-            "response": json.dumps(answer) if isinstance(answer, dict) else "",
+            "response": text,
             "num_turns": 1,
             "duration_seconds": 0.42,
             "usage": {{
@@ -404,10 +417,7 @@ if "--input-format" in args and "--output-format" in args:
                 "cache_read_tokens": 20,
                 "total_tokens": 185,
             }},
-            "structured_output": answer,
         }}
-        if schema_data is not None:
-            result_payload["json_schema"] = schema_data
         if isinstance(call_cfg["result_overrides"], dict):
             for k, v in call_cfg["result_overrides"].items():
                 if v == {delete!r}:
