@@ -153,6 +153,8 @@ class TranscriptReader(Screen):
         self.viewport.load_text(
             spacing.join(block.prefix + block.text for block in self.blocks)
         )
+        # load_text() repaints only when the wrapped height changes.
+        self.viewport.refresh()
         index = bisect_right(self.segment_starts, anchor) - 1
         block = self.blocks[index]
         row = index if self.timed else index * 2
