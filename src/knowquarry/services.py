@@ -31,6 +31,7 @@ from .archive import (
     is_folder,
 )
 from .languages import language_key
+from .note_render import clean
 
 HEX = re.compile(r"[0-9a-f]{64}")
 MARKERS = ("sources", "analyses", "weekly.sqlite3", "digests")
@@ -231,7 +232,11 @@ def recent_notes(root, limit=10, *, source_key=None):
             continue
         try:
             meta = _json(inside(root, "sources", "local", source.name, "metadata.json"))
-            title = meta["title"] if isinstance(meta.get("title"), str) else source.name
+            title = (
+                _plain(meta["title"])
+                if isinstance(meta.get("title"), str)
+                else source.name
+            )
         except (Failure, OSError, ValueError, KeyError):
             title = source.name[:12]
         for analysis in entries(source, NOTES):
@@ -426,11 +431,8 @@ def list_sources(workspace, *, notes=True):
     )
 
 
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
 def _plain(text):
-    return " ".join(CONTROL.sub(" ", text).split())
+    return " ".join(clean(text).split())
 
 
 def _published(video):

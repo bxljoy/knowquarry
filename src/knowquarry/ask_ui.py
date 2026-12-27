@@ -38,6 +38,7 @@ from .batch_ui import PROBLEMS
 from .batch_ui import Ask as Choose
 from .evidence import NoteRef
 from .evidence_ui import FindEvidenceScreen, origin
+from .note_render import clean
 from .notes_ui import NoteReader
 from .runtime import ErrorCode, RunDiagnostics
 from .transcript_ui import TranscriptReader
@@ -509,7 +510,7 @@ def _chip_label(cite_id, state):
 
 
 def _cite_summary(item, state):
-    return f"{_chip_label(item.id, state)} {item.title} · {origin(item)}"
+    return f"{_chip_label(item.id, state)} {clean(item.title)} · {origin(item)}"
 
 
 def _chip_rows(chips, limit=50):
@@ -619,11 +620,12 @@ def _open_item(screen, workspace, item, state, on_return=None):
 def _evidence_option(item, state):
     text = Text()
     text.append(f"[{item.id}] ", "bold")
-    text.append(item.title, "bold")
+    text.append(clean(item.title), "bold")
     text.append(f"\n    {origin(item)}", "dim" if item.from_note else "italic yellow")
     if marker := FRESH[state]:
         text.append(f" · {marker}", "bold red")
-    body = " ".join(item.text.split())
+    # An answer saved by an earlier version keeps the text as it was sent.
+    body = " ".join(clean(item.text).split())
     if len(body) > EXCERPT:
         body = body[: EXCERPT - 1] + "…"
     text.append(f"\n    {body}")

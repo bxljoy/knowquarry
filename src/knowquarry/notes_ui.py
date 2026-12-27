@@ -22,7 +22,7 @@ from textual.widgets import (
 
 from . import config, note_access, services
 from .archive import Failure, bounded
-from .note_render import HEADINGS
+from .note_render import HEADINGS, clean
 
 
 class OpenNoteScreen(ModalScreen[str | None]):
@@ -313,6 +313,8 @@ class OriginalTranscript(EvidenceScreen):
         try:
             body = await asyncio.to_thread(bounded, self.path)
             text = body.decode("utf-8-sig", errors="replace")
+            # A lone CR is a line break in old files, as when they are archived.
+            text = clean(text.replace("\r\n", "\n").replace("\r", "\n"))
         except (Failure, OSError):
             text = "Could not read the original transcript."
         self.query_one("#evidence-body", Static).update(text)
