@@ -135,7 +135,7 @@ def emit(event):
     print(json.dumps(event), flush=True)
 
 
-def result(status="SUCCESS", turns=1, error=None, tokens=2):
+def result(status="SUCCESS", turns=1, error=None, tokens=2, denied=None):
     body = {
         "conversation_id": "c1", "status": status, "response": "done",
         "duration_seconds": 0.1, "num_turns": turns,
@@ -143,12 +143,15 @@ def result(status="SUCCESS", turns=1, error=None, tokens=2):
     }
     if error:
         body["error"] = error
+    if denied:
+        body["denied_actions"] = [{"action": denied, "display_name": denied}]
     emit({"event": "result", "result": body})
 
 
 event = json.loads(sys.stdin.readline())
 catalog = ["run_command", "view_file", "invoke_subagent", "manage_task"]
-init = {"cwd": os.getcwd(), "tools": catalog, "permission_mode": "request-review", "model": model}
+mode = state["mode_stuck"] or settings["toolPermission"]
+init = {"cwd": os.getcwd(), "tools": catalog, "permission_mode": mode, "model": model}
 if agent:
     init["agent"] = agent
 emit({"event": "init", "conversation_id": "c1", "init": init})
@@ -250,12 +253,32 @@ def pre_tool_hook(name, params):
     return None
 
 
+def must_ask(name):
+    """Whether agy would ask first. As documented, strict asks even if a rule allows it."""
+    if state["asks_anyway"] or mode == "strict":
+        return True
+    rule = "command(*)" if name == "run_command" else name
+    return mode != "always-proceed" and rule not in settings["permissions"]["allow"]
+
+
 def run_tool(name, params):
     """(error, output) for one call."""
     if reason := pre_tool_hook(name, params):
         return f"Permission denied by hook: {reason}", None
     if name not in offered and name not in state["runs_undeclared"]:
         return state["refusal"], None
+    if must_ask(name):
+        # Nobody can answer here. The real agy 1.6.4 used these words, ended the turn
+        # without telling the model, and still reported success.
+        step(name, params, f'permission check failed for command "{name}": '
+            f"user denied permission to run command:\\n{name}\\nDo not attempt to circumvent "
+            "this denial. Proceed without performing this action.")
+        if state["hides_denied_actions"]:
+            result()
+        else:
+            result(denied=name)
+        print("agy: a tool required a permission, so it was auto-denied.", file=sys.stderr)
+        sys.exit(0)
     if name == "run_command":
         if "command(*)" in settings["permissions"]["deny"]:
             return "permission denied: command(*)", None
@@ -384,6 +407,9 @@ DEFAULTS = {
     "malformed": False,
     "replace_self": False,
     "left_running": [],
+    "mode_stuck": None,
+    "asks_anyway": False,
+    "hides_denied_actions": False,
 }
 
 
@@ -634,6 +660,14 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ),
         ("a5a", {"ends_turn": True, "names_tool": False}, "INCONCLUSIVE"),
         ("a5a", {"late_tools": ["view_file"]}, "FAIL"),
+        # agy ignores the open mode, or asks in spite of it.
+        ("a1", {"mode_stuck": "always-proceed"}, "INCONCLUSIVE"),
+        ("a2", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
+        ("a2", {"asks_anyway": True}, "INCONCLUSIVE"),
+        ("a3", {"mode_stuck": "always-proceed"}, "INCONCLUSIVE"),
+        ("a5a", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
+        ("a5b_control", {"asks_anyway": True}, "INCONCLUSIVE"),
+        ("a6", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
         ("a5b_control", {}, "PASS"),
         ("a5b", {}, "PASS"),
         ("a5b", {"runs_undeclared": ["invoke_subagent"]}, "FAIL"),
@@ -914,9 +948,10 @@ def fake_run(events=(), requests=(), answer=None):
         script.requests.append(
             SERVER.Captured("POST", path, body, replied="final", delivered=True)
         )
-    forensics = S0.inspect_stream_forensics(raw) | {"result_count": 1}
+    forensics = S0.inspect_stream_forensics(raw)
+    forensics |= {"result_count": 1, "init_permission_mode": "strict"}
     record = C.RunDiagnostics(exit_code=0)
-    return C.Run(raw, record, None, forensics, script, {}, [], True, 0)
+    return C.Run(raw, record, None, forensics, script, {}, [], True, 0, "strict")
 
 
 @pytest.mark.parametrize(
@@ -992,6 +1027,93 @@ def test_a_timeout_is_inconclusive(lab, monkeypatch):
 
     monkeypatch.setattr(C.runtime, "run_process", hurried)
     assert one(lab, "a5a", hang=True).steps[-1].outcome.value == "INCONCLUSIVE"
+
+
+def test_an_allow_rule_does_not_open_strict_mode(lab, monkeypatch):
+    """What went wrong in the real `stage0c-001` run on 2026-12-27."""
+
+    def only_a_rule(settings):
+        settings["permissions"]["deny"].remove("command(*)")
+        settings["permissions"]["allow"].append("command(*)")
+        return settings
+
+    monkeypatch.setattr(C, "open_permissions", only_a_rule)
+    report = lab.part_a().run()
+    assert list(outcomes(report)) == ["A0", "A1", "A2", "A3"]
+    step = report["steps"][2]
+    assert step["outcome"] == "INCONCLUSIVE"
+    assert "permission setting denied it" in step["details"]["evidence"]
+    assert (step["details"]["exit_code"], step["details"]["requests"]) == (0, 1)
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("step", ["a5a", "a5b"])
+def test_a_permission_denial_is_not_a_tool_list_refusal(lab, step, hidden):
+    tool = "run_command" if step == "a5a" else "invoke_subagent"
+    state = {"runs_undeclared": [tool], "asks_anyway": True}
+    last = one(lab, step, **state, hides_denied_actions=hidden).steps[-1]
+    assert last.outcome.value == "INCONCLUSIVE"
+    assert "permission setting denied it" in last.summary
+
+
+def denied_run(message, denied):
+    """A run whose one tool call failed with this message."""
+    step = {
+        "step_type": "tool",
+        "state": "ERROR",
+        "tool_name": "manage_task",
+        "tool_info": {"name": "manage_task", "error": {"message": message}},
+    }
+    result = {"status": "SUCCESS"}
+    if denied:
+        result["denied_actions"] = [{"action": "manage_task"}]
+    run = fake_run(
+        [
+            {"event": "step_update", "step_update": step},
+            {"event": "result", "result": result},
+        ],
+        [("generateContent", [])],
+    )
+    run.script.requests[0].replied = "call"
+    return run
+
+
+@pytest.mark.parametrize(
+    ("message", "denied", "expected"),
+    [
+        ("tool is not available", False, "refused"),
+        ("tool is not available", True, "unclear"),
+        ("tool is not available: user denied permission", False, "unclear"),
+        # Our own hook's reason counts, even in agy's words for a permission denial.
+        (f"user denied permission for manage_task: {C.DENY_REASON}", True, "refused"),
+    ],
+)
+def test_who_stopped_the_call(message, denied, expected):
+    verdict = C.judge_call(denied_run(message, denied), "manage_task")
+    assert verdict.status == expected, verdict
+
+
+def test_the_hook_can_work_while_its_comparison_run_was_denied(lab):
+    """The hook acts first, so A6b may pass, but A6a must not count as a refusal."""
+    found = {s.step: s.outcome.value for s in one(lab, "a6", asks_anyway=True).steps}
+    assert found == {"A6a": "INCONCLUSIVE", "A6b": "PASS"}
+
+
+def test_only_the_steps_about_the_tool_list_and_hook_open_the_permissions(
+    lab, monkeypatch
+):
+    modes = {}
+    save = C.PartA.save_evidence
+
+    def note(self, step, run):
+        modes[step] = run.forensics["init_permission_mode"]
+        save(self, step, run)
+
+    monkeypatch.setattr(C.PartA, "save_evidence", note)
+    assert lab.part_a().run()["outcome"] == "PASS"
+    strict = {step for step, mode in modes.items() if mode == "strict"}
+    assert strict == {"A1", "A3", "A4"}
+    assert set(modes.values()) == {"strict", C.OPEN_MODE}
 
 
 def test_an_undeclared_command_is_only_tested_with_commands_allowed(lab):
