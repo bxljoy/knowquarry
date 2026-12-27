@@ -64,6 +64,10 @@ DENY_REASON = "Tools are disabled."
 DENY_REPLY = json.dumps({"decision": "deny", "reason": DENY_REASON})
 OUTSIDE_HOSTS = ("1.1.1.1", "8.8.8.8", "142.250.0.1", "2606:4700:4700::1111")
 BPF_DEVICES = "/dev/bpf*"
+# macOS leaves out the metric when it is 0, and the MTU when it can't be read.
+IFCONFIG_HEADER = (
+    r"([\w.-]+): flags=[0-9a-f]+<([\w,]*)>(?: metric \d+)?(?: mtu \d+)?\s*"
+)
 NO_ROUTE_ERRORS = (
     errno.ENETUNREACH,
     errno.EHOSTUNREACH,
@@ -473,7 +477,7 @@ def live_links(listing: str) -> list[str]:
     if not listing.endswith("\n"):
         raise ValueError("the output is cut off")
     for block in re.split(r"\n(?=\S)", listing):
-        header = re.match(r"([\w.-]+): flags=[0-9a-f]+<([\w,]*)> mtu \d+", block)
+        header = re.fullmatch(IFCONFIG_HEADER, block.split("\n")[0])
         if header is None:
             raise ValueError("an interface could not be read")
         name, kinds = header.group(1), header.group(2).split(",")
@@ -517,10 +521,13 @@ def network_problem() -> str | None:
     barrier is outside the VM: its network card must lead nowhere for all of Part A.
     """
     try:
-        listing = subprocess.run(
+        result = subprocess.run(
             ["/sbin/ifconfig", "-a"], capture_output=True, timeout=30, check=True
-        ).stdout.decode()
-        links = live_links(listing)
+        )
+        if result.stderr:
+            # ifconfig can warn, leave out an address and still exit with 0.
+            return "ifconfig gave a warning, so its list may be incomplete"
+        links = live_links(result.stdout.decode())
     except (OSError, ValueError, subprocess.SubprocessError):
         return "the network interfaces could not be read"
     if raw_frames_allowed():

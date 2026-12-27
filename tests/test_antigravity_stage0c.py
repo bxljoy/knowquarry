@@ -739,7 +739,12 @@ NO_ROUTE = C.errno.ENETUNREACH
         (LOOPBACK, None, True),
         (LOOPBACK, C.errno.EPERM, True),
         ("", NO_ROUTE, True),
+        (LOOPBACK.replace(" mtu", " metric 10 mtu") + link(), NO_ROUTE, False),
+        (LOOPBACK + "en0: flags=8863<UP> metric 10\n", NO_ROUTE, False),
+        (LOOPBACK + "stf0: flags=0<> mtu 1280\n", NO_ROUTE, False),
         # Anything unreadable or incomplete counts as "on".
+        (LOOPBACK + "en0: flags=8863<UP> mtu 1500garbled\n", NO_ROUTE, True),
+        (LOOPBACK + "en0: flags=8863<UP> metric x mtu 1500\n", NO_ROUTE, True),
         (LOOPBACK + link(address="inet nonsense"), NO_ROUTE, True),
         (LOOPBACK + link(address="inet6"), NO_ROUTE, True),
         (LOOPBACK + link(address="inet7 fe80::1"), NO_ROUTE, True),
@@ -781,6 +786,21 @@ def test_the_network_check(monkeypatch, capsys, listing, route, on):
     assert C.network_is_on() is on
     assert C.main(["network-check"]) == int(on)
     assert capsys.readouterr().out.startswith("NETWORK ON" if on else "NETWORK OFF")
+
+
+@pytest.mark.parametrize("warning", [b"", b"ifconfig: an address was left out\n"])
+def test_an_ifconfig_warning_counts_as_online(monkeypatch, warning):
+    # An empty stderr is the control: the same list is then offline.
+    monkeypatch.setattr(
+        C.subprocess,
+        "run",
+        lambda command, **_: C.subprocess.CompletedProcess(
+            command, 0, stdout=(LOOPBACK + link()).encode(), stderr=warning
+        ),
+    )
+    monkeypatch.setattr(C, "raw_frames_allowed", lambda: False)
+    monkeypatch.setattr(C, "OUTSIDE_HOSTS", ())
+    assert C.network_is_on() is bool(warning)
 
 
 @pytest.mark.parametrize(
