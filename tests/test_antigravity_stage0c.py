@@ -723,6 +723,11 @@ NO_ROUTE = C.errno.ENETUNREACH
         (LOOPBACK + link(address=LINK_LOCAL, status="inactive"), NO_ROUTE, False),
         (LOOPBACK + link(flags="BROADCAST", address=LINK_LOCAL), NO_ROUTE, False),
         (LOOPBACK + link("utun0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, False),
+        (LOOPBACK + link("ppp0", "POINTOPOINT", LINK_LOCAL, ""), NO_ROUTE, False),
+        # PPP reaches its peer directly, unlike a tunnel.
+        (LOOPBACK + link("ppp0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
+        (LOOPBACK + link("ipsec0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
+        (LOOPBACK + link("utunnel", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
         # A live link reaches the host or a peer without any route to the outside.
         (LOOPBACK + link(address=LINK_LOCAL), NO_ROUTE, True),
         (LOOPBACK + link(address=LINK_LOCAL, status=""), NO_ROUTE, True),

@@ -457,7 +457,12 @@ def live_links(listing: str) -> list[str]:
 
     A link-local address is enough: it reaches the host or a peer without any route.
     Only three kinds of interface may keep one: loopback, a link that is down, and a
-    tunnel, which needs one of the other links to carry it.
+    `utun` tunnel. macOS creates those by itself, and they only pass packets to a local
+    program, which needs one of the other links to send them on. Other point-to-point
+    links, such as PPP, can reach their peer directly.
+
+    A live link with no address isn't listed. Ordinary programs can't use one, because
+    sending raw frames needs root.
     """
     found = []
     for block in re.split(r"\n(?=\S)", listing):
@@ -465,7 +470,7 @@ def live_links(listing: str) -> list[str]:
         flags = re.search(r"flags=\w+<([^>]*)>", block)
         kinds = flags.group(1).split(",") if flags else []
         down = "status: inactive" in block or bool(flags and "UP" not in kinds)
-        harmless = down or "LOOPBACK" in kinds or "POINTOPOINT" in kinds
+        harmless = down or "LOOPBACK" in kinds or re.fullmatch(r"utun\d+", name)
         for line in block.splitlines():
             words = line.split()
             if len(words) < 2 or words[0] not in ("inet", "inet6"):
