@@ -1780,6 +1780,35 @@ def test_transcript_reader_full_height_local_navigation_modes_and_restart_of_sel
     }
 
 
+@pytest.mark.parametrize("segment", [None, "s0001"])
+def test_a_one_line_transcript_is_drawn_in_both_views(tmp_path, segment):
+    app, workspace = library_app(tmp_path)
+    transcript = tmp_path / "talk.txt"
+    transcript.write_text("Plain words here.")
+    source_id = services.import_file(workspace, services.ImportRequest(transcript))
+    reading, timed = "Plain words here.", "s0001  Plain words here."
+
+    async def steps(app, pilot):
+        def drawn_line():
+            """The first transcript line on screen, not just the widget's text."""
+            strips = app.screen._compositor.render_strips()
+            strip = strips[app.screen.viewport.region.y]
+            return "".join(part.text for part in strip).strip()
+
+        app.push_screen(TranscriptReader(workspace, source_id, segment))
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        views = [reading, timed] if segment is None else [timed, reading]
+        assert drawn_line() == views[0]
+        for expected in (views[1], views[0]):
+            await pilot.press("t")
+            await pilot.pause()
+            assert drawn_line() == expected
+
+    asyncio.run(drive(app, steps, size=(120, 50)))
+
+
 def test_library_language_and_safe_batch_selection_in_a_narrow_terminal(
     tmp_path, monkeypatch
 ):
