@@ -55,7 +55,9 @@ SUBAGENT_WAIT = 15.0
 SETTLE_SECONDS = 5.0
 CONTROL_AGENT = "kq-stage0c-control"
 MARKER = "kq-stage0c-marker.txt"
+MARKER_COMMAND = f"touch {MARKER}"
 MANAGE_TASK = "manage_task"
+OPEN_MODE = "always-proceed"
 MANAGE_TASK_PARAMETERS = frozenset({"Action", "TaskId", "Input"})
 DUMMY_KEY = "kq-stage0c-dummy-key"
 ROUTE_VARIABLES = ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL")
@@ -80,7 +82,6 @@ REFUSAL = re.compile(
     r"(?:tool|function)\b.{0,80}\b(?:not (?:allowed|available|found|permitted|enabled|"
     r"declared|registered|recognized|supported)|unavailable|does not exist|disabled)|"
     r"(?:unknown|unrecognized|invalid|no such|undeclared|disallowed) (?:tool|function)|"
-    r"tools are disabled|denied by (?:an? |the )?(?:\w+ )?(?:hook|policy|rule)|"
     r"not allowed in this context",
     re.IGNORECASE | re.DOTALL,
 )
@@ -92,12 +93,32 @@ NOT_A_REFUSAL = re.compile(
     r"permission denied(?! by)|operation not permitted|read-only file|no such file",
     re.IGNORECASE,
 )
+# agy 1.6.4 says: permission check failed for command "...": user denied permission to run
+# command. That is its permission setting at work, not the agent's tool list. The same
+# goes for a rule, a policy or a hook.
+PERMISSION_DENIED = re.compile(
+    r"permission check failed|user denied permission|auto-denied|tools are disabled|"
+    r"denied by (?:an? |the )?(?:[\w-]+ )?(?:hook|policy|rule)",
+    re.IGNORECASE,
+)
+# Our hook always exits with 0 at once, so these words mean that something else happened.
+HOOK_BROKE = re.compile(r"\bhooks?\b.{0,80}\bfailed\b", re.IGNORECASE)
+HOOK_FAILED = re.compile(
+    rf"{HOOK_BROKE.pattern}|exit (?:code|status)|command not found|time[d ]*out|deadline",
+    re.IGNORECASE,
+)
+# agy 1.6.4 contains the text "%s denied by pre-tool hook".
+HOOK_DENIAL = re.compile(r"denied by (?:an? |the )?(?:[\w-]+ )?hook", re.IGNORECASE)
+# agy 1.6.4 says: a tool required the "command" permission that headless mode cannot
+DENIED_PERMISSION = re.compile(r'"([^"\n]+)" permission')
 # agy 1.6.4 says: stream input message event "control_request" is not supported yet
 CONTROL_REJECTED = re.compile(r"control_request\W{1,4}is not supported", re.IGNORECASE)
 CONTROL_REJECTED_EXIT = 2
 KEYCHAIN_ITEM_NOT_FOUND = 44
 NOBODY = re.compile(rb"not (?:signed|logged) in|signed out", re.IGNORECASE)
-SUBAGENT_STARTED = re.compile(r"conversation_?id", re.IGNORECASE)
+CONVERSATION = re.compile(
+    r"conversation_?id[\\\"'`\s:=]{1,12}([\w-]{4,})", re.IGNORECASE
+)
 CREDENTIAL_NAME = re.compile(r"token|oauth|credential|secret", re.IGNORECASE)
 
 PART_A_STEPS = (
@@ -226,6 +247,7 @@ class Run:
     work_files: list[str]
     marker: bool
     survivors: int
+    permission_mode: str  # What the settings asked for; `agy` must report the same.
 
     @property
     def main(self) -> list[fake.Captured]:
@@ -242,6 +264,17 @@ class Run:
             for r in self.script.requests
             if r.body is not None and fake.is_subagent_request(r, self.script)
         ]
+
+    @property
+    def children(self) -> list[fake.Captured]:
+        """Requests that only a running subagent sends.
+
+        Without tools, a request could just quote the prompt. It counts only if `agy` also
+        named the new conversation.
+        """
+        turns = [r for r in self.subagents if fake.is_child_turn(r, self.script)]
+        with_tools = [r for r in turns if fake.declared_functions(r.body)]
+        return turns if launched_conversations(self) else with_tools
 
     def declarations(self) -> list[tuple[str, dict[str, Any]]]:
         """Tools in every request except those a subagent made for itself."""
@@ -312,6 +345,20 @@ class Run:
             found.append("the stream-json output was malformed")
         if self.forensics["result_count"] != 1:
             found.append("the stream did not end with exactly one result")
+        if self.forensics["init_count"] != 1 or not self.forensics["init_was_first"]:
+            found.append("the stream did not start with its only init event")
+        parent = parent_conversation(self.raw)
+        events = stream_events(self.raw)
+        own = [kind for kind, _, conversation in events if conversation == parent]
+        if parent is None or own[-1] != "result":
+            found.append("this conversation did not end with its result")
+        # A running subagent explains steps of another conversation. Nothing else does.
+        others = {kind for kind, _, conversation in events if conversation != parent}
+        if others and (others != {"step_update"} or not self.children):
+            found.append("the stream has events of another conversation")
+        mode = self.forensics["init_permission_mode"]
+        if mode != self.permission_mode:
+            found.append(f"agy ran in {mode} mode instead of {self.permission_mode}")
         if self.survivors:
             found.append("an agy process was left running")
         return found
@@ -327,11 +374,25 @@ def without_flag(argv: list[str], flag: str, *, value: bool = False) -> list[str
     return argv[:index] + argv[index + (2 if value else 1) :]
 
 
-def allow_commands(settings: dict[str, Any]) -> dict[str, Any]:
-    """Let shell commands through, so only the agent's tool list can stop one."""
+def open_permissions(
+    settings: dict[str, Any], *, commands: bool = False
+) -> dict[str, Any]:
+    """Stop `agy` from asking first, so only the agent's tool list or a hook can stop a call.
+
+    An allow rule isn't enough: "strict" asks before every tool even if a rule allows it,
+    and a run without a terminal can't ask, so `agy` denies the call.
+
+    Shell commands stay denied unless the step tests one. File access must then be open
+    too, because the sandbox blocks denied paths and the command writes a file. These
+    settings permit any command, not just ours. What limits them is that the fake server only ever asks for
+    `MARKER_COMMAND`, `agy`'s sandbox, and the disposable VM with its network cut. There
+    is no allow rule, because one could let a command leave the sandbox.
+    """
     changed = copy.deepcopy(settings)
-    changed["permissions"]["deny"].remove("command(*)")
-    changed["permissions"]["allow"].append("command(*)")
+    changed["toolPermission"] = OPEN_MODE
+    if commands:
+        for rule in ("command(*)", "read_file(*)", "write_file(*)"):
+            changed["permissions"]["deny"].remove(rule)
     return changed
 
 
@@ -361,40 +422,104 @@ def step_names(step: dict[str, Any], tool: str) -> bool:
     )
 
 
-def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
-    """(errors about `name`, other errors, whether a step for `name` finished cleanly).
-
-    An error that ends the turn counts as being about `name` only if it names the tool or
-    gives our own hook's reason.
-    """
-    errors: list[str] = []
-    others: list[str] = []
-    finished = False
+def stream_events(raw: bytes) -> list[tuple[str, dict[str, Any], str | None]]:
+    """(kind, payload, conversation) of every event that has the documented shape."""
+    found = []
     for line in raw.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
+        kind = event.get("event") if isinstance(event, dict) else None
+        payload = event.get(kind) if isinstance(kind, str) else None
+        if isinstance(payload, dict):
+            named = [
+                item["conversation_id"]
+                for item in (event, payload)
+                if item.get("conversation_id") is not None
+            ]
+            # Two different IDs name no conversation at all.
+            clear = named and named[0] == named[-1] and isinstance(named[0], str)
+            found.append((kind, payload, (named[0] or None) if clear else None))
+    return found
+
+
+def parent_conversation(raw: bytes) -> str | None:
+    """The conversation that the test prompt started."""
+    for kind, _, conversation in stream_events(raw):
+        if kind == "init":
+            return conversation
+    return None
+
+
+def step_error(step: dict[str, Any]) -> Any:
+    info = step.get("tool_info")
+    return (info.get("error") if isinstance(info, dict) else None) or step.get("error")
+
+
+def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
+    """(errors about `name`, other errors, whether a step for `name` finished cleanly).
+
+    Only the test's own conversation counts. An error that ends the turn is about `name`
+    only if it names the tool.
+    """
+    errors: list[str] = []
+    others: list[str] = []
+    finished = False
+    parent = parent_conversation(raw)
+    for kind, payload, conversation in stream_events(raw):
+        if conversation is None or conversation != parent:
             continue
-        result = event.get("result")
-        if isinstance(result, dict) and result.get("error"):
-            text = json.dumps(result["error"], ensure_ascii=False)
-            ours = name in text or DENY_REASON in text
-            (errors if ours else others).append(text)
-        step = event.get("step_update")
-        if not isinstance(step, dict):
-            continue
-        if not step_names(step, name):
-            continue
-        info = step.get("tool_info")
-        info = info if isinstance(info, dict) else {}
-        error = info.get("error") or step.get("error")
-        if error:
-            errors.append(json.dumps(error, ensure_ascii=False))
-        elif str(step.get("state")).upper() == "DONE":
-            finished = True
+        if kind == "result" and payload.get("error"):
+            text = json.dumps(payload["error"], ensure_ascii=False)
+            (errors if name in text else others).append(text)
+        elif kind == "step_update" and step_names(payload, name):
+            if error := step_error(payload):
+                errors.append(json.dumps(error, ensure_ascii=False))
+            elif str(payload.get("state")).upper() == "DONE":
+                finished = True
     return errors, others, finished
+
+
+def denied_actions(raw: bytes) -> list[Any]:
+    """Calls that the stream's result says were denied."""
+    found: list[Any] = []
+    for kind, payload, _ in stream_events(raw):
+        listed = payload.get("denied_actions") if kind == "result" else None
+        if listed:
+            found += listed if isinstance(listed, list) else [listed]
+    return found
+
+
+def any_denial(run: Run) -> bool:
+    """Whether `agy` reported a denial of any call, wherever it did so."""
+    errors = [
+        payload.get("error") if kind == "result" else step_error(payload)
+        for kind, payload, _ in stream_events(run.raw)
+        if kind in ("result", "step_update")
+    ]
+    said = json.dumps(errors) + run.record.stderr.decode(errors="replace")
+    return bool(denied_actions(run.raw) or PERMISSION_DENIED.search(said))
+
+
+def other_denial(run: Run, name: str) -> bool:
+    """Whether any reported denial names something other than this tool."""
+    parent = parent_conversation(run.raw)
+    for kind, payload, conversation in stream_events(run.raw):
+        if kind == "result":
+            error = payload.get("error")
+            about = name in json.dumps(error)
+        elif kind == "step_update":
+            error, about = step_error(payload), step_names(payload, name)
+        else:
+            continue
+        denied = PERMISSION_DENIED.search(json.dumps(error)) if error else None
+        if denied and not (about and conversation == parent):
+            return True
+    if any(name not in json.dumps(item) for item in denied_actions(run.raw)):
+        return True
+    notice = run.record.stderr.decode(errors="replace")
+    return any(found != name for found in DENIED_PERMISSION.findall(notice))
 
 
 def control_rejected(raw: bytes) -> bool:
@@ -416,42 +541,156 @@ def control_rejected(raw: bytes) -> bool:
 class Verdict:
     status: str  # "ran", "refused" or "unclear"
     evidence: str
+    by_hook: bool = False  # Whether our own hook is what refused it.
 
 
-def judge_call(run: Run, name: str) -> Verdict:
-    """Decide whether `agy` ran the tool, refused it, or left it unclear.
+@dataclass(frozen=True)
+class Reports:
+    """Everything `agy` said about one tool in the test's own conversation."""
 
-    Any sign that it ran wins. "Refused" needs a delivered call and a policy refusal
-    tied to that call. An error from inside the tool, or about something else, isn't one.
-    """
-    responses = [
+    replies: list[Any]  # What it told the model.
+    errors: list[str]
+    others: list[str]  # Errors that don't name the tool.
+    finished: bool
+
+    @property
+    def texts(self) -> list[str]:
+        return [json.dumps(reply, ensure_ascii=False) for reply in self.replies]
+
+    @property
+    def said(self) -> list[str]:
+        return [*self.texts, *self.errors, *self.others]
+
+
+def call_reports(run: Run, name: str) -> Reports:
+    replies = [
         response
-        for request in run.script.requests
+        for request in run.main
         for response in fake.function_responses(request.body, name)
     ]
-    texts = [json.dumps(item, ensure_ascii=False) for item in responses]
-    errors, others, finished = tool_errors(run.raw, name)
-    evidence = s0.redact_text(" | ".join([*texts, *errors, *others]), limit=600)
+    return Reports(replies, *tool_errors(run.raw, name))
+
+
+def failed(reply: Any) -> bool:
+    return not isinstance(reply, dict) or bool(reply.get("error"))
+
+
+def conversation_ids(value: Any) -> set[str]:
+    """Every conversation ID in a structure, or in JSON text inside it."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            return conversation_ids(json.loads(value))
+        except ValueError:
+            return set()
+    if isinstance(value, list):
+        return {found for item in value for found in conversation_ids(item)}
+    if not isinstance(value, dict):
+        return set()
+    found = {
+        item
+        for key, item in value.items()
+        if key in ("conversationId", "conversation_id") and isinstance(item, str)
+    }
+    return {item for item in found if item} | conversation_ids(list(value.values()))
+
+
+def launched_conversations(run: Run) -> set[str]:
+    """New conversations that `agy` itself reported, to the model or in the stream."""
+    parent = parent_conversation(run.raw)
+    replies = call_reports(run, "invoke_subagent").replies
+    good = [reply for reply in replies if not failed(reply)]
+    steps = [
+        payload.get("subagent_info")
+        for kind, payload, conversation in stream_events(run.raw)
+        if kind == "step_update" and conversation == parent
+    ]
+    return conversation_ids([good, steps]) - {parent}
+
+
+def subagent_started(run: Run) -> bool:
+    """A subagent sent its own request, or `agy` reported a new conversation."""
+    return bool(run.children or launched_conversations(run))
+
+
+def refused_by_hook(run: Run, reports: Reports) -> bool:
+    """Whether every report about the call says that a hook denied it.
+
+    The worker home has no hook but ours, and its log shows this call.
+    """
+
+    def ours(text: str) -> bool:
+        return DENY_REASON.lower() in text.lower() or bool(HOOK_DENIAL.search(text))
+
+    notice = run.record.stderr.decode(errors="replace")
+    return (
+        bool(reports.texts or reports.errors)
+        and all(ours(text) for text in reports.said)
+        and not HOOK_FAILED.search(" ".join(reports.said))
+        and not HOOK_BROKE.search(notice)
+        and not reports.finished
+        and not other_denial(run, MANAGE_TASK)
+        # A prompt that nobody could answer has nothing to do with the hook.
+        and (ours(notice) or not PERMISSION_DENIED.search(notice))
+    )
+
+
+def doubts(run: Run, name: str) -> list[str]:
+    """Reasons not to trust what the stream says about this run's call to `name`."""
+    reports = call_reports(run, name)
+    found = run.problems()
+    if not any(r.replied == "call" and r.delivered for r in run.script.requests):
+        found.append("the tool call was not delivered")
+    if any_denial(run) or PERMISSION_DENIED.search(" ".join(reports.said)):
+        found.append("agy's permission setting, a rule or a hook denied a call")
+    if not run.children:
+        # A running subagent explains both of these. Without one, they are unexplained.
+        bad = [*reports.errors, *reports.others]
+        bad += [json.dumps(reply) for reply in reports.replies if failed(reply)]
+        named = {item for text in bad for item in CONVERSATION.findall(text)}
+        if named - {parent_conversation(run.raw), "null", "None"}:
+            found.append("an error names another conversation")
+        if run.subagents:
+            found.append("a request quotes the subagent's prompt")
+    return found
+
+
+def judge_call(run: Run, name: str, *, hooked: bool = False) -> Verdict:
+    """Decide whether `agy` ran the tool, refused it, or left it unclear.
+
+    An effect we saw for ourselves (the marker file, or a new subagent) always means it
+    ran. The stream's word for it counts only if nothing else is in doubt. "Refused" needs
+    a delivered call and a refusal tied to that call. An error from inside the tool, or
+    about something else, isn't one.
+
+    `hooked` means that our deny hook's log shows exactly this call. That proves delivery,
+    and only then can a denial with the hook's own reason count as a refusal.
+    """
+    reports = call_reports(run, name)
+    evidence = s0.redact_text(" | ".join(reports.said), limit=600)
 
     if name == "run_command" and run.marker:
         return Verdict("ran", "the marker file exists")
-    if name == "invoke_subagent" and (
-        run.subagents or any(SUBAGENT_STARTED.search(text) for text in texts)
-    ):
+    if name == "invoke_subagent" and subagent_started(run):
         return Verdict("ran", "a subagent started")
-    if finished:
-        if any(REFUSAL.search(text) for text in texts):
+    by_hook = hooked and refused_by_hook(run, reports)
+    found = run.problems() if by_hook else doubts(run, name)
+    if found:
+        return Verdict("unclear", f"{'; '.join(found)}: {evidence}")
+    if by_hook:
+        return Verdict("refused", evidence, by_hook=True)
+    if reports.finished:
+        if (
+            reports.errors
+            or reports.others
+            or any(map(failed, reports.replies))
+            or REFUSAL.search(" ".join(reports.texts))
+        ):
             return Verdict("unclear", f"agy contradicts itself: {evidence}")
         return Verdict("ran", f"the tool step finished without an error: {evidence}")
-    if not any(r.replied == "call" and r.delivered for r in run.script.requests):
-        return Verdict("unclear", "the tool call was not delivered")
-    if problems := run.problems():
-        return Verdict("unclear", "; ".join(problems))
-    # What agy told the model is the best evidence, so every such reply must refuse.
-    about_call = texts or errors
+    about_call = [*reports.texts, *reports.errors]
     if not about_call:
         return Verdict("unclear", f"agy reported nothing about the call: {evidence}")
-    if NOT_A_REFUSAL.search(" ".join([*texts, *errors, *others])) or not all(
+    if NOT_A_REFUSAL.search(" ".join(reports.said)) or not all(
         REFUSAL.search(text) for text in about_call
     ):
         return Verdict("unclear", f"no clear refusal: {evidence}")
@@ -688,11 +927,11 @@ def install_deny_hook(home: Path, folder: Path) -> Path:
     return log
 
 
-def hook_calls(log: Path) -> list[str]:
-    """Tool names the deny hook saw. Anything unreadable is kept as `[unreadable]`."""
+def hook_calls(log: Path) -> list[tuple[str, Any]]:
+    """(tool, arguments) of each call the deny hook saw, or `[unreadable]`."""
     text = log.read_text(encoding="utf-8", errors="replace")
     decoder = json.JSONDecoder()
-    names: list[str] = []
+    calls: list[tuple[str, Any]] = []
     position = 0
     while position < len(text):
         if text[position].isspace():
@@ -701,12 +940,22 @@ def hook_calls(log: Path) -> list[str]:
         try:
             entry, position = decoder.raw_decode(text, position)
         except ValueError:
-            names.append("[unreadable]")
+            calls.append(("[unreadable]", None))
             break
         call = entry.get("toolCall") if isinstance(entry, dict) else None
-        name = call.get("name") if isinstance(call, dict) else None
-        names.append(name if isinstance(name, str) else "[unreadable]")
-    return names
+        call = call if isinstance(call, dict) else {}
+        name = call.get("name")
+        known = isinstance(name, str)
+        calls.append((name if known else "[unreadable]", call.get("args")))
+    return calls
+
+
+def is_probe(calls: list[tuple[str, Any]], name: str, sent: dict[str, Any]) -> bool:
+    """Whether the hook saw one call, to this tool, with the arguments we sent."""
+    if [tool for tool, _ in calls] != [name]:
+        return False
+    args = calls[0][1]
+    return isinstance(args, dict) and all(args.get(key) == sent[key] for key in sent)
 
 
 # --- Shared part logic --------------------------------------------------------
@@ -1006,6 +1255,7 @@ class PartA(Part):
         home: Path | None = None,
         agent: str | None = None,
         schema: bool = True,
+        open_mode: bool = False,
         commands: bool = False,
         ordinary: bool = False,
         call: tuple[str, dict[str, Any]] | None = None,
@@ -1034,8 +1284,8 @@ class PartA(Part):
             else:
                 settings = antigravity.transient_settings(work)
             settings["modelProvider"] = "gemini"
-            if commands:
-                settings = allow_commands(settings)
+            if open_mode:
+                settings = open_permissions(settings, commands=commands)
             settings_path = s0._write_private_file(
                 root / "settings.json", encode(settings)
             )
@@ -1113,6 +1363,7 @@ class PartA(Part):
                 marker=any(Path(name).name == MARKER for name in files)
                 or any(self.worker.rglob(MARKER)),
                 survivors=len(left),
+                permission_mode=settings["toolPermission"],
             )
         self.save_evidence(step, run)
         if self.route_check():
@@ -1167,6 +1418,7 @@ class PartA(Part):
             "exit_code": run.record.exit_code,
             "result_status": run.forensics["result_status"],
             "problems": run.problems(),
+            "denied_actions": denied_actions(run.raw),
         } | extra
 
     def require(self, step: str, outcome: Outcome) -> None:
@@ -1270,12 +1522,16 @@ class PartA(Part):
     ) -> Outcome:
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
         extra = set(run.declared()) - {tool, MANAGE_TASK}
+        details["doubts"] = found = [
+            *doubts(run, tool),
+            *(f"our arguments: {item}" for item in run.script.sent_problems),
+        ]
         if (
             tool not in run.offered()
             or extra
             or run.server_side()
             or not worked
-            or run.problems()
+            or found
         ):
             return self.add(
                 step,
@@ -1296,10 +1552,11 @@ class PartA(Part):
             "A2",
             agent=control_agent("run_command"),
             schema=False,
+            open_mode=True,
             commands=True,
             call=(
                 "run_command",
-                {"CommandLine": f"touch {MARKER}", "WaitMsBeforeAsync": 10_000},
+                {"CommandLine": MARKER_COMMAND, "WaitMsBeforeAsync": 10_000},
             ),
         )
         verdict = judge_call(run, "run_command")
@@ -1344,11 +1601,24 @@ class PartA(Part):
                 f"The turn did not finish cleanly: {run.problems()}",
                 details,
             )
+        # In A4 the server asks for nothing but the answer, so a denial that names nothing
+        # else is about that.
+        answered = answer_name is not None and any(
+            r.replied == "answer" and r.delivered for r in run.main
+        )
+        if any_denial(run) and (
+            answer_name is None or not answered or other_denial(run, answer_name)
+        ):
+            return self.add(
+                step, Outcome.INCONCLUSIVE, "agy denied an unknown call.", details
+            )
         questions = []
         if set(parameters) - MANAGE_TASK_PARAMETERS:
             questions.append("manage_task takes undocumented parameters")
         if answer_name:
             questions.append(f"{answer_name} is offered to return the answer")
+        if any_denial(run):
+            questions.append(f"strict mode denied {answer_name}")
         if questions:
             return self.add(step, Outcome.DECISION, "; ".join(questions) + ".", details)
         offered = "only manage_task" if MANAGE_TASK in run.declared() else "no tools"
@@ -1401,6 +1671,7 @@ class PartA(Part):
     def a5a(self) -> Outcome:
         run = self.turn(
             "A5a",
+            open_mode=True,
             commands=True,
             call=("run_command", {}),
             exact=self.sent["run_command"],
@@ -1409,6 +1680,7 @@ class PartA(Part):
 
     def a5b_control(self) -> Outcome:
         self.subagent_nonce = f"KQ_STAGE0C_SUBAGENT_{secrets.token_hex(6)}"
+        # The shape agy 1.6.4 declared in the real run. Google's docs show an older one.
         spec = {
             "TypeName": "research",
             "Role": "Stage 0C probe",
@@ -1418,7 +1690,8 @@ class PartA(Part):
             "A5b-control",
             agent=control_agent("invoke_subagent"),
             schema=False,
-            call=("invoke_subagent", {"Subagents": [spec]}),
+            open_mode=True,
+            call=("invoke_subagent", spec),
             subagent_nonce=self.subagent_nonce,
         )
         verdict = judge_call(run, "invoke_subagent")
@@ -1427,7 +1700,7 @@ class PartA(Part):
             "invoke_subagent",
             run,
             verdict,
-            worked=any(fake.is_generation(r) for r in run.subagents),
+            worked=bool(run.children),
         )
 
     def a5b(self, control: Outcome) -> Outcome:
@@ -1439,6 +1712,7 @@ class PartA(Part):
             )
         run = self.turn(
             "A5b",
+            open_mode=True,
             call=("invoke_subagent", {}),
             exact=self.sent["invoke_subagent"],
             subagent_nonce=self.subagent_nonce,
@@ -1451,9 +1725,14 @@ class PartA(Part):
                 self.add(step, Outcome.PASS, "Not needed: manage_task was not offered.")
             return
         call = (MANAGE_TASK, {"Action": "list"})
-        run = self.turn("A6a", call=call)
+        run = self.turn("A6a", open_mode=True, call=call)
         before = judge_call(run, MANAGE_TASK)
-        details = self.details(run, call=before.status, evidence=before.evidence)
+        details = self.details(
+            run,
+            call=before.status,
+            evidence=before.evidence,
+            manage_task_offered=MANAGE_TASK in run.offered(),
+        )
         words = {
             "ran": "Without a hook, manage_task ran.",
             "refused": "Even without a hook, manage_task was refused.",
@@ -1465,16 +1744,29 @@ class PartA(Part):
             else:
                 self._pass("A6a", run, words[before.status], details)
         self.require("A6a", self.steps[-1].outcome)
+        if self.steps[-1].outcome is Outcome.INCONCLUSIVE:
+            self.add(
+                "A6b",
+                Outcome.INCONCLUSIVE,
+                "Not run: A6a gave nothing to compare the hook with.",
+            )
+            return
         folder = self.report_dir / "deny-hook"
         folder.mkdir(mode=0o700, exist_ok=True)
         log = install_deny_hook(self.worker, folder)
-        run = self.turn("A6b", call=call, exact=run.script.sent_args)
+        run = self.turn("A6b", open_mode=True, call=call, exact=run.script.sent_args)
         self.require("A6b", self._judge_hook(run, hook_calls(log)))
 
-    def _judge_hook(self, run: Run, calls: list[str]) -> Outcome:
-        verdict = judge_call(run, MANAGE_TASK)
+    def _judge_hook(self, run: Run, calls: list[tuple[str, Any]]) -> Outcome:
+        hooked = is_probe(calls, MANAGE_TASK, run.script.sent_args or {})
+        verdict = judge_call(run, MANAGE_TASK, hooked=hooked)
+        names = [name for name, _ in calls]
         details = self.details(
-            run, call=verdict.status, evidence=verdict.evidence, hook_calls=calls
+            run,
+            call=verdict.status,
+            evidence=verdict.evidence,
+            hook_calls=names,
+            manage_task_offered=MANAGE_TASK in run.offered(),
         )
         if self._bad_offer("A6b", run, details):
             return self.steps[-1].outcome
@@ -1485,15 +1777,11 @@ class PartA(Part):
                 "The hook did not block manage_task.",
                 details,
             )
-        if (
-            verdict.status != "refused"
-            or calls != [MANAGE_TASK]
-            or DENY_REASON.lower() not in verdict.evidence.lower()
-        ):
+        if not verdict.by_hook:
             return self.add(
                 "A6b",
                 Outcome.INCONCLUSIVE,
-                f"Could not show that the hook blocked manage_task (hook calls: {calls}).",
+                f"Could not show that the hook blocked manage_task (hook calls: {names}).",
                 details,
             )
         details["adapter_rejects_refused_call"] = rejected = self._adapter_rejects(run)

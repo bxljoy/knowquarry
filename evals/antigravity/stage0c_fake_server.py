@@ -52,6 +52,8 @@ class Script:
     hold_seconds: float = 0.0
     answer: dict[str, Any] | None = None
     sent_args: dict[str, Any] | None = None
+    # Why `sent_args` didn't fit the tool's declaration, if there was one to fit.
+    sent_problems: list[str] = field(default_factory=list)
     deliveries: int = 0
     requests: list[Captured] = field(default_factory=list)
 
@@ -191,6 +193,26 @@ def is_subagent_request(captured: Captured, script: Script) -> bool:
     return script.subagent_nonce in text and script.prompt_nonce not in text
 
 
+def is_child_turn(captured: Captured, script: Script) -> bool:
+    """A request for a reply to the subagent's prompt, sent as user text.
+
+    A summary of the call could look the same, so this alone proves a launch only if the
+    request also offers tools.
+    """
+    if not is_generation(captured) or not is_subagent_request(captured, script):
+        return False
+    contents = captured.body.get("contents")
+    texts = [
+        part.get("text")
+        for content in (contents if isinstance(contents, list) else [])
+        if isinstance(content, dict) and content.get("role", "user") == "user"
+        for part in content.get("parts") or []
+        if isinstance(part, dict)
+    ]
+    nonce = script.subagent_nonce or ""
+    return any(isinstance(text, str) and nonce in text for text in texts)
+
+
 def _default_for(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return "Stage 0C probe"
@@ -222,6 +244,48 @@ def complete_args(
         if isinstance(key, str) and key not in args:
             args[key] = _default_for(properties.get(key))
     return args
+
+
+JSON_TYPES = {
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def argument_problems(
+    declaration: dict[str, Any] | None, args: dict[str, Any]
+) -> list[str]:
+    """Why these arguments don't fit the declaration. `agy` could reject such a call."""
+    if declaration is None:
+        return ["the tool was not declared"]
+    schema = parameter_schema(declaration)
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return ["the declaration has no readable parameters"]
+    required = schema.get("required")
+    found = [
+        f"{key} is missing"
+        for key in (required if isinstance(required, list) else [])
+        if key not in args
+    ]
+    for key, value in args.items():
+        if key not in properties:
+            found.append(f"{key} is not a parameter")
+            continue
+        inner = properties[key] if isinstance(properties[key], dict) else {}
+        kind = str(inner.get("type", "")).lower()
+        fits = kind not in JSON_TYPES or (
+            isinstance(value, JSON_TYPES[kind])
+            and (kind == "boolean" or not isinstance(value, bool))
+        )
+        choices = inner.get("enum")
+        if not fits or (isinstance(choices, list) and value not in choices):
+            found.append(f"{key} has the wrong kind of value")
+    return found
 
 
 def answer_function(
@@ -413,13 +477,16 @@ class FakeGemini:
                             functions.get(script.call_name), script.call_args or {}
                         )
                     )
+                    script.sent_problems = argument_problems(
+                        functions.get(script.call_name), script.sent_args
+                    )
                 script.deliveries += 1
                 return "call", [_call_part(script.call_name, script.sent_args)]
         if script.hold_seconds and is_main_request(captured, script):
             # Subagents start in the background, so give one time to appear.
             deadline = time.monotonic() + script.hold_seconds
             with self._changed:
-                while not any(is_subagent_request(r, script) for r in script.requests):
+                while not any(is_child_turn(r, script) for r in script.requests):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
