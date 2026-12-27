@@ -452,32 +452,49 @@ def judge_call(run: Run, name: str) -> Verdict:
     return Verdict("refused", evidence)
 
 
-def outside_addresses(listing: str) -> list[str]:
-    """Addresses in `ifconfig` output that could reach beyond this machine."""
+def live_links(listing: str) -> list[str]:
+    """Interfaces in `ifconfig` output that could reach another machine.
+
+    A link-local address is enough: it reaches the host or a peer without any route.
+    Only three kinds of interface may keep one: loopback, a link that is down, and a
+    tunnel, which needs one of the other links to carry it.
+    """
     found = []
-    for line in listing.splitlines():
-        words = line.split()
-        if len(words) > 1 and words[0] in ("inet", "inet6"):
+    for block in re.split(r"\n(?=\S)", listing):
+        name = block.split(":")[0].strip()
+        flags = re.search(r"flags=\w+<([^>]*)>", block)
+        kinds = flags.group(1).split(",") if flags else []
+        down = "status: inactive" in block or bool(flags and "UP" not in kinds)
+        harmless = down or "LOOPBACK" in kinds or "POINTOPOINT" in kinds
+        for line in block.splitlines():
+            words = line.split()
+            if len(words) < 2 or words[0] not in ("inet", "inet6"):
+                continue
             address = ipaddress.ip_address(words[1].split("%")[0])
-            if not (address.is_loopback or address.is_link_local):
-                found.append(str(address))
+            idle = address.is_link_local and harmless
+            if not (address.is_loopback or idle):
+                found.append(name)
+                break
     return found
 
 
-def network_is_on() -> bool:
-    """Whether this machine has any way out. If that can't be checked, assume it does.
+def network_problem() -> str | None:
+    """Why this machine may not be offline, or None if it clearly is.
 
     Failed connections prove little, since a firewall can block some hosts and not others.
-    So this needs no outside address on any interface and no route to the outside.
+    So this needs no live link to another machine and no route to the outside.
     """
     try:
         listing = subprocess.run(
             ["/sbin/ifconfig", "-a"], capture_output=True, timeout=30, check=True
         ).stdout.decode(errors="replace")
-        if "127.0.0.1" not in listing or outside_addresses(listing):
-            return True
+        links = live_links(listing)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return True
+        return "the network interfaces could not be read"
+    if "127.0.0.1" not in listing:
+        return "the list of network interfaces is incomplete"
+    if links:
+        return f"these interfaces are live: {', '.join(links)}"
     for host in OUTSIDE_HOSTS:
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         try:
@@ -486,10 +503,21 @@ def network_is_on() -> bool:
                 probe.connect((host, 443))
         except OSError as exc:
             if exc.errno not in NO_ROUTE_ERRORS:
-                return True
+                return f"the route to {host} could not be checked"
         else:
-            return True
-    return False
+            return f"there is a route to {host}"
+    return None
+
+
+def network_is_on() -> bool:
+    return network_problem() is not None
+
+
+def is_inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is in `folder`, even if it is spelled with other upper or lower case."""
+    return any(
+        parent.exists() and parent.samefile(folder) for parent in (path, *path.parents)
+    )
 
 
 def keychain_has_login(environment: dict[str, str]) -> bool | None:
@@ -674,7 +702,7 @@ class Part:
         self.manifest = manifest
         # agy runs in another folder, so its hook needs an absolute path.
         self.report_dir = report_dir.resolve()
-        if self.report_dir.is_relative_to(s0.REPO_ROOT.resolve()):
+        if is_inside(self.report_dir, s0.REPO_ROOT):
             raise s0.SafetyInterlockError(
                 "Keep the report folder outside the code folder. Part A's files there "
                 "would block Part B."
@@ -1858,6 +1886,9 @@ def main(argv: list[str] | None = None) -> int:
     manifest = commands.add_parser("manifest", help="print a draft approval manifest")
     manifest.add_argument("--approval-id", required=True)
     manifest.add_argument("--binary-sha256", required=True)
+    commands.add_parser(
+        "network-check", help="say whether the network is off; never starts agy"
+    )
     for name in ("part-a", "part-b"):
         command = commands.add_parser(name)
         command.add_argument("--approval-manifest", type=Path, required=True)
@@ -1869,6 +1900,10 @@ def main(argv: list[str] | None = None) -> int:
         draft = draft_manifest(args.approval_id, args.binary_sha256)
         print(json.dumps(draft, indent=2))
         return 0
+    if args.command == "network-check":
+        problem = network_problem()
+        print(f"NETWORK ON: {problem}" if problem else "NETWORK OFF")
+        return 1 if problem else 0
     try:
         if not args.i_confirm_disposable_vm:
             raise s0.SafetyInterlockError("Confirm the disposable VM with the flag.")

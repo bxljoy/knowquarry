@@ -697,27 +697,47 @@ def test_the_network_coming_on_during_a_turn_stops_the_run(lab):
 
 
 LOOPBACK = (
-    "lo0: flags\n\tinet 127.0.0.1 netmask 0xff000000\n\tinet6 ::1 prefixlen 128\n"
+    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
+    "\tinet 127.0.0.1 netmask 0xff000000\n\tinet6 ::1 prefixlen 128\n"
+    "\tinet6 fe80::1%lo0 prefixlen 64 scopeid 0x1\n"
 )
-LINK_LOCAL = "en0: flags\n\tinet6 fe80::1%en0 prefixlen 64 scopeid 0x4\n"
+
+
+def link(name="en0", flags="UP,BROADCAST,RUNNING", address="", status="active"):
+    lines = [f"{name}: flags=8863<{flags}> mtu 1500", "\tether 0:0:0:0:0:0"]
+    lines += [f"\t{address}"] if address else []
+    lines += [f"\tstatus: {status}"] if status else []
+    return "\n".join(lines) + "\n"
+
+
+LINK_LOCAL = "inet6 fe80::2%en0 prefixlen 64 scopeid 0x4"
+TUNNEL = "UP,POINTOPOINT,RUNNING"
+NO_ROUTE = C.errno.ENETUNREACH
 
 
 @pytest.mark.parametrize(
     ("listing", "route", "on"),
     [
-        (LOOPBACK, C.errno.ENETUNREACH, False),
-        (LOOPBACK + LINK_LOCAL, C.errno.EHOSTUNREACH, False),
-        # An address or a route is enough, even if a firewall blocks the usual hosts.
-        (LOOPBACK + "en0:\n\tinet 192.168.64.2 netmask x\n", C.errno.ENETUNREACH, True),
-        (LOOPBACK + "en0:\n\tinet6 fd00::2 prefixlen 64\n", C.errno.ENETUNREACH, True),
+        (LOOPBACK, NO_ROUTE, False),
+        (LOOPBACK + link(), C.errno.EHOSTUNREACH, False),
+        (LOOPBACK + link(address=LINK_LOCAL, status="inactive"), NO_ROUTE, False),
+        (LOOPBACK + link(flags="BROADCAST", address=LINK_LOCAL), NO_ROUTE, False),
+        (LOOPBACK + link("utun0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, False),
+        # A live link reaches the host or a peer without any route to the outside.
+        (LOOPBACK + link(address=LINK_LOCAL), NO_ROUTE, True),
+        (LOOPBACK + link(address=LINK_LOCAL, status=""), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet 169.254.3.4 netmask x"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet 192.168.64.2 netmask x"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet6 fd00::2 prefixlen 64"), NO_ROUTE, True),
+        (LOOPBACK + link("utun0", TUNNEL, "inet 10.0.0.2", ""), NO_ROUTE, True),
         (LOOPBACK, None, True),
         (LOOPBACK, C.errno.EPERM, True),
-        ("", C.errno.ENETUNREACH, True),
-        (LOOPBACK + "en0:\n\tinet nonsense\n", C.errno.ENETUNREACH, True),
-        (None, C.errno.ENETUNREACH, True),
+        ("", NO_ROUTE, True),
+        (LOOPBACK + link(address="inet nonsense"), NO_ROUTE, True),
+        (None, NO_ROUTE, True),
     ],
 )
-def test_the_network_check(monkeypatch, listing, route, on):
+def test_the_network_check(monkeypatch, capsys, listing, route, on):
     def ifconfig(command, **_):
         if listing is None:
             raise C.subprocess.CalledProcessError(1, command)
@@ -740,6 +760,8 @@ def test_the_network_check(monkeypatch, listing, route, on):
     monkeypatch.setattr(C.subprocess, "run", ifconfig)
     monkeypatch.setattr(C.socket, "socket", Probe)
     assert C.network_is_on() is on
+    assert C.main(["network-check"]) == int(on)
+    assert capsys.readouterr().out.startswith("NETWORK ON" if on else "NETWORK OFF")
 
 
 def test_the_hook_works_with_awkward_and_relative_report_folders(
@@ -761,6 +783,21 @@ def test_a_report_folder_inside_the_code_folder_is_refused(lab, monkeypatch, fol
     with pytest.raises(S0.SafetyInterlockError, match="outside the code folder"):
         lab.part_a()
     assert not Path("reports").exists()
+
+
+def test_a_report_folder_with_other_letter_case_is_refused(lab, tmp_path, monkeypatch):
+    repo = tmp_path / "CodeFolder"
+    repo.mkdir()
+    alias = tmp_path / "codefolder"
+    if not alias.exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    monkeypatch.setattr(S0, "REPO_ROOT", repo)
+    # The manifest check would otherwise refuse the changed code folder first.
+    monkeypatch.setattr(C, "verify_manifest", lambda *_, **__: None)
+    lab.reports = alias / "new" / "reports"
+    with pytest.raises(S0.SafetyInterlockError, match="outside the code folder"):
+        lab.part_a()
+    assert not list(repo.iterdir())
 
 
 @pytest.mark.parametrize("which", ["part_a", "part_b"])
