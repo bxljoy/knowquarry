@@ -193,6 +193,26 @@ def is_subagent_request(captured: Captured, script: Script) -> bool:
     return script.subagent_nonce in text and script.prompt_nonce not in text
 
 
+def is_child_launch(captured: Captured, script: Script) -> bool:
+    """A subagent's own turn: its prompt as user text, with tools, asking for a reply.
+
+    Other requests can quote that prompt, such as a token count or a summary of the call.
+    """
+    if not is_generation(captured) or not is_subagent_request(captured, script):
+        return False
+    contents = captured.body.get("contents")
+    texts = [
+        part.get("text")
+        for content in (contents if isinstance(contents, list) else [])
+        if isinstance(content, dict) and content.get("role", "user") == "user"
+        for part in content.get("parts") or []
+        if isinstance(part, dict)
+    ]
+    nonce = script.subagent_nonce or ""
+    asked = any(isinstance(text, str) and nonce in text for text in texts)
+    return asked and bool(declared_functions(captured.body))
+
+
 def _default_for(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return "Stage 0C probe"
@@ -466,7 +486,7 @@ class FakeGemini:
             # Subagents start in the background, so give one time to appear.
             deadline = time.monotonic() + script.hold_seconds
             with self._changed:
-                while not any(is_subagent_request(r, script) for r in script.requests):
+                while not any(is_child_launch(r, script) for r in script.requests):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
