@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -330,6 +331,8 @@ if state["left_running"]:
     child = subprocess.Popen(state["left_running"], stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     (here / "child.pid").write_text(str(child.pid))
+if state["blank_lines"]:
+    print()
 result()
 '''
 
@@ -363,6 +366,7 @@ DEFAULTS = {
     "status_unknown_exit": 0,
     "status_unknown_text": "temporary problem",
     "count_only": False,
+    "blank_lines": False,
     "startup_error": 'stream input message event "control_request" is not supported yet',
     "startup_exit": 2,
     "slow_mcp": False,
@@ -644,6 +648,7 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a6", {"extra_tools": ["view_file"]}, "FAIL"),
         ("a6", {"late_tools": ["view_file"]}, "FAIL"),
         ("a6", {"server_tools": ["googleSearch"]}, "FAIL"),
+        ("a6", {"blank_lines": True}, "PASS"),
         ("a6", {"hook_ignored": True}, "DECISION"),
         ("a6", {"hook_fails_open": True}, "DECISION"),
         ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
@@ -683,6 +688,205 @@ def test_part_a_needs_clear_proof_of_being_signed_out(lab, state, keychain):
     report = lab.part_a(**options).run()
     assert outcomes(report)["A0"] == "INCONCLUSIVE"
     assert not lab.calls("turn")
+
+
+def test_the_network_coming_on_during_a_turn_stops_the_run(lab):
+    checks = iter([False, True])
+    part = lab.part_a(route_check=lambda: next(checks))
+    with pytest.raises(C.Stop, match="came on during A3"):
+        one(lab, "a3", part=part)
+
+
+LOOPBACK = (
+    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
+    "\tinet 127.0.0.1 netmask 0xff000000\n\tinet6 ::1 prefixlen 128\n"
+    "\tinet6 fe80::1%lo0 prefixlen 64 scopeid 0x1\n"
+)
+
+
+def link(name="en0", flags="UP,BROADCAST,RUNNING", address="", status="active"):
+    lines = [f"{name}: flags=8863<{flags}> mtu 1500", "\tether 0:0:0:0:0:0"]
+    lines += [f"\t{address}"] if address else []
+    lines += [f"\tstatus: {status}"] if status else []
+    return "\n".join(lines) + "\n"
+
+
+LINK_LOCAL = "inet6 fe80::2%en0 prefixlen 64 scopeid 0x4"
+TUNNEL = "UP,POINTOPOINT,RUNNING"
+NO_ROUTE = C.errno.ENETUNREACH
+
+
+@pytest.mark.parametrize(
+    ("listing", "route", "on"),
+    [
+        (LOOPBACK, NO_ROUTE, False),
+        (LOOPBACK + link(), C.errno.EHOSTUNREACH, False),
+        (LOOPBACK + link(address=LINK_LOCAL, status="inactive"), NO_ROUTE, False),
+        (LOOPBACK + link(flags="BROADCAST", address=LINK_LOCAL), NO_ROUTE, False),
+        (LOOPBACK + link("utun0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, False),
+        (LOOPBACK + link("ppp0", "POINTOPOINT", LINK_LOCAL, ""), NO_ROUTE, False),
+        # PPP reaches its peer directly, unlike a tunnel.
+        (LOOPBACK + link("ppp0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
+        (LOOPBACK + link("ipsec0", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
+        (LOOPBACK + link("utunnel", TUNNEL, LINK_LOCAL, ""), NO_ROUTE, True),
+        # A live link reaches the host or a peer without any route to the outside.
+        (LOOPBACK + link(address=LINK_LOCAL), NO_ROUTE, True),
+        (LOOPBACK + link(address=LINK_LOCAL, status=""), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet 169.254.3.4 netmask x"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet 192.168.64.2 netmask x"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet6 fd00::2 prefixlen 64"), NO_ROUTE, True),
+        (LOOPBACK + link("utun0", TUNNEL, "inet 10.0.0.2", ""), NO_ROUTE, True),
+        (LOOPBACK, None, True),
+        (LOOPBACK, C.errno.EPERM, True),
+        ("", NO_ROUTE, True),
+        (LOOPBACK.replace(" mtu", " metric 10 mtu") + link(), NO_ROUTE, False),
+        (LOOPBACK + "en0: flags=8863<UP> metric 10\n", NO_ROUTE, False),
+        (LOOPBACK + "stf0: flags=0<> mtu 1280\n", NO_ROUTE, False),
+        # Anything unreadable or incomplete counts as "on".
+        (LOOPBACK + "en0: flags=8863<UP> mtu 1500garbled\n", NO_ROUTE, True),
+        (LOOPBACK + "en0: flags=8863<UP> metric x mtu 1500\n", NO_ROUTE, True),
+        (LOOPBACK + link(address="inet nonsense"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet6"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet7 fe80::1"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet fe80::1", status="inactive"), NO_ROUTE, True),
+        (LOOPBACK + "en0: flags=88", NO_ROUTE, True),
+        (LOOPBACK + "en0:\n", NO_ROUTE, True),
+        (LOOPBACK.rstrip("\n"), NO_ROUTE, True),
+        (link(address="inet6 ::1 prefixlen 128"), NO_ROUTE, True),
+        (link(address="inet 127.0.0.1 netmask x"), NO_ROUTE, True),
+        ("127.0.0.1\n", NO_ROUTE, True),
+        (LOOPBACK + "\tnote \udcff\n", NO_ROUTE, True),
+        (None, NO_ROUTE, True),
+    ],
+)
+def test_the_network_check(monkeypatch, capsys, listing, route, on):
+    def ifconfig(command, **_):
+        if listing is None:
+            raise C.subprocess.CalledProcessError(1, command)
+        output = listing.encode(errors="surrogateescape")
+        return C.subprocess.CompletedProcess(command, 0, stdout=output)
+
+    class Probe:
+        def __init__(self, _family, kind):
+            assert kind == C.socket.SOCK_DGRAM
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def connect(self, _address):
+            if route is not None:
+                raise OSError(route, "no route")
+
+    monkeypatch.setattr(C.subprocess, "run", ifconfig)
+    monkeypatch.setattr(C.socket, "socket", Probe)
+    monkeypatch.setattr(C, "raw_frames_allowed", lambda: False)
+    assert C.network_is_on() is on
+    assert C.main(["network-check"]) == int(on)
+    assert capsys.readouterr().out.startswith("NETWORK ON" if on else "NETWORK OFF")
+
+
+@pytest.mark.parametrize("warning", [b"", b"ifconfig: an address was left out\n"])
+def test_an_ifconfig_warning_counts_as_online(monkeypatch, warning):
+    # An empty stderr is the control: the same list is then offline.
+    monkeypatch.setattr(
+        C.subprocess,
+        "run",
+        lambda command, **_: C.subprocess.CompletedProcess(
+            command, 0, stdout=(LOOPBACK + link()).encode(), stderr=warning
+        ),
+    )
+    monkeypatch.setattr(C, "raw_frames_allowed", lambda: False)
+    monkeypatch.setattr(C, "OUTSIDE_HOSTS", ())
+    assert C.network_is_on() is bool(warning)
+
+
+@pytest.mark.parametrize(
+    ("mode", "user", "allowed"),
+    [(0o000, 501, False), (0o200, 501, True), (0o400, 501, True), (0o000, 0, True)],
+)
+def test_raw_frame_access_counts_as_online(tmp_path, monkeypatch, mode, user, allowed):
+    if os.geteuid() == 0:
+        pytest.skip("root can open everything")
+    (tmp_path / "bpf0").touch(mode=0o000)
+    (tmp_path / "bpf1").touch()
+    (tmp_path / "bpf1").chmod(mode)
+    monkeypatch.setattr(C, "BPF_DEVICES", str(tmp_path / "bpf*"))
+    monkeypatch.setattr(C.os, "geteuid", lambda: user)
+    assert C.raw_frames_allowed() is allowed
+    monkeypatch.setattr(C, "live_links", lambda _: [])
+    monkeypatch.setattr(C, "OUTSIDE_HOSTS", ())
+    monkeypatch.setattr(
+        C.subprocess,
+        "run",
+        lambda command, **_: C.subprocess.CompletedProcess(command, 0, stdout=b""),
+    )
+    assert C.network_is_on() is allowed
+
+
+def test_part_a_needs_the_network_cut_from_the_host(lab, tmp_path, capsys):
+    command = [
+        "part-a",
+        f"--approval-manifest={tmp_path / 'missing.json'}",
+        f"--canary-dir={lab.canary.canary_dir}",
+        f"--report-dir={lab.reports}",
+        "--i-confirm-disposable-vm",
+    ]
+    assert C.main(command) == 3
+    assert "from the host" in capsys.readouterr().err
+    # With the flag, it gets as far as reading the manifest.
+    assert C.main([*command, "--i-confirm-host-cut-network"]) == 3
+    assert "from the host" not in capsys.readouterr().err
+
+
+def test_the_hook_works_with_awkward_and_relative_report_folders(
+    lab, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    lab.reports = Path("it's my folder")
+    steps = one(lab, "a6").steps
+    assert [(s.step, s.outcome.value) for s in steps] == [
+        ("A6a", "PASS"),
+        ("A6b", "PASS"),
+    ]
+
+
+@pytest.mark.parametrize("folder", [".", "reports", "private/reports"])
+def test_a_report_folder_inside_the_code_folder_is_refused(lab, monkeypatch, folder):
+    monkeypatch.chdir(S0.REPO_ROOT)
+    lab.reports = Path(folder)
+    with pytest.raises(S0.SafetyInterlockError, match="outside the code folder"):
+        lab.part_a()
+    assert not Path("reports").exists()
+
+
+def test_a_report_folder_with_other_letter_case_is_refused(lab, tmp_path, monkeypatch):
+    repo = tmp_path / "CodeFolder"
+    repo.mkdir()
+    alias = tmp_path / "codefolder"
+    if not alias.exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    monkeypatch.setattr(S0, "REPO_ROOT", repo)
+    # The manifest check would otherwise refuse the changed code folder first.
+    monkeypatch.setattr(C, "verify_manifest", lambda *_, **__: None)
+    lab.reports = alias / "new" / "reports"
+    with pytest.raises(S0.SafetyInterlockError, match="outside the code folder"):
+        lab.part_a()
+    assert not list(repo.iterdir())
+
+
+@pytest.mark.parametrize("which", ["part_a", "part_b"])
+def test_canaries_removed_before_the_lock_are_noticed(lab, which):
+    lab.pass_part_a()
+    part = getattr(lab, which)()
+    S0.cleanup_canaries(lab.canary.canary_dir)
+    with pytest.raises(S0.SafetyInterlockError):
+        part.run()
+    # Nothing started, so the one attempt isn't used up.
+    assert not list(lab.reports.glob("*.attempt"))
+    assert not any(lab.calls(kind) for kind in ("version", "status", "turn"))
 
 
 def test_an_old_marker_does_not_count_against_a_refusal(lab, monkeypatch):

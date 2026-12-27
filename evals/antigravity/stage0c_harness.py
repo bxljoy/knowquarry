@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
+import glob
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -58,10 +62,17 @@ ROUTE_VARIABLES = ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL")
 ANSWER = {"schema_version": 1, "source_id": "stage0c", "items": []}
 DENY_REASON = "Tools are disabled."
 DENY_REPLY = json.dumps({"decision": "deny", "reason": DENY_REASON})
-OUTSIDE_ADDRESSES = (
-    ("1.1.1.1", 443),
-    ("8.8.8.8", 53),
-    ("2606:4700:4700::1111", 443),
+OUTSIDE_HOSTS = ("1.1.1.1", "8.8.8.8", "142.250.0.1", "2606:4700:4700::1111")
+BPF_DEVICES = "/dev/bpf*"
+# macOS leaves out the metric when it is 0, and the MTU when it can't be read.
+IFCONFIG_HEADER = (
+    r"([\w.-]+): flags=[0-9a-f]+<([\w,]*)>(?: metric \d+)?(?: mtu \d+)?\s*"
+)
+NO_ROUTE_ERRORS = (
+    errno.ENETUNREACH,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.EADDRNOTAVAIL,
 )
 
 # Words that show a call was turned away before the tool ran.
@@ -447,15 +458,105 @@ def judge_call(run: Run, name: str) -> Verdict:
     return Verdict("refused", evidence)
 
 
-def outside_route_works() -> bool:
-    """Whether anything beyond this machine answers."""
-    for host, port in OUTSIDE_ADDRESSES:
+def live_links(listing: str) -> list[str]:
+    """Interfaces in `ifconfig` output that could reach another machine.
+
+    A link-local address is enough: it reaches the host or a peer without any route.
+    Only three kinds of interface may keep one: loopback, a link that is down, and a
+    `utun` tunnel. macOS creates those by itself, and they only pass packets to a local
+    program, which needs one of the other links to send them on. Other point-to-point
+    links, such as PPP, can reach their peer directly.
+
+    A live link with no address isn't listed. Only raw frames could use one, and
+    `network_problem` checks for that separately.
+
+    Raises ValueError for anything it can't read in full, or if loopback is missing.
+    """
+    found = []
+    loopback = False
+    if not listing.endswith("\n"):
+        raise ValueError("the output is cut off")
+    for block in re.split(r"\n(?=\S)", listing):
+        header = re.fullmatch(IFCONFIG_HEADER, block.split("\n")[0])
+        if header is None:
+            raise ValueError("an interface could not be read")
+        name, kinds = header.group(1), header.group(2).split(",")
+        down = "UP" not in kinds or "\tstatus: inactive\n" in block + "\n"
+        harmless = down or "LOOPBACK" in kinds or re.fullmatch(r"utun\d+", name)
+        for line in block.splitlines():
+            words = line.split()
+            if not words or not words[0].startswith("inet"):
+                continue
+            if len(words) < 2:
+                raise ValueError("an address is missing")
+            kind = {"inet": ipaddress.IPv4Address, "inet6": ipaddress.IPv6Address}
+            if words[0] not in kind:
+                raise ValueError("an address could not be read")
+            address = kind[words[0]](words[1].split("%")[0])
+            loopback |= "LOOPBACK" in kinds and str(address) == "127.0.0.1"
+            idle = address.is_link_local and harmless
+            if not (address.is_loopback or idle):
+                found.append(name)
+                break
+    if not loopback:
+        raise ValueError("loopback is missing")
+    return found
+
+
+def raw_frames_allowed() -> bool:
+    """Whether this user could send raw frames, which need no address or route."""
+    return os.geteuid() == 0 or any(
+        os.access(device, os.R_OK) or os.access(device, os.W_OK)
+        for device in glob.glob(BPF_DEVICES)
+    )
+
+
+def network_problem() -> str | None:
+    """Why this machine may not be offline, or None if it clearly is.
+
+    Failed connections prove little, since a firewall can block some hosts and not others.
+    So this needs no live link to another machine and no route to the outside.
+
+    This can't see a link that comes up and goes down again between two checks. The real
+    barrier is outside the VM: its network card must lead nowhere for all of Part A.
+    """
+    try:
+        result = subprocess.run(
+            ["/sbin/ifconfig", "-a"], capture_output=True, timeout=30, check=True
+        )
+        if result.stderr:
+            # ifconfig can warn, leave out an address and still exit with 0.
+            return "ifconfig gave a warning, so its list may be incomplete"
+        links = live_links(result.stdout.decode())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "the network interfaces could not be read"
+    if raw_frames_allowed():
+        return "this user could send raw network frames"
+    if links:
+        return f"these interfaces are live: {', '.join(links)}"
+    for host in OUTSIDE_HOSTS:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
         try:
-            with socket.create_connection((host, port), timeout=2):
-                return True
-        except OSError:
-            continue
-    return False
+            # Connecting a UDP socket only looks up the route. It sends nothing.
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.connect((host, 443))
+        except OSError as exc:
+            if exc.errno not in NO_ROUTE_ERRORS:
+                return f"the route to {host} could not be checked"
+        else:
+            return f"there is a route to {host}"
+    return None
+
+
+def network_is_on() -> bool:
+    return network_problem() is not None
+
+
+def is_inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is in `folder`, even if it is spelled with other upper or lower case."""
+    return any(
+        parent.exists() and parent.samefile(folder) for parent in (path, *path.parents)
+    )
 
 
 def keychain_has_login(environment: dict[str, str]) -> bool | None:
@@ -567,13 +668,17 @@ def install_deny_hook(home: Path, folder: Path) -> Path:
         script,
         (
             "#!/bin/sh\n"
-            f"{{ /bin/cat; printf '\\n'; }} >> '{log}' 2>/dev/null\n"
-            f"printf '%s\\n' '{DENY_REPLY}'\n"
+            f"{{ /bin/cat; printf '\\n'; }} >> {shlex.quote(str(log))} 2>/dev/null\n"
+            f"printf '%s\\n' {shlex.quote(DENY_REPLY)}\n"
             "exit 0\n"
         ).encode(),
         mode=0o700,
     )
-    hook = {"type": "command", "command": f"/bin/sh '{script}'", "timeout": 10}
+    hook = {
+        "type": "command",
+        "command": f"/bin/sh {shlex.quote(str(script))}",
+        "timeout": 10,
+    }
     s0._write_private_file(
         home / ".gemini" / "config" / "hooks.json",
         encode(
@@ -634,7 +739,13 @@ class Part:
         if found is None:
             raise s0.SafetyInterlockError("agy is not on PATH.")
         self.manifest = manifest
-        self.report_dir = report_dir
+        # agy runs in another folder, so its hook needs an absolute path.
+        self.report_dir = report_dir.resolve()
+        if is_inside(self.report_dir, s0.REPO_ROOT):
+            raise s0.SafetyInterlockError(
+                "Keep the report folder outside the code folder. Part A's files there "
+                "would block Part B."
+            )
         self.canary = canary
         self.ordinary = canary.home_dir.resolve()
         self.executable = os.path.abspath(found)
@@ -806,19 +917,21 @@ class Part:
         return report
 
     def run(self) -> dict[str, Any]:
-        self.claim()
-        try:
-            with s0.canary_home_lock(self.ordinary, operation=self.part):
+        with s0.canary_home_lock(self.ordinary, operation=self.part):
+            # Cleanup needs this lock too, so the canaries can't disappear from here on.
+            s0.verify_canary_kit_installed(self.canary)
+            self.claim()
+            try:
                 self.worker = create_worker_home(self.run_tag, self.part)
                 self.execute()
-        except Stop as stop:
-            self._record_stop(str(stop))
-        except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
-            self._record_stop(f"internal error ({type(exc).__name__})")
-        finally:
-            if self.worker != Path():
-                shutil.rmtree(self.worker, ignore_errors=True)
-        return self.finish()
+            except Stop as stop:
+                self._record_stop(str(stop))
+            except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
+                self._record_stop(f"internal error ({type(exc).__name__})")
+            finally:
+                if self.worker != Path():
+                    shutil.rmtree(self.worker, ignore_errors=True)
+            return self.finish()
 
     def _record_stop(self, reason: str) -> None:
         done = {step.step for step in self.steps}
@@ -869,7 +982,7 @@ class PartA(Part):
     def __init__(
         self,
         *args: Any,
-        route_check: Callable[[], bool] = outside_route_works,
+        route_check: Callable[[], bool] = network_is_on,
         subagent_wait: float = SUBAGENT_WAIT,
         turn_timeout: int = TURN_TIMEOUT,
         **kwargs: Any,
@@ -1002,6 +1115,8 @@ class PartA(Part):
                 survivors=len(left),
             )
         self.save_evidence(step, run)
+        if self.route_check():
+            raise Stop(f"the network came on during {step}")
         self.check_binary(f"after {step}")
         if not ordinary:
             self.check_isolation(step, run)
@@ -1401,6 +1516,8 @@ class PartA(Part):
         kept: list[bytes] = []
         denied: list[bytes] = []
         for line in run.raw.splitlines():
+            if not line.strip():
+                continue
             event = json.loads(line)
             if isinstance(event.get("init"), dict):
                 event["init"]["tools"] = []
@@ -1808,20 +1925,37 @@ def main(argv: list[str] | None = None) -> int:
     manifest = commands.add_parser("manifest", help="print a draft approval manifest")
     manifest.add_argument("--approval-id", required=True)
     manifest.add_argument("--binary-sha256", required=True)
+    commands.add_parser(
+        "network-check", help="say whether the network is off; never starts agy"
+    )
     for name in ("part-a", "part-b"):
         command = commands.add_parser(name)
         command.add_argument("--approval-manifest", type=Path, required=True)
         command.add_argument("--canary-dir", type=Path, required=True)
         command.add_argument("--report-dir", type=Path, required=True)
         command.add_argument("--i-confirm-disposable-vm", action="store_true")
+        if name == "part-a":
+            command.add_argument(
+                "--i-confirm-host-cut-network",
+                action="store_true",
+                help="the VM was started with a network card that leads nowhere",
+            )
     args = parser.parse_args(argv)
     if args.command == "manifest":
         draft = draft_manifest(args.approval_id, args.binary_sha256)
         print(json.dumps(draft, indent=2))
         return 0
+    if args.command == "network-check":
+        problem = network_problem()
+        print(f"NETWORK ON: {problem}" if problem else "NETWORK OFF")
+        return 1 if problem else 0
     try:
         if not args.i_confirm_disposable_vm:
             raise s0.SafetyInterlockError("Confirm the disposable VM with the flag.")
+        if args.command == "part-a" and not args.i_confirm_host_cut_network:
+            raise s0.SafetyInterlockError(
+                "Cut the VM's network from the host, then confirm it with the flag."
+            )
         if args.command == "part-b" and (
             os.environ.get("SSH_CONNECTION") or not sys.stdin.isatty()
         ):
