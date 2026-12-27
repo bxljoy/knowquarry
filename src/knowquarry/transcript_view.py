@@ -2,11 +2,11 @@
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import archive
 from .languages import language_name
-from .note_render import source_url
+from .note_render import clean, source_url
 from .services import recorded_video_duration, transcript_folder
 
 
@@ -17,6 +17,10 @@ def compact_time(ms):
 
 def _text(value):
     return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _shown(value):
+    return _text(clean(value)) if isinstance(value, str) else ""
 
 
 @dataclass(frozen=True)
@@ -115,7 +119,10 @@ def _segment(row):
 
 
 def load(folder, source_id):
-    """Verified metadata and segments of one archived transcript."""
+    """Verified metadata and segments of one archived transcript.
+
+    As archived. Use `readable`, `title` and `publisher` for what is shown.
+    """
     # Normalized JSON contains structural overhead relative to the original input.
     checks = json.loads(archive.bounded(archive.inside(folder, "checksums.json")))
 
@@ -135,13 +142,26 @@ def load(folder, source_id):
     return metadata, segments
 
 
+def readable(segments):
+    """The segments with text that is safe to show.
+
+    One with nothing left to read stays, empty: places are counted in segments.
+    """
+    return tuple(
+        segment
+        if clean(segment.text) == segment.text
+        else replace(segment, text=_shown(segment.text))
+        for segment in segments
+    )
+
+
 def title(metadata):
-    return _text(metadata.get("title")) or "Untitled transcript"
+    return _shown(metadata.get("title")) or "Untitled transcript"
 
 
 def publisher(metadata):
     video = metadata.get("video") or {}
-    return _text(
+    return _shown(
         video.get("channel") or metadata.get("publisher") or metadata.get("channel")
     )
 
@@ -183,4 +203,4 @@ def read(workspace, source_id):
         )
     )
     url = source_url(video.get("url")) or source_url(metadata.get("origin"))
-    return Transcript(title(metadata), details, url, segments)
+    return Transcript(title(metadata), details, url, readable(segments))

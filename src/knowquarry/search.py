@@ -178,10 +178,6 @@ def parse(text):
     return tuple(terms.values())
 
 
-def _clean(text):
-    return " ".join(CONTROL.sub(" ", text).split())
-
-
 def _quoted(term):
     return '"' + term.replace('"', '""') + '"'
 
@@ -436,7 +432,9 @@ class Index:
         )
         if any(row.id != segment_id(i) for i, row in enumerate(segments)):
             raise Failure("Unexpected archived segment IDs.")
-        blocks = transcript_view.Transcript("", "", None, segments).blocks()
+        # Cleaned before the offsets are taken, so that they match the indexed text.
+        shown = transcript_view.readable(segments)
+        blocks = transcript_view.Transcript("", "", None, shown).blocks()
         self._describe(entry, metadata)
         entry.starts = array(
             "q", (-1 if row.start_ms is None else row.start_ms for row in segments)
@@ -445,8 +443,8 @@ class Index:
         return [block.text for block in blocks]
 
     def _describe(self, entry, metadata):
-        entry.title = _clean(transcript_view.title(metadata))
-        entry.channel = _clean(transcript_view.publisher(metadata)) or LOCAL
+        entry.title = transcript_view.title(metadata)
+        entry.channel = transcript_view.publisher(metadata) or LOCAL
         entry.published_on = _published(metadata)
         video = metadata.get("video")
         vid = video.get("id") if isinstance(video, dict) else None
