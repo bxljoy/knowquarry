@@ -16,7 +16,7 @@ from .archive import (
     load,
     publish,
 )
-from .note_render import learning_note
+from .note_render import cleaned, learning_note
 
 PACKAGE = Path(__file__).parent
 
@@ -132,7 +132,11 @@ class Prepared:
         if (
             files["manifest.json"] != encode(self.manifest)
             or files["validation.json"] != encode(report)
-            or (self.response is not None and json.loads(self.response) != archived)
+            or (
+                self.response is not None
+                # Notes from version 0.4.0 and earlier were saved without cleaning.
+                and cleaned(json.loads(self.response)) != cleaned(archived)
+            )
         ):
             raise Failure("Archive integrity or metadata mismatch")
         return {
@@ -230,6 +234,8 @@ def _analyze(root, args, adapter, options):
 
 def _save(target, meta, rows, manifest, candidate):
     runtime_name = manifest["runtime"]
+    # Cleaned, not rejected: a stray control character must not waste a paid model call.
+    candidate = cleaned(candidate)
     try:
         report = validate(candidate, meta["source_id"], rows)
     except Failure as exc:

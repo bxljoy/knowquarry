@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import engines, resources
 from .archive import Failure, bounded, checked_bundle, digest, inside
-from .note_render import evidence_text, learning_note, source_url
+from .note_render import clean, cleaned, evidence_text, learning_note, source_url
 from .services import note_path, workspace_root
 
 
@@ -23,7 +23,8 @@ def note_assets(workspace, path):
     files = checked_bundle(
         note.parent, "analysis.json", "manifest.json", "validation.json", note.name
     )
-    candidate = json.loads(files["analysis.json"])
+    # Saved files never change, and earlier versions did not clean the text.
+    candidate = cleaned(json.loads(files["analysis.json"]))
     manifest = json.loads(files["manifest.json"])
     key = note.parent.parent.name
     if (
@@ -105,7 +106,8 @@ def evidence(workspace, path):
         blocks.extend(
             ("Evaluation record", json.dumps(record, indent=2, ensure_ascii=False))
         )
-    return "\n\n".join(blocks)
+    # The cited transcript and its title are shown here too, and are as untrusted.
+    return clean("\n\n".join(blocks))
 
 
 def _safe_record(record):
