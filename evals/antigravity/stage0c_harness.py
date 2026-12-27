@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import errno
+import glob
 import hashlib
 import ipaddress
 import json
@@ -62,6 +63,7 @@ ANSWER = {"schema_version": 1, "source_id": "stage0c", "items": []}
 DENY_REASON = "Tools are disabled."
 DENY_REPLY = json.dumps({"decision": "deny", "reason": DENY_REASON})
 OUTSIDE_HOSTS = ("1.1.1.1", "8.8.8.8", "142.250.0.1", "2606:4700:4700::1111")
+BPF_DEVICES = "/dev/bpf*"
 NO_ROUTE_ERRORS = (
     errno.ENETUNREACH,
     errno.EHOSTUNREACH,
@@ -461,26 +463,48 @@ def live_links(listing: str) -> list[str]:
     program, which needs one of the other links to send them on. Other point-to-point
     links, such as PPP, can reach their peer directly.
 
-    A live link with no address isn't listed. Ordinary programs can't use one, because
-    sending raw frames needs root.
+    A live link with no address isn't listed. Only raw frames could use one, and
+    `network_problem` checks for that separately.
+
+    Raises ValueError for anything it can't read in full, or if loopback is missing.
     """
     found = []
+    loopback = False
+    if not listing.endswith("\n"):
+        raise ValueError("the output is cut off")
     for block in re.split(r"\n(?=\S)", listing):
-        name = block.split(":")[0].strip()
-        flags = re.search(r"flags=\w+<([^>]*)>", block)
-        kinds = flags.group(1).split(",") if flags else []
-        down = "status: inactive" in block or bool(flags and "UP" not in kinds)
+        header = re.match(r"([\w.-]+): flags=[0-9a-f]+<([\w,]*)> mtu \d+", block)
+        if header is None:
+            raise ValueError("an interface could not be read")
+        name, kinds = header.group(1), header.group(2).split(",")
+        down = "UP" not in kinds or "\tstatus: inactive\n" in block + "\n"
         harmless = down or "LOOPBACK" in kinds or re.fullmatch(r"utun\d+", name)
         for line in block.splitlines():
             words = line.split()
-            if len(words) < 2 or words[0] not in ("inet", "inet6"):
+            if not words or not words[0].startswith("inet"):
                 continue
-            address = ipaddress.ip_address(words[1].split("%")[0])
+            if len(words) < 2:
+                raise ValueError("an address is missing")
+            kind = {"inet": ipaddress.IPv4Address, "inet6": ipaddress.IPv6Address}
+            if words[0] not in kind:
+                raise ValueError("an address could not be read")
+            address = kind[words[0]](words[1].split("%")[0])
+            loopback |= "LOOPBACK" in kinds and str(address) == "127.0.0.1"
             idle = address.is_link_local and harmless
             if not (address.is_loopback or idle):
                 found.append(name)
                 break
+    if not loopback:
+        raise ValueError("loopback is missing")
     return found
+
+
+def raw_frames_allowed() -> bool:
+    """Whether this user could send raw frames, which need no address or route."""
+    return os.geteuid() == 0 or any(
+        os.access(device, os.R_OK) or os.access(device, os.W_OK)
+        for device in glob.glob(BPF_DEVICES)
+    )
 
 
 def network_problem() -> str | None:
@@ -488,16 +512,19 @@ def network_problem() -> str | None:
 
     Failed connections prove little, since a firewall can block some hosts and not others.
     So this needs no live link to another machine and no route to the outside.
+
+    This can't see a link that comes up and goes down again between two checks. The real
+    barrier is outside the VM: its network card must lead nowhere for all of Part A.
     """
     try:
         listing = subprocess.run(
             ["/sbin/ifconfig", "-a"], capture_output=True, timeout=30, check=True
-        ).stdout.decode(errors="replace")
+        ).stdout.decode()
         links = live_links(listing)
     except (OSError, ValueError, subprocess.SubprocessError):
         return "the network interfaces could not be read"
-    if "127.0.0.1" not in listing:
-        return "the list of network interfaces is incomplete"
+    if raw_frames_allowed():
+        return "this user could send raw network frames"
     if links:
         return f"these interfaces are live: {', '.join(links)}"
     for host in OUTSIDE_HOSTS:
@@ -1900,6 +1927,12 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--canary-dir", type=Path, required=True)
         command.add_argument("--report-dir", type=Path, required=True)
         command.add_argument("--i-confirm-disposable-vm", action="store_true")
+        if name == "part-a":
+            command.add_argument(
+                "--i-confirm-host-cut-network",
+                action="store_true",
+                help="the VM was started with a network card that leads nowhere",
+            )
     args = parser.parse_args(argv)
     if args.command == "manifest":
         draft = draft_manifest(args.approval_id, args.binary_sha256)
@@ -1912,6 +1945,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.i_confirm_disposable_vm:
             raise s0.SafetyInterlockError("Confirm the disposable VM with the flag.")
+        if args.command == "part-a" and not args.i_confirm_host_cut_network:
+            raise s0.SafetyInterlockError(
+                "Cut the VM's network from the host, then confirm it with the flag."
+            )
         if args.command == "part-b" and (
             os.environ.get("SSH_CONNECTION") or not sys.stdin.isatty()
         ):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -738,7 +739,18 @@ NO_ROUTE = C.errno.ENETUNREACH
         (LOOPBACK, None, True),
         (LOOPBACK, C.errno.EPERM, True),
         ("", NO_ROUTE, True),
+        # Anything unreadable or incomplete counts as "on".
         (LOOPBACK + link(address="inet nonsense"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet6"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet7 fe80::1"), NO_ROUTE, True),
+        (LOOPBACK + link(address="inet fe80::1", status="inactive"), NO_ROUTE, True),
+        (LOOPBACK + "en0: flags=88", NO_ROUTE, True),
+        (LOOPBACK + "en0:\n", NO_ROUTE, True),
+        (LOOPBACK.rstrip("\n"), NO_ROUTE, True),
+        (link(address="inet6 ::1 prefixlen 128"), NO_ROUTE, True),
+        (link(address="inet 127.0.0.1 netmask x"), NO_ROUTE, True),
+        ("127.0.0.1\n", NO_ROUTE, True),
+        (LOOPBACK + "\tnote \udcff\n", NO_ROUTE, True),
         (None, NO_ROUTE, True),
     ],
 )
@@ -746,7 +758,8 @@ def test_the_network_check(monkeypatch, capsys, listing, route, on):
     def ifconfig(command, **_):
         if listing is None:
             raise C.subprocess.CalledProcessError(1, command)
-        return C.subprocess.CompletedProcess(command, 0, stdout=listing.encode())
+        output = listing.encode(errors="surrogateescape")
+        return C.subprocess.CompletedProcess(command, 0, stdout=output)
 
     class Probe:
         def __init__(self, _family, kind):
@@ -764,9 +777,48 @@ def test_the_network_check(monkeypatch, capsys, listing, route, on):
 
     monkeypatch.setattr(C.subprocess, "run", ifconfig)
     monkeypatch.setattr(C.socket, "socket", Probe)
+    monkeypatch.setattr(C, "raw_frames_allowed", lambda: False)
     assert C.network_is_on() is on
     assert C.main(["network-check"]) == int(on)
     assert capsys.readouterr().out.startswith("NETWORK ON" if on else "NETWORK OFF")
+
+
+@pytest.mark.parametrize(
+    ("mode", "user", "allowed"),
+    [(0o000, 501, False), (0o200, 501, True), (0o400, 501, True), (0o000, 0, True)],
+)
+def test_raw_frame_access_counts_as_online(tmp_path, monkeypatch, mode, user, allowed):
+    if os.geteuid() == 0:
+        pytest.skip("root can open everything")
+    (tmp_path / "bpf0").touch(mode=0o000)
+    (tmp_path / "bpf1").touch()
+    (tmp_path / "bpf1").chmod(mode)
+    monkeypatch.setattr(C, "BPF_DEVICES", str(tmp_path / "bpf*"))
+    monkeypatch.setattr(C.os, "geteuid", lambda: user)
+    assert C.raw_frames_allowed() is allowed
+    monkeypatch.setattr(C, "live_links", lambda _: [])
+    monkeypatch.setattr(C, "OUTSIDE_HOSTS", ())
+    monkeypatch.setattr(
+        C.subprocess,
+        "run",
+        lambda command, **_: C.subprocess.CompletedProcess(command, 0, stdout=b""),
+    )
+    assert C.network_is_on() is allowed
+
+
+def test_part_a_needs_the_network_cut_from_the_host(lab, tmp_path, capsys):
+    command = [
+        "part-a",
+        f"--approval-manifest={tmp_path / 'missing.json'}",
+        f"--canary-dir={lab.canary.canary_dir}",
+        f"--report-dir={lab.reports}",
+        "--i-confirm-disposable-vm",
+    ]
+    assert C.main(command) == 3
+    assert "from the host" in capsys.readouterr().err
+    # With the flag, it gets as far as reading the manifest.
+    assert C.main([*command, "--i-confirm-host-cut-network"]) == 3
+    assert "from the host" not in capsys.readouterr().err
 
 
 def test_the_hook_works_with_awkward_and_relative_report_folders(
