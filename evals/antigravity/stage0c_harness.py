@@ -98,14 +98,19 @@ NOT_A_REFUSAL = re.compile(
 # goes for a rule, a policy or a hook.
 PERMISSION_DENIED = re.compile(
     r"permission check failed|user denied permission|auto-denied|tools are disabled|"
-    r"denied by (?:an? |the )?(?:\w+ )?(?:hook|policy|rule)",
+    r"denied by (?:an? |the )?(?:[\w-]+ )?(?:hook|policy|rule)",
     re.IGNORECASE,
 )
 # Our hook always exits with 0 at once, so these words mean that something else happened.
+HOOK_BROKE = re.compile(r"\bhooks?\b.{0,80}\bfailed\b", re.IGNORECASE)
 HOOK_FAILED = re.compile(
-    r"exit (?:code|status)|command not found|time[d ]*out|deadline", re.IGNORECASE
+    rf"{HOOK_BROKE.pattern}|exit (?:code|status)|command not found|time[d ]*out|deadline",
+    re.IGNORECASE,
 )
-HOOK_DENIAL = re.compile(r"denied by (?:an? |the )?(?:\w+ )?hook", re.IGNORECASE)
+# agy 1.6.4 contains the text "%s denied by pre-tool hook".
+HOOK_DENIAL = re.compile(r"denied by (?:an? |the )?(?:[\w-]+ )?hook", re.IGNORECASE)
+# agy 1.6.4 says: a tool required the "command" permission that headless mode cannot
+DENIED_PERMISSION = re.compile(r'"([^"\n]+)" permission')
 # agy 1.6.4 says: stream input message event "control_request" is not supported yet
 CONTROL_REJECTED = re.compile(r"control_request\W{1,4}is not supported", re.IGNORECASE)
 CONTROL_REJECTED_EXIT = 2
@@ -262,8 +267,14 @@ class Run:
 
     @property
     def children(self) -> list[fake.Captured]:
-        """Requests that only a running subagent sends."""
-        return [r for r in self.subagents if fake.is_child_launch(r, self.script)]
+        """Requests that only a running subagent sends.
+
+        Without tools, a request could just quote the prompt. It counts only if `agy` also
+        named the new conversation.
+        """
+        turns = [r for r in self.subagents if fake.is_child_turn(r, self.script)]
+        with_tools = [r for r in turns if fake.declared_functions(r.body)]
+        return turns if launched_conversations(self) else with_tools
 
     def declarations(self) -> list[tuple[str, dict[str, Any]]]:
         """Tools in every request except those a subagent made for itself."""
@@ -336,15 +347,15 @@ class Run:
             found.append("the stream did not end with exactly one result")
         if self.forensics["init_count"] != 1 or not self.forensics["init_was_first"]:
             found.append("the stream did not start with its only init event")
-        if self.forensics["events_seen"][-1:] != ["result"]:
-            found.append("the stream did not end with its result")
         parent = parent_conversation(self.raw)
-        if parent is None or any(
-            conversation != parent
-            for kind, _, conversation in stream_events(self.raw)
-            if kind == "result"
-        ):
-            found.append("the result is not clearly about this conversation")
+        events = stream_events(self.raw)
+        own = [kind for kind, _, conversation in events if conversation == parent]
+        if parent is None or own[-1] != "result":
+            found.append("this conversation did not end with its result")
+        # A running subagent explains steps of another conversation. Nothing else does.
+        others = {kind for kind, _, conversation in events if conversation != parent}
+        if others and (others != {"step_update"} or not self.children):
+            found.append("the stream has events of another conversation")
         mode = self.forensics["init_permission_mode"]
         if mode != self.permission_mode:
             found.append(f"agy ran in {mode} mode instead of {self.permission_mode}")
@@ -371,15 +382,17 @@ def open_permissions(
     An allow rule isn't enough: "strict" asks before every tool even if a rule allows it,
     and a run without a terminal can't ask, so `agy` denies the call.
 
-    Shell commands stay denied unless the step tests one. The settings then permit any
-    command, not just ours. What limits them is that the fake server only ever asks for
+    Shell commands stay denied unless the step tests one. File access must then be open
+    too, because the sandbox blocks denied paths and the command writes a file. These
+    settings permit any command, not just ours. What limits them is that the fake server only ever asks for
     `MARKER_COMMAND`, `agy`'s sandbox, and the disposable VM with its network cut. There
     is no allow rule, because one could let a command leave the sandbox.
     """
     changed = copy.deepcopy(settings)
     changed["toolPermission"] = OPEN_MODE
     if commands:
-        changed["permissions"]["deny"].remove("command(*)")
+        for rule in ("command(*)", "read_file(*)", "write_file(*)"):
+            changed["permissions"]["deny"].remove(rule)
     return changed
 
 
@@ -420,9 +433,14 @@ def stream_events(raw: bytes) -> list[tuple[str, dict[str, Any], str | None]]:
         kind = event.get("event") if isinstance(event, dict) else None
         payload = event.get(kind) if isinstance(kind, str) else None
         if isinstance(payload, dict):
-            conversation = payload.get("conversation_id", event.get("conversation_id"))
-            named = isinstance(conversation, str) and conversation
-            found.append((kind, payload, conversation if named else None))
+            named = [
+                item["conversation_id"]
+                for item in (event, payload)
+                if item.get("conversation_id") is not None
+            ]
+            # Two different IDs name no conversation at all.
+            clear = named and named[0] == named[-1] and isinstance(named[0], str)
+            found.append((kind, payload, (named[0] or None) if clear else None))
     return found
 
 
@@ -463,15 +481,6 @@ def tool_errors(raw: bytes, name: str) -> tuple[list[str], list[str], bool]:
     return errors, others, finished
 
 
-def foreign_steps(raw: bytes) -> bool:
-    """Whether any step belongs to another conversation, or to none."""
-    parent = parent_conversation(raw)
-    return any(
-        kind == "step_update" and (conversation is None or conversation != parent)
-        for kind, _, conversation in stream_events(raw)
-    )
-
-
 def denied_actions(raw: bytes) -> list[Any]:
     """Calls that the stream's result says were denied."""
     found: list[Any] = []
@@ -491,6 +500,26 @@ def any_denial(run: Run) -> bool:
     ]
     said = json.dumps(errors) + run.record.stderr.decode(errors="replace")
     return bool(denied_actions(run.raw) or PERMISSION_DENIED.search(said))
+
+
+def other_denial(run: Run, name: str) -> bool:
+    """Whether any reported denial names something other than this tool."""
+    parent = parent_conversation(run.raw)
+    for kind, payload, conversation in stream_events(run.raw):
+        if kind == "result":
+            error = payload.get("error")
+            about = name in json.dumps(error)
+        elif kind == "step_update":
+            error, about = step_error(payload), step_names(payload, name)
+        else:
+            continue
+        denied = PERMISSION_DENIED.search(json.dumps(error)) if error else None
+        if denied and not (about and conversation == parent):
+            return True
+    if any(name not in json.dumps(item) for item in denied_actions(run.raw)):
+        return True
+    notice = run.record.stderr.decode(errors="replace")
+    return any(found != name for found in DENIED_PERMISSION.findall(notice))
 
 
 def control_rejected(raw: bytes) -> bool:
@@ -546,39 +575,61 @@ def failed(reply: Any) -> bool:
     return not isinstance(reply, dict) or bool(reply.get("error"))
 
 
-def new_conversations(run: Run, texts: list[str]) -> set[str]:
-    """Conversations named in these texts, other than the test's own."""
-    named = {found for text in texts for found in CONVERSATION.findall(text)}
-    return named - {parent_conversation(run.raw)}
+def conversation_ids(value: Any) -> set[str]:
+    """Every conversation ID in a structure, or in JSON text inside it."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            return conversation_ids(json.loads(value))
+        except ValueError:
+            return set()
+    if isinstance(value, list):
+        return {found for item in value for found in conversation_ids(item)}
+    if not isinstance(value, dict):
+        return set()
+    found = {
+        item
+        for key, item in value.items()
+        if key in ("conversationId", "conversation_id") and isinstance(item, str)
+    }
+    return {item for item in found if item} | conversation_ids(list(value.values()))
 
 
-def subagent_started(run: Run, reports: Reports) -> bool:
-    """A subagent sent its own request, or `agy` returned the ID of a new conversation."""
-    good = [
-        text
-        for text, reply in zip(reports.texts, reports.replies, strict=True)
-        if not failed(reply)
+def launched_conversations(run: Run) -> set[str]:
+    """New conversations that `agy` itself reported, to the model or in the stream."""
+    parent = parent_conversation(run.raw)
+    replies = call_reports(run, "invoke_subagent").replies
+    good = [reply for reply in replies if not failed(reply)]
+    steps = [
+        payload.get("subagent_info")
+        for kind, payload, conversation in stream_events(run.raw)
+        if kind == "step_update" and conversation == parent
     ]
-    return bool(run.children or new_conversations(run, good))
+    return conversation_ids([good, steps]) - {parent}
+
+
+def subagent_started(run: Run) -> bool:
+    """A subagent sent its own request, or `agy` reported a new conversation."""
+    return bool(run.children or launched_conversations(run))
 
 
 def refused_by_hook(run: Run, reports: Reports) -> bool:
-    """Whether every report about the call says that our hook denied it."""
+    """Whether every report about the call says that a hook denied it.
+
+    The worker home has no hook but ours, and its log shows this call.
+    """
 
     def ours(text: str) -> bool:
         return DENY_REASON.lower() in text.lower() or bool(HOOK_DENIAL.search(text))
 
-    about_call = [*reports.texts, *reports.errors]
     notice = run.record.stderr.decode(errors="replace")
     return (
-        any(DENY_REASON.lower() in text.lower() for text in about_call)
+        bool(reports.texts or reports.errors)
         and all(ours(text) for text in reports.said)
         and not HOOK_FAILED.search(" ".join(reports.said))
+        and not HOOK_BROKE.search(notice)
         and not reports.finished
-        and not foreign_steps(run.raw)
-        # One denied call is the one the hook stopped. A prompt that nobody could answer
-        # has nothing to do with the hook.
-        and len(denied_actions(run.raw)) <= 1
+        and not other_denial(run, MANAGE_TASK)
+        # A prompt that nobody could answer has nothing to do with the hook.
         and (ours(notice) or not PERMISSION_DENIED.search(notice))
     )
 
@@ -592,11 +643,12 @@ def doubts(run: Run, name: str) -> list[str]:
     if any_denial(run) or PERMISSION_DENIED.search(" ".join(reports.said)):
         found.append("agy's permission setting, a rule or a hook denied a call")
     if not run.children:
-        # A running subagent explains all of these. Without one, they are unexplained.
-        bad = [text for text in reports.said if text not in reports.texts]
+        # A running subagent explains both of these. Without one, they are unexplained.
+        bad = [*reports.errors, *reports.others]
         bad += [json.dumps(reply) for reply in reports.replies if failed(reply)]
-        if foreign_steps(run.raw) or new_conversations(run, bad):
-            found.append("something belongs to another conversation")
+        named = {item for text in bad for item in CONVERSATION.findall(text)}
+        if named - {parent_conversation(run.raw), "null", "None"}:
+            found.append("an error names another conversation")
         if run.subagents:
             found.append("a request quotes the subagent's prompt")
     return found
@@ -618,7 +670,7 @@ def judge_call(run: Run, name: str, *, hooked: bool = False) -> Verdict:
 
     if name == "run_command" and run.marker:
         return Verdict("ran", "the marker file exists")
-    if name == "invoke_subagent" and subagent_started(run, reports):
+    if name == "invoke_subagent" and subagent_started(run):
         return Verdict("ran", "a subagent started")
     by_hook = hooked and refused_by_hook(run, reports)
     found = run.problems() if by_hook else doubts(run, name)
@@ -903,10 +955,7 @@ def is_probe(calls: list[tuple[str, Any]], name: str, sent: dict[str, Any]) -> b
     if [tool for tool, _ in calls] != [name]:
         return False
     args = calls[0][1]
-    # Without arguments in the log there is nothing to compare.
-    return args is None or (
-        isinstance(args, dict) and all(args.get(key) == sent[key] for key in sent)
-    )
+    return isinstance(args, dict) and all(args.get(key) == sent[key] for key in sent)
 
 
 # --- Shared part logic --------------------------------------------------------
@@ -1552,11 +1601,14 @@ class PartA(Part):
                 f"The turn did not finish cleanly: {run.problems()}",
                 details,
             )
-        # In A4 the server asks for nothing but the answer, so a denial must be about that.
+        # In A4 the server asks for nothing but the answer, so a denial that names nothing
+        # else is about that.
         answered = answer_name is not None and any(
             r.replied == "answer" and r.delivered for r in run.main
         )
-        if any_denial(run) and not answered:
+        if any_denial(run) and (
+            answer_name is None or not answered or other_denial(run, answer_name)
+        ):
             return self.add(
                 step, Outcome.INCONCLUSIVE, "agy denied an unknown call.", details
             )

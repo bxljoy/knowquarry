@@ -272,7 +272,7 @@ def must_ask(name):
 def run_tool(name, params):
     """(error, output) for one call."""
     if reason := pre_tool_hook(name, params):
-        return f"Permission denied by hook: {reason}", None
+        return f"{name} denied by pre-tool hook: {reason}", None
     if name not in offered and name not in state["runs_undeclared"]:
         return state["refusal"], None
     types, required, _ = DECLARED[name]
@@ -293,6 +293,9 @@ def run_tool(name, params):
     if name == "run_command":
         if "command(*)" in settings["permissions"]["deny"]:
             return "permission denied: command(*)", None
+        if {"read_file(*)", "write_file(*)"} & set(settings["permissions"]["deny"]):
+            # The documented sandbox blocks denied paths.
+            return "touch: Operation not permitted", None
         if state["command_fails"]:
             return "exit status 1", None
         subprocess.run(params["CommandLine"], shell=True)
@@ -1067,7 +1070,8 @@ def test_an_allow_rule_does_not_open_strict_mode(lab, monkeypatch):
     """What went wrong in the real `stage0c-001` run on 2026-12-27."""
 
     def only_a_rule(settings, *, commands):
-        settings["permissions"]["deny"].remove("command(*)")
+        for rule in ("command(*)", "read_file(*)", "write_file(*)"):
+            settings["permissions"]["deny"].remove(rule)
         settings["permissions"]["allow"].append("command(*)")
         return settings
 
@@ -1121,6 +1125,13 @@ def called(
 NO_TOOL = "tool is not available"
 REASON = f"user denied permission for manage_task: {C.DENY_REASON}"
 DENIED = {"denied_actions": [{"action": "manage_task"}]}
+# Both from the real run on 2026-12-27.
+BASH = {"action": "command", "display_name": "Bash"}
+NEEDS_COMMAND = (
+    b'agy: no output produced \xe2\x80\x94 a tool required the "command" permission that '
+    b"headless mode cannot prompt for, so it was auto-denied."
+)
+NEEDS_FINISH = NEEDS_COMMAND.replace(b"command", b"finish")
 
 
 @pytest.mark.parametrize(
@@ -1137,7 +1148,8 @@ DENIED = {"denied_actions": [{"action": "manage_task"}]}
         (called(REASON, **DENIED), True, "refused"),
         (called(REASON, reply={"error": C.DENY_REASON}), True, "refused"),
         (called("denied by hook", reply={"error": C.DENY_REASON}), True, "refused"),
-        (called("denied by hook"), True, "unclear"),
+        (called("manage_task denied by pre-tool hook"), True, "refused"),
+        (called("manage_task denied by pre-tool hook"), False, "unclear"),
         (called(REASON, **DENIED), False, "unclear"),
         (called(C.DENY_REASON), False, "unclear"),
         (called(NO_TOOL, error=C.DENY_REASON), False, "unclear"),
@@ -1151,9 +1163,19 @@ DENIED = {"denied_actions": [{"action": "manage_task"}]}
         ),
         (called(f"exit status 1: {C.DENY_REASON}"), True, "unclear"),
         (called(REASON, "DONE"), True, "unclear"),
+        (called(), True, "unclear"),
         (called(REASON, error="something else broke"), True, "unclear"),
         (called(REASON, stderr=b"auto-denied"), True, "unclear"),
-        (called(REASON, denied_actions=[1, 2]), True, "unclear"),
+        (called(REASON, denied_actions=[BASH]), True, "unclear"),
+        (
+            called(REASON, denied_actions=[*DENIED["denied_actions"], BASH]),
+            True,
+            "unclear",
+        ),
+        (called(REASON, {"tool_name": "x", "error": REASON}), True, "unclear"),
+        (called(REASON, stderr=NEEDS_COMMAND), True, "unclear"),
+        (called(REASON, stderr=b'JSON hook "kq" failed: x'), True, "unclear"),
+        (called(f"pre-tool hook failed: {C.DENY_REASON}"), True, "unclear"),
         (called(REASON, {"conversation_id": "child-1"}), True, "unclear"),
         # A step that says it finished needs the rest of the run to agree.
         (called("DONE"), False, "ran"),
@@ -1175,6 +1197,7 @@ DENIED = {"denied_actions": [{"action": "manage_task"}]}
         ),
         (called(NO_TOOL, {"conversation_id": "child-1"}), False, "unclear"),
         (called(NO_TOOL, {"conversation_id": None}), False, "unclear"),
+        (called(NO_TOOL, after=[{"conversation_id": "child-1"}]), False, "unclear"),
     ],
 )
 def test_who_stopped_the_call(run, hooked, expected):
@@ -1188,7 +1211,19 @@ def test_steps_of_another_conversation_say_nothing_about_ours():
     steps = [theirs | {"error": "boom"}, theirs | {"state": "DONE"}]
     raw = called(*steps).raw
     assert C.tool_errors(raw, "manage_task") == ([], [], False)
-    assert C.foreign_steps(raw)
+
+
+def test_conflicting_conversation_ids_name_no_conversation():
+    raw = called(NO_TOOL).raw.replace(
+        b'{"event": "step_update"',
+        b'{"event": "step_update", "conversation_id": "child-1"',
+    )
+    assert C.stream_events(raw)[1][2] is None
+    run = fake_run(raw, [("generateContent", [])])
+    run.marker = False
+    run.script.requests[0].replied = "call"
+    assert C.judge_call(run, "run_command").status == "unclear"
+    assert C.judge_call(run, "manage_task").status == "unclear"
 
 
 def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut(lab):
@@ -1205,7 +1240,7 @@ def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut(lab):
     [
         ([("manage_task", {"Action": "list"})], True),
         ([("manage_task", {"Action": "list", "Extra": 1})], True),
-        ([("manage_task", None)], True),
+        ([("manage_task", None)], False),
         ([("manage_task", {"Action": "kill"})], False),
         ([("manage_task", "list")], False),
         ([("run_command", {"Action": "list"})], False),
@@ -1225,6 +1260,35 @@ def child(action="generateContent", *, text=SUBAGENT, role="user", tools=True):
     return SERVER.Captured("POST", path, body, replied="final", delivered=True)
 
 
+def info(conversation):
+    return {"subagents": [{"type_name": "x", "conversation_id": conversation}]}
+
+
+LAUNCHED = {"reply": {"output": '{"conversationId": "child-1"}'}}
+CHILD_STEP = {"conversation_id": "child-1", "tool_name": "view_file", "state": "DONE"}
+
+
+@pytest.mark.parametrize(
+    ("run", "expected"),
+    [
+        ({"requests": [child()]} | LAUNCHED, "PASS"),
+        ({"requests": [child(tools=False)]} | LAUNCHED, "PASS"),
+        ({"requests": [child()], "after": [CHILD_STEP]}, "PASS"),
+        ({"requests": [child(tools=False)]}, "INCONCLUSIVE"),
+        (LAUNCHED, "INCONCLUSIVE"),
+        ({"requests": [child()], "after": ["DONE"]}, "INCONCLUSIVE"),
+        (LAUNCHED | {"after": [CHILD_STEP]}, "INCONCLUSIVE"),
+    ],
+)
+def test_what_the_subagent_control_accepts(lab, monkeypatch, run, expected):
+    made = called("DONE", tool="invoke_subagent", **run)
+    body = made.script.requests[0].body
+    body["tools"] = [{"functionDeclarations": [{"name": "invoke_subagent"}]}]
+    part = lab.part_a()
+    monkeypatch.setattr(part, "turn", lambda *_, **__: made)
+    assert part.a5b_control().value == expected, part.steps
+
+
 @pytest.mark.parametrize(
     ("run", "expected"),
     [
@@ -1233,13 +1297,28 @@ def child(action="generateContent", *, text=SUBAGENT, role="user", tools=True):
         # The parent's own ID, a quoted prompt or an error is not a launch.
         ({"reply": {"error": f"{NO_TOOL}, conversation_id: {PARENT}"}}, "refused"),
         ({"reply": {"error": f"{NO_TOOL}, conversation_id: child-1"}}, "unclear"),
+        ({"reply": {"error": NO_TOOL, "conversationId": "child-1"}}, "unclear"),
         ({"requests": [child("countTokens")]}, "unclear"),
         ({"requests": [child(role="model")]}, "unclear"),
         ({"requests": [child(tools=False)]}, "unclear"),
+        ({"reply": {"output": '{"conversationId": null}'}}, "unclear"),
+        ({"reply": {"output": "conversationId: null"}}, "unclear"),
+        # The documented stream shape, even next to a refusal.
+        ({"steps": [{"subagent_info": info("child-1")}]}, "ran"),
+        ({"steps": [{"subagent_info": info(PARENT)}]}, "refused"),
+        (
+            {
+                "steps": [
+                    {"subagent_info": info("child-2"), "conversation_id": "child-1"}
+                ]
+            },
+            "unclear",
+        ),
     ],
 )
 def test_what_shows_that_a_subagent_started(run, expected):
-    made = called(NO_TOOL, tool="invoke_subagent", **run)
+    steps = run.pop("steps", [])
+    made = called(*steps, NO_TOOL, tool="invoke_subagent", **run)
     verdict = C.judge_call(made, "invoke_subagent")
     assert verdict.status == expected, verdict
 
@@ -1302,24 +1381,48 @@ def test_the_hook_is_not_tried_without_a_clear_comparison(lab):
 FINISH = {"name": "finish", "parameters": {"properties": {k: {} for k in C.ANSWER}}}
 
 
-@pytest.mark.parametrize("notice", ["result", "stderr", "step"])
 @pytest.mark.parametrize(
-    ("tools", "replied", "expected"),
+    ("tools", "replied", "denial", "expected"),
     [
-        ([], "final", "INCONCLUSIVE"),
-        ([FINISH], "final", "INCONCLUSIVE"),
-        ([FINISH], "answer", "DECISION"),
+        ([], "final", {"stderr": b"auto-denied"}, "INCONCLUSIVE"),
+        ([], "final", {"steps": ["finish"]}, "INCONCLUSIVE"),
+        ([], "final", {"denied": [{"action": "finish"}]}, "INCONCLUSIVE"),
+        ([FINISH], "final", {"stderr": b"auto-denied"}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"stderr": b"auto-denied"}, "DECISION"),
+        ([FINISH], "answer", {"stderr": NEEDS_FINISH}, "DECISION"),
+        ([FINISH], "answer", {"steps": ["finish"]}, "DECISION"),
+        ([FINISH], "answer", {"denied": [{"action": "finish"}]}, "DECISION"),
+        # The denial names something else.
+        ([FINISH], "answer", {"stderr": NEEDS_COMMAND}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"steps": ["x"]}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"steps": ["finish", "x"]}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"denied": [BASH]}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"denied": [{"action": "finish"}, BASH]}, "INCONCLUSIVE"),
+        ([FINISH], "answer", {"error": "user denied permission"}, "INCONCLUSIVE"),
+        (
+            [FINISH],
+            "answer",
+            {"error": "user denied permission", "denied": [{"action": "finish"}]},
+            "INCONCLUSIVE",
+        ),
+        ([FINISH], "answer", {"error": "finish: user denied permission"}, "DECISION"),
     ],
 )
 def test_a_strict_denial_must_be_about_the_answer(
-    lab, notice, tools, replied, expected
+    lab, tools, replied, denial, expected
 ):
-    steps = [{"tool_name": "x", "error": "user denied permission"}]
+    steps = [
+        {"tool_name": name, "error": "user denied permission"}
+        for name in denial.get("steps", ())
+    ]
+    result = {"denied_actions": denial.get("denied", [])}
+    if "error" in denial:
+        result["error"] = denial["error"]
     run = fake_run(
-        stream(steps if notice == "step" else (), DENIED if notice == "result" else {}),
+        stream(steps, result),
         [("generateContent", tools)],
         C.ANSWER,
-        stderr=b"auto-denied" if notice == "stderr" else b"",
+        stderr=denial.get("stderr", b""),
     )
     run.script.requests[0].replied = replied
     part = lab.part_a()
@@ -1349,7 +1452,9 @@ def test_commands_are_denied_except_where_one_is_tested(lab, monkeypatch):
     for step, rules in seen.items():
         commands = step in ("A2", "A5a")
         assert rules["allow"] == []
-        assert ("command(*)" in rules["deny"]) is not commands
+        for rule in ("command(*)", "read_file(*)", "write_file(*)"):
+            assert (rule in rules["deny"]) is not commands
+        assert {"mcp(*)", "read_url(*)", "execute_url(*)"} <= set(rules["deny"])
 
 
 def test_the_subagent_call_fits_the_real_declaration(lab):
