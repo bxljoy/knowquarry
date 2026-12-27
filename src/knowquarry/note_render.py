@@ -1,9 +1,17 @@
-"""Deterministic views of a validated candidate; never modifies its evidence."""
+"""Note text made safe to show, and deterministic views of a validated candidate."""
 
 import re
 from urllib.parse import urlsplit
 
 from .archive import plain, stamp
+
+# A terminal acts on control characters instead of showing them. Line breaks and tabs stay.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# These show text in another order than it is stored. Unlike `answers.CONTROL`, this leaves
+# joiners and direction marks (U+200B to U+200F): Persian words and emoji need them.
+BIDI = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+# For a statement from an earlier version with nothing left to read once cleaned.
+UNREADABLE = "(This statement has no readable text.)"
 
 HEADINGS = {
     "Overview": "What you’ll learn",
@@ -18,17 +26,40 @@ HEADINGS = {
 }
 
 
+def clean(text):
+    """The text without characters that act on the display. Every visible one is kept."""
+    return CONTROL.sub(" ", BIDI.sub("", text.replace("\r\n", "\n")))
+
+
+def cleaned(candidate):
+    """A candidate with clean item text. Anything malformed is left for validation."""
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("items"), list):
+        return candidate
+    return candidate | {
+        "items": [
+            item | {"text": clean(item["text"])}
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+            else item
+            for item in candidate["items"]
+        ]
+    }
+
+
 def paragraph(text):
     # Candidates are plain text. Don't let their text create Markdown blocks or links.
     return re.sub(
         r"^(#{1,6}|[-+]|[0-9]+[.)])(?= )",
         lambda match: match[0][:-1] + "\\" + match[0][-1],
-        plain(text),
+        plain(clean(text)),
     )
 
 
 def source_url(origin):
-    if not isinstance(origin, str) or re.search(r"[\s<>\\]", origin):
+    if (
+        not isinstance(origin, str)
+        or re.search(r"[\s<>\\]", origin)
+        or clean(origin) != origin
+    ):
         return None
     try:
         url = urlsplit(origin)
@@ -65,7 +96,8 @@ def learning_note(meta, candidate, *, preview=False):
             continue
         lines.append("## " + heading)
         for item in items:
-            text = paragraph(item["text"])
+            # Citations count paragraphs, and Markdown drops an empty one.
+            text = paragraph(item["text"]) or UNREADABLE
             if item["kind"] == "background":
                 text = "For context, outside the source: " + text
             elif item["kind"] == "assumption":
