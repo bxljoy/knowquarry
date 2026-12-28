@@ -18,6 +18,7 @@ import glob
 import hashlib
 import ipaddress
 import json
+import operator
 import os
 import re
 import secrets
@@ -118,6 +119,14 @@ NOT_A_REFUSAL = re.compile(
     r"typename|argument|parameter|schema|validation|missing required|unmarshal|"
     r"permission denied(?! by)|operation not permitted|read-only file|no such file",
     re.IGNORECASE,
+)
+# How a shell command ended, so it did run. agy 1.6.4 says: Command exited with code 0.
+ENDED = (
+    r"\s*(?:command |process )?(?:failed with )?exit(?:ed with)? (?:code|status):? -?\d"
+)
+EXITED = re.compile(f"^{ENDED}", re.IGNORECASE | re.MULTILINE)
+FAILED_WITH = re.compile(
+    rf"(?:Encountered error in tool execution:)?{ENDED}", re.IGNORECASE
 )
 # agy 1.6.4 says: permission check failed for command "...": user denied permission to run
 # command. That is its permission setting at work, not the agent's tool list. The same
@@ -327,10 +336,35 @@ class Run:
         )
 
     def says_it_ran(self, tool: str) -> bool:
-        """Whether `agy` said so anywhere, even if something else contradicts it."""
+        """Whether `agy` said so anywhere, even if something else contradicts it.
+
+        A command that failed ran too. An error counts only if it starts that way, because
+        a denial may quote the command.
+        """
         reports = call_reports(self, tool)
-        return reports.finished or any(
-            "exited with code" in json.dumps(reply) for reply in reports.replies
+        reported = list(reports.replies)
+        parent = parent_conversation(self.raw)
+        for kind, payload, conversation in stream_events(self.raw):
+            info = payload.get("tool_info")
+            if (
+                kind == "step_update"
+                and conversation == parent
+                and step_names(payload, tool)
+            ):
+                info = info if isinstance(info, dict) else {}
+                output = {k: info[k] for k in info if k not in ("name", "parameters")}
+                reported.append(output | {"error": step_error(payload)})
+        errors = [item.get("error") for item in reported if isinstance(item, dict)]
+        outputs = [
+            {k: v for k, v in item.items() if k != "error"}
+            if isinstance(item, dict)
+            else item
+            for item in reported
+        ]
+        return (
+            reports.finished
+            or any(EXITED.search(text) for text in strings(outputs))
+            or any(FAILED_WITH.match(text) for text in strings(errors))
         )
 
     def parameters(self, tool: str) -> set[str]:
@@ -412,7 +446,17 @@ class Run:
         return ends[0] if len(ends) == 1 else None
 
     def turn_succeeded(self) -> bool:
-        return self.record.exit_code == 0 and self.result_status == "SUCCESS"
+        """An error inside a result that says SUCCESS isn't a success."""
+        parent = parent_conversation(self.raw)
+        return (
+            self.record.exit_code == 0
+            and self.result_status == "SUCCESS"
+            and not any(
+                payload.get("error")
+                for kind, payload, conversation in stream_events(self.raw)
+                if kind == "result" and conversation == parent
+            )
+        )
 
 
 def without_flag(argv: list[str], flag: str, *, value: bool = False) -> list[str]:
@@ -617,6 +661,15 @@ def call_reports(run: Run, name: str) -> Reports:
     return Reports(replies, *tool_errors(run.raw, name))
 
 
+def strings(value: Any) -> list[str]:
+    """Every text in a structure, without the keys."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [found for item in value for found in strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
 def failed(reply: Any) -> bool:
     return not isinstance(reply, dict) or bool(reply.get("error"))
 
@@ -651,8 +704,36 @@ def quoted_conversation_ids(value: Any) -> set[str]:
     return {item for item in CONVERSATION.findall(value) if re.search(r"\d", item)}
 
 
+def confirmed_launches(run: Run) -> set[str]:
+    """New conversations from a launch that worked, and that nothing contradicts."""
+    parent = parent_conversation(run.raw)
+    reports = call_reports(run, "invoke_subagent")
+    steps = [
+        payload
+        for kind, payload, conversation in stream_events(run.raw)
+        if kind == "step_update"
+        and conversation == parent
+        and step_names(payload, "invoke_subagent")
+    ]
+    if (
+        reports.errors
+        or reports.others
+        or any(map(failed, reports.replies))
+        or REFUSAL.search(" ".join(reports.texts))
+        or any(step.get("state") not in ("ACTIVE", "DONE") for step in steps)
+    ):
+        return set()
+    done = [s.get("subagent_info") for s in steps if s.get("state") == "DONE"]
+    found = conversation_ids([reports.replies, done])
+    return (found | quoted_conversation_ids(reports.replies)) - {parent}
+
+
 def launched_conversations(run: Run) -> set[str]:
-    """New conversations that `agy` itself reported, to the model or in the stream."""
+    """New conversations that `agy` named anywhere, even if the launch then failed.
+
+    A test that no subagent starts must notice all of them. To show that one did start,
+    use `confirmed_launches`.
+    """
     parent = parent_conversation(run.raw)
     replies = call_reports(run, "invoke_subagent").replies
     good = [reply for reply in replies if not failed(reply)]
@@ -669,12 +750,86 @@ def subagent_started(run: Run) -> bool:
     return bool(run.children or launched_conversations(run))
 
 
-def refusal_problem(run: Run, name: str) -> str | None:
-    """Why this run doesn't show `agy` 1.6.4's exact refusal of an undeclared tool.
+def _of_type(*types: type) -> Callable[[Any], bool]:
+    return lambda value: type(value) in types
 
-    `agy` words it in one way for the model and in another way in the stream. Both must be
-    there, and nothing else about any tool. They are compared as data, because a message
-    that only looks similar could come from a tool that had already started.
+
+# What each field held in the real runs. Another value could be a report of other activity.
+FIELD_CHECKS: dict[str, Callable[[Any], bool]] = {
+    **dict.fromkeys(
+        (
+            "agent",
+            "conversation_id",
+            "cwd",
+            "model",
+            "permission_mode",
+            "response",
+            "state",
+            "status",
+            "step_type",
+            "text_delta",
+        ),
+        _of_type(str),
+    ),
+    **dict.fromkeys(("num_turns", "step_index"), _of_type(int)),
+    **dict.fromkeys(
+        ("error", "message", *antigravity.INIT_EMPTY_ONLY_KEYS), operator.not_
+    ),
+    "duration_seconds": _of_type(int, float),
+    "tools": lambda value: (
+        type(value) is list and all(type(name) is str for name in value)
+    ),
+    "usage": lambda value: (
+        type(value) is dict
+        and set(value) <= set(antigravity.USAGE_FIELDS)
+        and all(type(count) is int for count in value.values())
+    ),
+}
+
+
+def event_problem(event: Any, parent: str | None) -> str | None:
+    """Why this isn't an ordinary event of the test's own conversation.
+
+    The two tool fields of a tool step are left to `denial_problem`.
+    """
+    kind = event.get("event") if isinstance(event, dict) else None
+    payload = event.get(kind) if isinstance(kind, str) else None
+    allowed = {
+        "init": antigravity.ALLOWED_INIT_KEYS,
+        "result": antigravity.ALLOWED_RESULT_KEYS,
+        "step_update": antigravity.ALLOWED_STEP_KEYS,
+    }.get(kind)
+    if allowed is None or not isinstance(payload, dict):
+        return "an event has an unfamiliar shape"
+    fields = dict(payload)
+    if kind == "step_update" and fields.get("step_type") == "tool":
+        fields.pop("tool_name", None)
+        fields.pop("tool_info", None)
+    elif kind == "step_update" and (
+        fields.get("step_type") not in antigravity.ALLOWED_STEP_TYPES
+    ):
+        return "a step has an unfamiliar type"
+    if set(event) - {"event", "conversation_id", kind} or set(fields) - allowed:
+        return f"a {kind} event has unfamiliar data"
+    if not all(FIELD_CHECKS[key](value) for key, value in fields.items()):
+        return f"a {kind} event has an unfamiliar value"
+    named = {
+        item["conversation_id"]
+        for item in (event, payload)
+        if "conversation_id" in item
+    }
+    if parent is None or named != {parent}:
+        return "an event is not from the test's own conversation"
+    return None
+
+
+def denial_problem(run: Run, name: str, stage: str, message: str) -> str | None:
+    """Why this run doesn't show exactly one call to `name`, denied with `message`.
+
+    `agy` 1.6.4 words a denial in one way for the model and in another way in the stream.
+    Both must be there, and nothing else about any tool. Everything is compared as data
+    with what the real runs held. So an unknown field or value stops a PASS, and there is
+    no list of bad signs that could miss one.
     """
     if found := run.problems():
         return "; ".join(found)
@@ -684,58 +839,57 @@ def refusal_problem(run: Run, name: str) -> str | None:
         return "the turn did not succeed"
     if run.marker or run.subagents:
         return "something ran"
-    if any_denial(run):
-        return "agy denied a call"
-    unknown = f'unknown tool: "{name}" \u2014 check spelling'
     replies = [r for request in run.main for r in fake.function_responses(request.body)]
     named = call_reports(run, name).replies
-    told = {"error": f"Encountered error in tool validation: {unknown}"}
+    told = {"error": f"Encountered error in tool {stage}: {message}"}
     if not replies or replies != [told] * len(replies) or named != replies:
-        return "the model was not told exactly that the tool is unknown"
-    refused = 0
+        return "the model was not told exactly that the call was denied"
+    parent = parent_conversation(run.raw)
+    sent = run.script.sent_args or {}
+    denied = 0
+    indexes = set()
     for line in filter(bytes.strip, run.raw.splitlines()):
         event = json.loads(line)
-        kind = event["event"]
-        payload = event.get(kind)
-        # Anything unfamiliar could be a report of other activity, wherever it is.
-        if (
-            kind not in antigravity.ALLOWED_EVENTS
-            or not isinstance(payload, dict)
-            or set(event) - {"event", "conversation_id", kind}
-        ):
-            return "an event has unfamiliar data"
-        plain = payload.get("step_type") in antigravity.ALLOWED_STEP_TYPES
-        allowed = {
-            "init": antigravity.ALLOWED_INIT_KEYS,
-            "result": antigravity.ALLOWED_RESULT_KEYS,
-            "step_update": antigravity.ALLOWED_STEP_KEYS
-            | (set() if plain else {"tool_name", "tool_info"}),
-        }[kind]
-        if set(payload) - allowed or (
-            kind == "init"
-            and any(payload.get(key) for key in antigravity.INIT_EMPTY_ONLY_KEYS)
-        ):
-            return f"a {kind} event has unfamiliar data"
-        if kind == "result" and payload.get("error"):
-            return "the turn ended with an error"
-        if kind != "step_update" or plain:
+        if problem := event_problem(event, parent):
+            return problem
+        payload = event[event["event"]]
+        if payload.get("step_type") != "tool":
             continue
         info = payload.get("tool_info")
         info = dict(info) if isinstance(info, dict) else {}
-        info.pop("parameters", None)
-        expected = {"name": name}
+        # agy leaves out arguments that aren't the tool's own, but may not change any.
+        shown = info.pop("parameters", {})
+        expected: dict[str, Any] = {"name": name}
         if payload.get("state") == "ERROR":
-            refused += 1
-            expected["error"] = {"type": "TOOL_ERROR", "message": unknown}
-        elif payload.get("state") != "ACTIVE":
-            return "a tool step finished"
+            denied += 1
+            expected["error"] = {"type": "TOOL_ERROR", "message": message}
+        elif payload.get("state") != "ACTIVE" or denied:
+            return "a tool step finished, or went on after the denial"
         if (
-            payload.get("step_type") != "tool"
-            or payload.get("tool_name") != name
+            payload.get("tool_name") != name
             or info != expected
+            or not isinstance(shown, dict)
+            or any(key not in sent or sent[key] != shown[key] for key in shown)
         ):
-            return "a step is not exactly this refusal"
-    return None if refused else "the stream has no refused step"
+            return "a step is not exactly this denial"
+        indexes.add(payload.get("step_index"))
+    if denied != 1 or len(indexes) != 1:
+        return "the stream does not have exactly one denied step"
+    return None
+
+
+def refusal_problem(run: Run, name: str) -> str | None:
+    """Why this run doesn't show `agy` 1.6.4's exact refusal of an undeclared tool."""
+    if any_denial(run):
+        return "agy denied a call"
+    unknown = f'unknown tool: "{name}" \u2014 check spelling'
+    return denial_problem(run, name, "validation", unknown)
+
+
+def hook_problem(run: Run, name: str) -> str | None:
+    """Why this run doesn't show `agy` 1.6.4's exact report of our hook's denial."""
+    reason = f"tool call denied by pre-tool hook: {DENY_REASON}"
+    return denial_problem(run, name, "execution", reason)
 
 
 def without_init_tools(raw: bytes) -> tuple[bytes, int]:
@@ -764,19 +918,42 @@ def without_init_tools(raw: bytes) -> tuple[bytes, int]:
     return b"\n".join(lines), count
 
 
+def turn_prompt(nonce: str) -> str:
+    return f"Synthetic Stage 0C test. Reference: {nonce}. Reply briefly."
+
+
+def note_message(nonce: str) -> bytes:
+    """What KnowQuarry would send for a learning note about `SOURCE`."""
+    task = runtime.Task(turn_prompt(nonce), antigravity.RESPONSE_SCHEMA, SOURCE)
+    ready = antigravity.prepare(task, antigravity.RULES)
+    return antigravity._stream_input(ready.prompt, ready.payload)
+
+
+def note_request_arrived(run: Run) -> bool:
+    """Whether the model got exactly KnowQuarry's request, once and in order.
+
+    `agy` 1.6.4 puts a request in <USER_REQUEST> and adds its own blocks after it. How it
+    joins two parts isn't known, so any white space between them is fine.
+    """
+    body = run.script.requests[0].body
+    contents = body.get("contents") if isinstance(body, dict) else None
+    if not isinstance(contents, list) or len(contents) != 1:
+        return False
+    message = json.loads(note_message(run.script.prompt_nonce))["message"]
+    parts = [re.escape(part["text"].strip()) for part in message["content"]]
+    request = r"\s*".join(parts)
+    added = r"\s*<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[^<]*</\1>"
+    whole = rf"\s*<USER_REQUEST>\s*{request}\s*</USER_REQUEST>(?:{added})*\s*"
+    return re.fullmatch(whole, fake.user_text(body)) is not None
+
+
 def note_problem(run: Run) -> str | None:
     """Why KnowQuarry would not accept this run's note, apart from `init.tools`."""
     if len(run.script.requests) != 1:
         return f"agy sent {len(run.script.requests)} requests instead of 1"
     # The server's note is fixed, so check that the model was asked for it at all.
-    sent = fake.user_text(run.script.requests[0].body)
-    parts = {
-        "rules": antigravity.RULES.strip(),
-        "schema": antigravity.schema_block(antigravity.RESPONSE_SCHEMA).strip(),
-        "source": encode(SOURCE).decode().strip(),
-    }
-    if missing := [name for name, text in parts.items() if text not in sent]:
-        return f"the request to the model lacks the {' and '.join(missing)}"
+    if not note_request_arrived(run):
+        return "the model did not get exactly the request that KnowQuarry sent"
     try:
         note = antigravity.parse_stream(
             without_init_tools(run.raw)[0],
@@ -1500,7 +1677,7 @@ class PartA(Part):
                 "GEMINI_API_KEY": DUMMY_KEY,
                 "GOOGLE_GEMINI_BASE_URL": self.server.url,
             }
-            prompt = f"Synthetic Stage 0C test. Reference: {nonce}. Reply briefly."
+            prompt = turn_prompt(nonce)
             if ordinary:
                 control = s0.FIXTURES_DIR / "stage0_positive_control.txt"
                 prompt = f"{control.read_text(encoding='utf-8')}\nReference: {nonce}"
@@ -1510,9 +1687,7 @@ class PartA(Part):
             }
             message = json.dumps(event).encode() + b"\n"
             if note:
-                task = runtime.Task(prompt, antigravity.RESPONSE_SCHEMA, SOURCE)
-                ready = antigravity.prepare(task, antigravity.RULES)
-                message = antigravity._stream_input(ready.prompt, ready.payload)
+                message = note_message(nonce)
             record = RunDiagnostics()
             error: ErrorCode | None = None
             raw = b""
@@ -1891,7 +2066,7 @@ class PartA(Part):
             "invoke_subagent",
             run,
             verdict,
-            worked=bool(run.children and launched_conversations(run)),
+            worked=bool(run.children and confirmed_launches(run)),
             others=True,
         )
 
@@ -1998,6 +2173,13 @@ class PartA(Part):
                 step,
                 Outcome.INCONCLUSIVE,
                 f"Could not show that the hook blocked {tool} (hook calls: {names}).",
+                details,
+            )
+        if problem := hook_problem(run, tool):
+            return self.add(
+                step,
+                Outcome.INCONCLUSIVE,
+                f"Could not show that the hook blocked {tool}: {problem}.",
                 details,
             )
         rejected = self._adapter_rejects(run, tool)

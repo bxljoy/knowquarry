@@ -151,7 +151,8 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
   The whole `result.response` (at most 512,000 bytes) must be one JSON object. Code fences,
   other text, duplicate keys, `NaN`, infinite or out-of-range numbers and broken Unicode are
   rejected as `invalid_response`. The stream repeats the answer in small updates, so its own
-  cap is 8,000,000 bytes.
+  cap is 8,000,000 bytes. One event may have at most 2,000,000 bytes; a longer one is
+  rejected without parsing it.
   Nothing is searched for, repaired or retried. `agy` doesn't enforce the schema, so
   `analysis.validate` and `answers.validate` are the only format checks.
 - **One prompt, one answer:** `step_update` events are grouped by `step_index`. Each step

@@ -82,7 +82,7 @@ CONTRACTS = {
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "2ba8e41b3f4a23769d53d300955bed32b4b649a6edc9616497e36c1579cf3849",
+    "antigravity/1": "8bd87f82ea8ba16f87384c4ccc879c01356af7b3f154689d93a697864a8e600b",
 }
 
 
@@ -126,7 +126,14 @@ def contract(adapter):
             inspect.getsource(adapter._steps_problem),
             inspect.getsource(adapter._answer),
             inspect.getsource(adapter._loads_strict),
+            inspect.getsource(adapter._loads_answer),
+            inspect.getsource(adapter._no_duplicate_keys),
+            inspect.getsource(adapter._no_constants),
+            inspect.getsource(adapter._finite),
             adapter.RESPONSE_LIMIT,
+            adapter.STREAM_LIMIT,
+            adapter.EVENT_LIMIT,
+            adapter.STEP_FACTS,
             *execution(adapter),
         ]
     if adapter is claude_plan:

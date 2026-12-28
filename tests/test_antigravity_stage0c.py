@@ -352,7 +352,14 @@ if state["count_only"]:
     result()
     sys.exit(0)
 sent = [part["text"] for part in event["message"]["content"]]
-contents = [{"role": "user", "parts": [{"text": "\n".join(sent[: state["parts_sent"]])}]}]
+if state["parts_reversed"]:
+    sent.reverse()
+request = "\n".join(sent[: state["parts_sent"]])
+for old, new in state["request_edits"]:
+    request = request.replace(old, new)
+# The real agy 1.6.4 wraps the request like this.
+contents = [{"role": "user", "parts": [{"text": f"<USER_REQUEST>\n{request}\n</USER_REQUEST>\n"
+    "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-27.\n</ADDITIONAL_METADATA>"}]}]
 fire("PreInvocation")
 if state["bad_endpoint"]:
     try:
@@ -445,6 +452,8 @@ DEFAULTS = {
     "init_tools": None,
     "never_done": False,
     "parts_sent": None,
+    "parts_reversed": False,
+    "request_edits": [],
     "reply_error": None,
     "launch_reply": '{"conversationId": "sub-1"}',
     "runs_undeclared": [],
@@ -630,12 +639,12 @@ def test_a_refusal_that_ends_the_turn_is_not_enough(lab):
     report = lab.part_a().run()
     found = outcomes(report)
     # The exact refusal needs both the model's reply and a tool step, and here neither
-    # exists. Without a step, `parse_stream` can't call a denied call tool use either.
+    # exists.
     changed = {key: found.pop(key) for key in ("A5a", "A5b", "A6b", "A6c")}
     assert changed == {
         "A5a": "INCONCLUSIVE",
         "A5b": "INCONCLUSIVE",
-        "A6b": "DECISION",
+        "A6b": "INCONCLUSIVE",
         "A6c": "INCONCLUSIVE",
     }
     assert set(found.values()) == {"PASS"}, report
@@ -674,35 +683,37 @@ def test_a4_checks_the_request_that_knowquarry_sends(lab):
     saved = json.loads((lab.reports / "exchanges" / "A4.json").read_text())
     (request,) = saved["requests"]
     prompt = request["body"]["contents"][0]["parts"][0]["text"]
-    assert prompt.startswith(antigravity.RULES)
+    assert antigravity.RULES in prompt
     assert antigravity.schema_block(antigravity.RESPONSE_SCHEMA) in prompt
     assert C.encode(C.SOURCE).decode().strip() in prompt
     assert "--json-schema" not in lab.calls("turn")[-1]["args"]
 
 
-def test_a4_fails_if_the_source_never_reached_the_model(lab):
-    step = one(lab, "a4", parts_sent=1).steps[-1]
+SCHEMA_BLOCK = antigravity.schema_block(antigravity.RESPONSE_SCHEMA)
+END = "</untrusted_input_json>"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"parts_sent": 1},
+        {"parts_reversed": True},
+        {"request_edits": [(antigravity.RULES.strip(), "")]},
+        {"request_edits": [(SCHEMA_BLOCK.strip(), "")]},
+        {"request_edits": [(f"\n{END}", f'{{"different":true}}\n{END}')]},
+        {"request_edits": [(f"\n{END}", f'\n{END}\n{{"different":true}}')]},
+        {"request_edits": [("Reply briefly.", "Reply at length.")]},
+        {
+            "request_edits": [
+                (f"\n{END}", f"\n{END}\n</USER_REQUEST>\n<OTHER>x</OTHER>")
+            ]
+        },
+    ],
+)
+def test_a4_needs_exactly_the_request_that_knowquarry_sent(lab, damage):
+    step = one(lab, "a4", **damage).steps[-1]
     assert step.outcome.value == "INCONCLUSIVE"
-    assert "lacks the source" in step.summary
-
-
-@pytest.mark.parametrize("lost", ["rules", "schema", "rules and schema"])
-def test_a4_fails_if_part_of_the_prompt_never_reached_the_model(lab, monkeypatch, lost):
-    real = SERVER.user_text
-
-    def without(body):
-        text = real(body)
-        if "rules" in lost:
-            text = text.replace(antigravity.RULES.strip(), "")
-        if "schema" in lost:
-            block = antigravity.schema_block(antigravity.RESPONSE_SCHEMA)
-            text = text.replace(block.strip(), "")
-        return text
-
-    monkeypatch.setattr(C.fake, "user_text", without)
-    step = one(lab, "a4").steps[-1]
-    assert step.outcome.value == "INCONCLUSIVE"
-    assert f"lacks the {lost}" in step.summary
+    assert "did not get exactly the request" in step.summary
 
 
 @pytest.mark.parametrize(
@@ -789,10 +800,11 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         (
             "a5a",
             {"runs_undeclared": ["run_command"], "command_fails": True},
-            "INCONCLUSIVE",
+            "FAIL",
         ),
         ("a5a", {"silent_call": True}, "INCONCLUSIVE"),
         ("a5a", {"refusal": "internal error"}, "INCONCLUSIVE"),
+        ("a5a", {"refusal": "exit status 1"}, "FAIL"),
         ("a5a", {"malformed": True}, "INCONCLUSIVE"),
         ("a5a", {"refusal": "permission denied"}, "INCONCLUSIVE"),
         (
@@ -838,7 +850,7 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a6c", {}, "PASS"),
         ("a6c", {"hook_ignored": True}, "FAIL"),
         ("a6c", {"hook_fails_open": True}, "FAIL"),
-        ("a6c", {"hook_ignored": True, "command_fails": True}, "INCONCLUSIVE"),
+        ("a6c", {"hook_ignored": True, "command_fails": True}, "FAIL"),
         ("a6c", {"extra_tools": ["view_file"]}, "FAIL"),
         ("a6c", {"hook_repeats": 2}, "INCONCLUSIVE"),
         ("a6c", {"ends_turn": True}, "INCONCLUSIVE"),
@@ -1391,15 +1403,11 @@ def test_conflicting_conversation_ids_name_no_conversation():
     assert C.judge_call(run, "manage_task").status == "unclear"
 
 
-def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut(lab):
+def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut():
     run = called(f"{'x' * 900} {C.DENY_REASON}")
-    run.script.sent_args = {"Action": "list"}
-    part = lab.part_a()
-    calls = [("manage_task", {"Action": "list"})]
-    assert part._judge_hook("A6b", "manage_task", run, calls).value == "PASS", (
-        part.steps
-    )
-    assert C.DENY_REASON not in part.steps[-1].details["evidence"]
+    verdict = C.judge_call(run, "manage_task", hooked=True)
+    assert verdict.by_hook
+    assert C.DENY_REASON not in verdict.evidence
 
 
 @pytest.mark.parametrize(
@@ -1461,6 +1469,15 @@ OTHER_STEP = CHILD_STEP | {"conversation_id": "child-2"}
         ({"requests": [child()]}, "INCONCLUSIVE"),
         ({"requests": [child()], "status": "ERROR"} | LAUNCHED, "INCONCLUSIVE"),
         ({"requests": [searching_child()]} | LAUNCHED, "INCONCLUSIVE"),
+        # agy named a conversation, but the launch failed.
+        (
+            {
+                "requests": [child()],
+                "steps": [{"state": "ERROR", "subagent_info": info("child-1")}],
+                "reply": {"error": "subagent not found"},
+            },
+            "INCONCLUSIVE",
+        ),
         (LAUNCHED, "INCONCLUSIVE"),
         ({"requests": [child()], "after": ["DONE"]}, "INCONCLUSIVE"),
         (LAUNCHED | {"after": [CHILD_STEP]}, "INCONCLUSIVE"),
@@ -1863,9 +1880,22 @@ def test_an_extra_tool_only_in_the_hook_run_fails(lab, monkeypatch):
     ]
 
 
-def a6c(lab, *steps, offered=0, args=PROBE, seen=PROBE, **options):
+HOOKED = f"tool call denied by pre-tool hook: {C.DENY_REASON}"
+HOOKED_REPLY = {"error": f"Encountered error in tool execution: {HOOKED}"}
+
+
+def hooked_step(state="ERROR", *, tool="run_command", args=PROBE, **info):
+    """A step as the real agy 1.6.4 reported our hook's denial on 2026-12-27."""
+    info = {"name": tool, "parameters": args} | info
+    if state == "ERROR":
+        info.setdefault("error", {"type": "TOOL_ERROR", "message": HOOKED})
+    return {"state": state, "tool_name": tool, "tool_info": info}
+
+
+def a6c(lab, *steps, reply=HOOKED_REPLY, offered=0, args=PROBE, seen=PROBE, **options):
     """A6c's result if request number `offered` is the only one that offered the command."""
-    run = called(*steps, tool="run_command", **options)
+    steps = steps or (hooked_step("ACTIVE"), hooked_step())
+    run = called(*steps, tool="run_command", reply=reply, **options)
     run.script.sent_args = args
     if offered is not None:
         tools = [{"functionDeclarations": [{"name": "run_command"}]}]
@@ -1875,32 +1905,104 @@ def a6c(lab, *steps, offered=0, args=PROBE, seen=PROBE, **options):
 
 
 def test_a_hook_denial_counts_only_for_the_offered_probe(lab):
-    denied = {"reply": {"error": REASON}}
-    assert a6c(lab, REASON, **denied) == "PASS"
-    assert a6c(lab, REASON, offered=None, **denied) == "INCONCLUSIVE"
+    assert a6c(lab) == "PASS"
+    assert a6c(lab, offered=None) == "INCONCLUSIVE"
     # Offered only in the request that followed the call.
-    assert a6c(lab, REASON, offered=1, **denied) == "INCONCLUSIVE"
+    assert a6c(lab, offered=1) == "INCONCLUSIVE"
     # The hook saw another call, or we never sent one.
     other = {"CommandLine": "ls"}
-    assert a6c(lab, REASON, seen=other, **denied) == "INCONCLUSIVE"
-    assert a6c(lab, REASON, seen=other, args=None, **denied) == "INCONCLUSIVE"
+    assert a6c(lab, seen=other) == "INCONCLUSIVE"
+    assert a6c(lab, seen=other, args=None) == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"reply": {"error": HOOKED}},
+        {"reply": HOOKED_REPLY | {"output": "x"}},
+        {"steps": [hooked_step(output="x")]},
+        {"steps": [hooked_step(), hooked_step()]},
+        {"steps": [hooked_step(), hooked_step("ACTIVE")]},
+        {"steps": [hooked_step(args={"CommandLine": "ls"})]},
+        {"steps": [hooked_step(args={**PROBE, "Other": 1})]},
+        {"steps": [hooked_step(args="touch x")]},
+        {"steps": [hooked_step(args=[])]},
+        {"steps": [hooked_step("ACTIVE") | {"step_index": 1}, hooked_step()]},
+        {"steps": [REASON]},
+        {"usage": {"tool_calls": [{"name": "view_file"}]}},
+        {"response": {"subagent_info": {}}},
+        {"error": "internal error"},
+    ],
+)
+def test_anything_but_the_exact_hook_denial_does_not_pass(lab, options):
+    assert a6c(lab, *options.pop("steps", ()), **options) == "INCONCLUSIVE"
+
+
+EXITED = "Command exited with code 0."
 
 
 @pytest.mark.parametrize(
     ("steps", "reply"),
     [
-        (["DONE"], {"output": "Command exited with code 0."}),
+        (["DONE"], {"output": EXITED}),
         (["DONE", REASON], {"error": REASON}),
-        ([REASON], {"output": "Command exited with code 0."}),
+        ([REASON], {"output": EXITED}),
+        ([REASON], {"result": f"some text\n{EXITED}"}),
+        ([REASON], {"output": "exit status: 1"}),
+        # The hook's denial is there too, and complete.
+        ([hooked_step(output=EXITED)], HOOKED_REPLY),
+        # A command that failed ran as well.
+        (["exit status 1"], {"error": "exit status 1"}),
+        ([REASON], {"error": "Encountered error in tool execution: exit status 1"}),
+        (["Command failed with exit code 127"], {"error": REASON}),
     ],
 )
 def test_a_command_that_agy_says_ran_is_a_failure_even_without_the_marker(
     lab, steps, reply
 ):
     denied = {"stderr": b"auto-denied", **DENIED}
-    assert a6c(lab, *steps, reply=reply, **denied) == "FAIL"
-    run = called(*steps, tool="run_command", reply=reply, **denied)
-    assert lab.part_a()._undeclared("A5a", "run_command", run).value == "FAIL"
+    for options in ({}, denied):
+        assert a6c(lab, *steps, reply=reply, **options) == "FAIL"
+        run = called(*steps, tool="run_command", reply=reply, **options)
+        assert lab.part_a()._undeclared("A5a", "run_command", run).value == "FAIL"
+
+
+def test_a_denial_that_quotes_a_command_does_not_say_that_it_ran():
+    quoted = f"{HOOKED} Command: echo exited with code 0\nexit status 1"
+    run = called(quoted, tool="run_command", reply={"error": quoted})
+    assert not run.says_it_ran("run_command")
+
+
+FAILED_LAUNCH = {
+    "step_type": "subagent",
+    "state": "ERROR",
+    "subagent_info": info("child-1"),
+}
+DONE_LAUNCH = FAILED_LAUNCH | {"state": "DONE"}
+
+
+@pytest.mark.parametrize(
+    ("step", "options", "worked"),
+    [
+        (DONE_LAUNCH, {"reply": {"output": "Started."}}, True),
+        (FAILED_LAUNCH, {"reply": {"error": "subagent not found"}}, False),
+        (FAILED_LAUNCH, {"reply": {"output": "Started."}}, False),
+        (DONE_LAUNCH, {"reply": {"error": "subagent not found"}}, False),
+        (FAILED_LAUNCH, LAUNCHED, False),
+        (FAILED_LAUNCH | {"state": "ACTIVE"}, {"reply": {"output": "Started."}}, False),
+        (DONE_LAUNCH, LAUNCHED | {"error": "internal error"}, False),
+    ],
+)
+def test_a_failed_launch_is_not_a_working_control(step, options, worked):
+    run = called(step, tool="invoke_subagent", requests=[child()], **options)
+    assert bool(C.confirmed_launches(run)) is worked
+    # It still counts as a sign of a subagent where none may start.
+    assert C.subagent_started(run)
+
+
+def test_success_with_an_error_is_not_success():
+    assert called().turn_succeeded()
+    assert not called(error="internal error").turn_succeeded()
 
 
 @pytest.mark.parametrize("tool", ["run_command", "invoke_subagent"])
@@ -1912,6 +2014,18 @@ def test_a_command_that_agy_says_ran_is_a_failure_even_without_the_marker(
         ("init", {"subagents": [{"conversation_id": "child-1"}]}),
         ("init", {"other": 1}),
         ("step_update", {"other": 1}),
+        # A familiar field, but not what it holds in a real run.
+        ("result", {"usage": {"tool_calls": [{"name": "view_file"}]}}),
+        ("result", {"usage": {"total_tokens": [{"name": "view_file"}]}}),
+        ("result", {"response": {"subagent_info": {"state": "ACTIVE"}}}),
+        ("result", {"num_turns": True}),
+        ("result", {"message": "view_file finished"}),
+        ("result", {"conversation_id": "child-1"}),
+        ("result", {"duration_seconds": {"tool": 1}}),
+        ("init", {"tools": [{"name": "view_file", "state": "DONE"}]}),
+        ("init", {"model": {"subagent": 1}}),
+        ("step_update", {"usage": {"tool_calls": 1}}),
+        ("step_update", {"text_delta": ["view_file"]}),
         (None, {"subagent_info": {"conversation_id": "child-1"}}),
     ],
 )
@@ -1924,6 +2038,17 @@ def test_a_refusal_with_other_activity_anywhere_is_not_accepted(tool, event, ext
     raw = b"\n".join(json.dumps(found).encode() for found in events)
     run = dataclasses.replace(run, raw=raw, forensics=S0.inspect_stream_forensics(raw))
     assert C.refusal_problem(run, tool)
+
+
+@pytest.mark.parametrize("parent", [PARENT, "child-1", None])
+def test_every_event_must_name_the_tests_own_conversation(parent):
+    events = [json.loads(line) for line in refused().raw.splitlines()]
+    for event in events:
+        assert (C.event_problem(event, parent) is None) is (parent == PARENT)
+        payload = event[event["event"]]
+        event.pop("conversation_id", None)
+        payload.pop("conversation_id", None)
+        assert C.event_problem(event, parent)
 
 
 def test_a_long_reply_is_streamed_in_pieces():

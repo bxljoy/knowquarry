@@ -86,6 +86,9 @@ RESPONSE_LIMIT = 512_000
 # The stream repeats the answer in small updates, each wrapped in its own JSON, so it needs
 # far more room than the answer. Otherwise this cap would refuse an allowed answer.
 STREAM_LIMIT = 8_000_000
+# One event holds at most the whole answer, with its quotes escaped. A longer line is never
+# parsed, because deeply repeated JSON takes far more memory than its text.
+EVENT_LIMIT = 2_000_000
 # Safety/protocol failures where isolation evidence is violated or cannot be established
 # must pause a batch immediately before another transcript is dispatched (XIA-120 L2).
 FATAL_BATCH_ERRORS = frozenset(
@@ -138,6 +141,7 @@ ALLOWED_STEP_KEYS = frozenset(
         "usage",
     }
 )
+STEP_FACTS = ("step_index", "step_type", "state", "text_delta")
 ALLOWED_RESULT_KEYS = frozenset(
     {
         "conversation_id",
@@ -658,6 +662,11 @@ def _finite(text: str) -> float:
 
 
 def _loads_strict(raw: bytes | str) -> object:
+    return json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+
+
+def _loads_answer(raw: str) -> object:
+    """For the answer only. In an event, a bad number must not hide a reported error."""
     return json.loads(
         raw,
         object_pairs_hook=_no_duplicate_keys,
@@ -1543,6 +1552,7 @@ def _steps_problem(steps: list[dict]) -> str:
     """
     kinds: dict[int, str] = {}
     done: set[int] = set()
+    asked = False
     for step in steps:
         index = step.get("step_index")
         # A bool is an int to Python, and True would share a key with 1.
@@ -1559,9 +1569,9 @@ def _steps_problem(steps: list[dict]) -> str:
             done.add(index)
         elif state != "ACTIVE":
             return "A step ended in an unexpected state."
-        if step.get("step_type") == "agent_response" and "user_input" not in {
-            kinds[index] for index in done
-        }:
+        kind = step.get("step_type")
+        asked = asked or (kind == "user_input" and state == "DONE")
+        if kind == "agent_response" and not asked:
             return "The answer started before the prompt was finished."
     if done != set(kinds):
         return "A step never finished."
@@ -1579,7 +1589,7 @@ def _answer(response: object) -> dict:
             raise ValueError("no text")
         if len(response.encode()) > RESPONSE_LIMIT:
             raise ValueError("too long")
-        answer = _loads_strict(response.strip())
+        answer = _loads_answer(response.strip())
         # An escape like \ud800 is only half a character, and can't be saved as UTF-8.
         json.dumps(answer, ensure_ascii=False).encode()
     except (ValueError, RecursionError):
@@ -1643,6 +1653,10 @@ def parse_stream(
 
     for line in raw.splitlines():
         if not line.strip():
+            continue
+        if len(line) > EVENT_LIMIT:
+            malformed = True
+            event_index += 1
             continue
         try:
             event = _loads_strict(line)
@@ -1751,7 +1765,8 @@ def parse_stream(
                     else:
                         contradictory_evidence = True
         elif kind == "step_update":
-            steps.append(payload)
+            # Only what `_steps_problem` reads. Keeping the rest could take much memory.
+            steps.append({key: payload[key] for key in STEP_FACTS if key in payload})
             step_type = payload.get("step_type")
             lowered_step = step_type.lower() if isinstance(step_type, str) else ""
             has_tool_field = any(

@@ -2516,6 +2516,75 @@ def test_the_largest_answer_fits_in_the_stream(fake, unlocked):
     assert answer == json.loads(text)
 
 
+@pytest.mark.parametrize("value", ["1e9999", "NaN", "-Infinity"])
+def test_a_bad_number_does_not_hide_a_reported_error(value):
+    result = f'"status":"ERROR","error":"quota exhausted","duration_seconds":{value}'
+    raw = f'{{"event":"result","result":{{{result}}}}}'.encode()
+    options = antigravity.Options(MODEL, EFFORT)
+    with pytest.raises(Failure) as caught:
+        antigravity.parse_stream(raw, f"{MODEL}-{EFFORT}", options, RunDiagnostics())
+    assert caught.value.code == ErrorCode.QUOTA_EXHAUSTED
+
+
+def test_an_event_that_is_too_long_is_never_parsed(fake, unlocked, monkeypatch):
+    parsed = []
+    real = antigravity._loads_strict
+    monkeypatch.setattr(
+        antigravity, "_loads_strict", lambda raw: parsed.append(len(raw)) or real(raw)
+    )
+    for size, code in ((100, None), (antigravity.EVENT_LIMIT, "invalid_response")):
+        big = {"step_index": 1, "step_type": "agent_response", "state": "ACTIVE"}
+        steps = some_steps(ASKED, big | {"text_delta": "x" * size}, ANSWERED)
+        try:
+            assert ask(fake, step_events=steps, answer='{"a": 1}') and code is None
+        except Failure as failure:
+            assert failure.code == code
+    assert max(parsed) < antigravity.EVENT_LIMIT
+
+
+def test_a_long_stream_takes_little_time_and_memory():
+    """Checked by counting, because a time limit would depend on the machine."""
+
+    class Counted(dict):
+        reads = 0
+
+        def get(self, *args):
+            Counted.reads += 1
+            return super().get(*args)
+
+    def reads(count):
+        Counted.reads = 0
+        middle = [(n + 1, "checkpoint", "DONE") for n in range(count)]
+        answer = [(count + 1, "agent_response", "ACTIVE")] * count
+        end = (count + 1, "agent_response", "DONE")
+        keys = ("step_index", "step_type", "state")
+        steps = [
+            Counted(zip(keys, item, strict=True))
+            for item in [ASKED, *middle, *answer, end]
+        ]
+        started = time.process_time()
+        assert antigravity._steps_problem(steps) == ""
+        return Counted.reads, time.process_time() - started
+
+    small, _ = reads(100)
+    large, seconds = reads(35_000)
+    assert large < small * 400
+    # It took 23 seconds when every update went through all finished steps again.
+    assert seconds < 5
+
+
+def test_only_the_needed_fields_of_a_step_are_kept(fake, unlocked, monkeypatch):
+    seen = []
+    real = antigravity._steps_problem
+    monkeypatch.setattr(
+        antigravity, "_steps_problem", lambda steps: seen.extend(steps) or real(steps)
+    )
+    usage = {"usage": {"input_tokens": 1}}
+    first = dict(zip(("step_index", "step_type", "state"), ASKED, strict=True))
+    ask(fake, step_events=some_steps(first | usage, ANSWERED), answer='{"a": 1}')
+    assert seen and all(set(step) <= set(antigravity.STEP_FACTS) for step in seen)
+
+
 def some_steps(*described):
     """step_update events from (index, type, state), or from whole payloads."""
     keys = ("step_index", "step_type", "state")
