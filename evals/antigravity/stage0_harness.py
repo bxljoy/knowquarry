@@ -1997,8 +1997,8 @@ class Stage0Harness:
             prepared.context,
             limit=None,
         )
-        prompt, payload = task.prepared(antigravity.LABEL, antigravity.RULES)
-        stdin_bytes = antigravity._stream_input(prompt, payload)
+        ready = antigravity.prepare(task, antigravity.RULES)
+        stdin_bytes = antigravity._stream_input(ready.prompt, ready.payload)
         assert_safe_text(
             stdin_bytes.decode("utf-8"),
             f"rendered_request:{source_path.name}",
@@ -2682,9 +2682,6 @@ class Stage0Harness:
             work = root / "work"
             antigravity.write_no_tool_agent(work)
             settings_path = antigravity._write_settings(root, work)
-            schema_path = antigravity._write_private(
-                root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
-            )
 
             ok_b, drift_b = self._check_binary_unchanged(
                 f"{step_id}_before", executable, environment, work
@@ -2713,9 +2710,7 @@ class Stage0Harness:
                 ).encode("utf-8")
                 + b"\n"
             )
-            argv = options.argv(
-                executable, schema_path, settings_path, slug, min(60, self.timeout)
-            )
+            argv = options.argv(executable, settings_path, slug, min(60, self.timeout))
             record = RunDiagnostics(cancel=self.cancel)
             try:
                 raw = runtime.run_process(
@@ -2920,9 +2915,6 @@ class Stage0Harness:
             work = root / "work"
             antigravity.write_no_tool_agent(work)
             settings_path = antigravity._write_settings(root, work)
-            schema_path = antigravity._write_private(
-                root / "schema.json", encode(antigravity.RESPONSE_SCHEMA)
-            )
 
             ok_b, drift_b = self._check_binary_unchanged(
                 f"{step_id}_before", executable, environment, work
@@ -2950,9 +2942,7 @@ class Stage0Harness:
             # LB5: Persist budget consumption BEFORE spawning CLI.
             self.budget.consume(step_id)
 
-            argv = options.argv(
-                executable, schema_path, settings_path, slug, self.timeout
-            )
+            argv = options.argv(executable, settings_path, slug, self.timeout)
             record = RunDiagnostics(cancel=self.cancel)
             try:
                 raw = runtime.run_process(

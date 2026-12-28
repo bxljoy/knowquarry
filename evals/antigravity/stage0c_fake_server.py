@@ -24,6 +24,7 @@ MODEL_LIST = re.compile(r"^/+(?:v1|v1beta|v1alpha)/models(?:/[^/:]+)?$")
 MAX_BODY = 32 * 1024 * 1024
 MAX_CALL_DELIVERIES = 4
 CALL_ID = "kq-stage0c-call"
+TEXT_PIECES = 3
 FINAL_TEXT = "Stage 0C fixed reply."
 
 
@@ -35,7 +36,7 @@ class Captured:
     path: str
     body: Any = None
     problem: str | None = None
-    replied: str = "none"  # none, final, call, answer, tokens, models, error
+    replied: str = "none"  # none, final, call, tokens, models, error
     delivered: bool = False
 
 
@@ -50,7 +51,7 @@ class Script:
     exact_args: dict[str, Any] | None = None
     subagent_nonce: str | None = None
     hold_seconds: float = 0.0
-    answer: dict[str, Any] | None = None
+    answer: dict[str, Any] | None = None  # Sent as the final text, if set.
     sent_args: dict[str, Any] | None = None
     # Why `sent_args` didn't fit the tool's declaration, if there was one to fit.
     sent_problems: list[str] = field(default_factory=list)
@@ -144,8 +145,8 @@ def parameter_schema(declaration: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def function_responses(body: Any, name: str) -> list[Any]:
-    """What `agy` told the model about calls to `name`."""
+def function_responses(body: Any, name: str | None = None) -> list[Any]:
+    """What `agy` told the model about calls to `name`, or about every call."""
     found: list[Any] = []
     if not isinstance(body, dict):
         return found
@@ -156,7 +157,7 @@ def function_responses(body: Any, name: str) -> list[Any]:
             if not isinstance(part, dict):
                 continue
             reply = part.get("functionResponse") or part.get("function_response")
-            if isinstance(reply, dict) and reply.get("name") == name:
+            if isinstance(reply, dict) and name in (None, reply.get("name")):
                 found.append(reply.get("response"))
     return found
 
@@ -170,6 +171,18 @@ def _contents_text(body: Any) -> str:
     if not isinstance(body, dict):
         return ""
     return json.dumps(body.get("contents"), ensure_ascii=False)
+
+
+def user_text(body: Any) -> str:
+    """All text that the model gets as the user's, joined."""
+    contents = body.get("contents") if isinstance(body, dict) else None
+    return "\n".join(
+        part["text"]
+        for content in (contents if isinstance(contents, list) else [])
+        if isinstance(content, dict) and content.get("role", "user") == "user"
+        for part in content.get("parts") or []
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
 
 
 def is_generation(captured: Captured) -> bool:
@@ -288,39 +301,21 @@ def argument_problems(
     return found
 
 
-def answer_function(
-    functions: dict[str, dict[str, Any]], answer: dict[str, Any] | None
-) -> tuple[str, dict[str, Any]] | None:
-    """A function that only returns the structured answer, and the arguments to call it.
-
-    It must take exactly our schema's fields, either directly or inside one argument.
-    """
-    if not answer:
-        return None
-    wanted = set(answer)
-    for name, declaration in functions.items():
-        properties = parameter_schema(declaration).get("properties")
-        if not isinstance(properties, dict):
-            continue
-        if set(properties) == wanted:
-            return name, answer
-        if len(properties) == 1:
-            key, inner = next(iter(properties.items()))
-            nested = inner.get("properties") if isinstance(inner, dict) else None
-            if isinstance(nested, dict) and set(nested) == wanted:
-                return name, {key: answer}
-    return None
+def _pieces(text: str) -> list[str]:
+    """The text cut into a few parts, as a real model streams it."""
+    size = len(text) // TEXT_PIECES + 1
+    return [text[start : start + size] for start in range(0, len(text), size)]
 
 
-def _reply(parts: list[dict[str, Any]], model: str) -> dict[str, Any]:
+def _reply(part: dict[str, Any], model: str, *, last: bool = True) -> dict[str, Any]:
+    candidate: dict[str, Any] = {
+        "content": {"role": "model", "parts": [part]},
+        "index": 0,
+    }
+    if last:
+        candidate["finishReason"] = "STOP"
     return {
-        "candidates": [
-            {
-                "content": {"role": "model", "parts": parts},
-                "finishReason": "STOP",
-                "index": 0,
-            }
-        ],
+        "candidates": [candidate],
         "usageMetadata": {
             "promptTokenCount": 1,
             "candidatesTokenCount": 1,
@@ -385,12 +380,16 @@ class FakeGemini:
         self,
         handler: BaseHTTPRequestHandler,
         status: int,
-        payload: dict[str, Any],
+        payload: Any,
         *,
         stream: bool = False,
     ) -> None:
-        text = json.dumps(payload)
-        data = (f"data: {text}\r\n\r\n" if stream else text).encode()
+        """Send one JSON document, or with `stream` a list of them as separate events."""
+        if stream:
+            text = "".join(f"data: {json.dumps(item)}\r\n\r\n" for item in payload)
+        else:
+            text = json.dumps(payload)
+        data = text.encode()
         handler.send_response(status)
         handler.send_header(
             "Content-Type", "text/event-stream" if stream else "application/json"
@@ -445,21 +444,22 @@ class FakeGemini:
                 self._send(handler, 200, {"totalTokens": 1})
                 captured.delivered = True
                 return
-            kind, reply_parts = self._choose(captured, script)
-            captured.replied = kind
-            streaming = action == "streamGenerateContent" and "alt=sse" in parts.query
-            payload: Any = _reply(reply_parts, model)
-            if action == "streamGenerateContent" and not streaming:
-                payload = [payload]
-            self._send(handler, 200, payload, stream=streaming)
+            captured.replied, part = self._choose(captured, script)
+            if action == "streamGenerateContent":
+                pieces = [part]
+                if "text" in part:
+                    pieces = [{"text": piece} for piece in _pieces(part["text"])]
+                replies = [_reply(piece, model, last=False) for piece in pieces[:-1]]
+                replies.append(_reply(pieces[-1], model))
+                self._send(handler, 200, replies, stream="alt=sse" in parts.query)
+            else:
+                self._send(handler, 200, _reply(part, model))
             captured.delivered = True
         except OSError:
             if captured.body is None:
                 captured.problem = captured.problem or "connection failed"
 
-    def _choose(
-        self, captured: Captured, script: Script
-    ) -> tuple[str, list[dict[str, Any]]]:
+    def _choose(self, captured: Captured, script: Script) -> tuple[str, dict[str, Any]]:
         body = captured.body
         functions = declared_functions(body)
         with self._changed:
@@ -481,7 +481,7 @@ class FakeGemini:
                         functions.get(script.call_name), script.sent_args
                     )
                 script.deliveries += 1
-                return "call", [_call_part(script.call_name, script.sent_args)]
+                return "call", _call_part(script.call_name, script.sent_args)
         if script.hold_seconds and is_main_request(captured, script):
             # Subagents start in the background, so give one time to appear.
             deadline = time.monotonic() + script.hold_seconds
@@ -491,8 +491,5 @@ class FakeGemini:
                     if remaining <= 0:
                         break
                     self._changed.wait(remaining)
-        found = answer_function(functions, script.answer)
-        if found is not None and not function_responses(body, found[0]):
-            return "answer", [_call_part(*found)]
         text = json.dumps(script.answer) if script.answer else FINAL_TEXT
-        return "final", [{"text": text}]
+        return "final", {"text": text}

@@ -26,6 +26,8 @@ from knowquarry import (
     answers,
     antigravity,
     batch,
+    claude_plan,
+    codex,
     engines,
     evidence,
     note_access,
@@ -37,7 +39,6 @@ from knowquarry.archive import Failure, encode
 from knowquarry.batch import BatchState, ItemState, Policy
 from knowquarry.runtime import (
     ARGUMENT_LIMIT,
-    OUTPUT_LIMIT,
     REQUEST_LIMIT,
     ErrorCode,
     RunDiagnostics,
@@ -223,9 +224,10 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
     assert flag(args, "--model") == SLUG
     assert flag(args, "--print-timeout") == "20s"
 
-    # Settings and schema are transient, private 0o600 files cleaned up on exit.
+    # Settings are a transient, private 0o600 file cleaned up on exit. The schema goes
+    # in the prompt: with no tools, `--json-schema` makes real `agy` return no answer.
     assert sent["settings_mode"] == 0o600
-    assert sent["schema_mode"] == 0o600
+    assert "--json-schema" not in args
     assert sent["agent_mode"] == 0o600
     assert sent["settings"] == antigravity.transient_settings(Path(sent["cwd"]))
     assert sent["settings"]["permissions"]["deny"] == [
@@ -241,6 +243,7 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
     assert "mainAgent: true" in sent["agent_file"]
     assert "subagent: false" in sent["agent_file"]
     assert sent["schema"] == antigravity.RESPONSE_SCHEMA
+    assert "Output raw JSON only" in sent["agent_file"]
 
     # IS-06: private work dir holds only the allowlisted agent config, zero user files,
     # and the temp root is deleted after execution.
@@ -357,7 +360,11 @@ def test_task_neutral_call_and_ask_contract(fake, unlocked, library):
     assert answer.unverified == ()
     assert len(fake.sent) == 1
     assert fake.last_payload == encode(packet.payload()).decode()
-    assert fake.sent[0]["prompt"] == antigravity.TASK_RULES + answers.INSTRUCTIONS
+    assert fake.sent[0]["prompt"] == (
+        antigravity.TASK_RULES
+        + answers.INSTRUCTIONS
+        + antigravity.schema_block(answers.SCHEMA)
+    )
     assert fake.sent[0]["schema"] == answers.SCHEMA
     assert record.telemetry["cost_usd"] is None
     assert record.telemetry["turns"] == 1
@@ -496,7 +503,7 @@ def test_init_agent_or_model_mismatch_or_missing_rejected(
                     "result": {
                         "status": "SUCCESS",
                         "num_turns": 1,
-                        "structured_output": {},
+                        "response": "{}",
                     },
                 }
             ]
@@ -1055,8 +1062,8 @@ def test_output_limit_and_request_size_boundaries(fake, unlocked, library):
     assert note["source_id"] == ctx["source_id"]
     assert fake.last_payload == encode(ctx).decode()
 
-    # Response exceeding OUTPUT_LIMIT fails closed.
-    fake.set(raw_stdout_bytes=OUTPUT_LIMIT + 32_768)
+    # Response exceeding STREAM_LIMIT fails closed.
+    fake.set(raw_stdout_bytes=antigravity.STREAM_LIMIT + 32_768)
     with pytest.raises(Failure) as caught:
         run_note(root, ids[0])
     assert caught.value.code == ErrorCode.OUTPUT_LIMIT
@@ -1210,15 +1217,13 @@ DOCUMENTED_FIXTURES = json.loads(
 )["cases"]
 
 
-def _replay_documented(case_name: str, *, expected_schema=...):
+def _replay_documented(case_name: str):
     case = DOCUMENTED_FIXTURES[case_name]
     raw = ("\n".join(case["lines"]) + "\n").encode("utf-8")
     options = antigravity.Options(MODEL, EFFORT)
     record = RunDiagnostics(exit_code=case["exit_code"])
-    schema = case.get("expected_schema") if expected_schema is ... else expected_schema
-    return antigravity.parse_stream(
-        raw, case["expected_model"], options, record, expected_schema=schema
-    ), record
+    output = antigravity.parse_stream(raw, case["expected_model"], options, record)
+    return output, record
 
 
 def test_documented_nested_stream_success_parses_verbatim():
@@ -1237,25 +1242,9 @@ def test_documented_nested_stream_success_parses_verbatim():
     }
 
 
-def test_documented_nested_stream_with_json_schema_parses_and_checks_match():
-    """B1 regression: fails on 5eb9037; accepts documented json_schema and rejects mismatch."""
-    output, record = _replay_documented("clean_success_documented_with_json_schema")
-    assert output == {"major": 2, "minor": 14, "patch": 3}
-    assert record.telemetry["turns"] == 1
-
-    # Also succeeds when parse_stream is called with 4 args (expected_schema=None)
-    # as long as init.json_schema and result.json_schema are consistent dicts.
-    output_no_expected, _ = _replay_documented(
-        "clean_success_documented_with_json_schema", expected_schema=None
-    )
-    assert output_no_expected == {"major": 2, "minor": 14, "patch": 3}
-
-    # Fails closed when expected_schema differs from what init/result echoed.
+def test_structured_output_fields_are_rejected_because_we_never_ask_for_them():
     with pytest.raises(Failure) as caught:
-        _replay_documented(
-            "clean_success_documented_with_json_schema",
-            expected_schema={"type": "object", "required": ["other"]},
-        )
+        _replay_documented("clean_success_documented_with_json_schema")
     assert caught.value.code == ErrorCode.PROVIDER_ERROR
     assert "contradictory" in str(caught.value)
 
@@ -1551,7 +1540,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
                             "conversation_id": "conv-fake-0001",
                             "status": "SUCCESS",
                             "num_turns": 1,
-                            "structured_output": {"ok": True},
+                            "response": '{"ok": true}',
                         },
                     }
                 ]
@@ -1560,7 +1549,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
         ),
         (
             "output_limit",
-            {"raw_stdout_bytes": OUTPUT_LIMIT + 32_768},
+            {"raw_stdout_bytes": antigravity.STREAM_LIMIT + 32_768},
             ErrorCode.OUTPUT_LIMIT,
         ),
         (
@@ -1570,7 +1559,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
                     '{"event":"init","conversation_id":"conv-fake-0001","init":{"cwd":"/tmp","tools":["run_command"],"permission_mode":"always-proceed","agent":"knowquarry-no-tools","model":"gemini-4-neon-medium"}}\n'
                     '{"event":"step_update","step_update":{"conversation_id":"conv-fake-0001","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command"}}\n'
                 ),
-                "raw_stdout_bytes": OUTPUT_LIMIT + 32_768,
+                "raw_stdout_bytes": antigravity.STREAM_LIMIT + 32_768,
             },
             ErrorCode.OUTPUT_LIMIT,
         ),
@@ -1960,25 +1949,19 @@ def test_xia120_l7_escaped_session_child_cleanup_and_cancel_not_masked(
     assert fake.sent == []
 
 
-def test_xia120_b1_json_schema_in_init_and_result_validated_end_to_end(
-    fake, unlocked, library
-):
-    """B1: FakeAgy emits json_schema by default; mismatched or non-object schemas fail closed."""
+def test_unrequested_structured_output_pauses_a_batch(fake, unlocked, library):
+    """We never pass `--json-schema`, so `agy` reporting one contradicts the request."""
     root, ids = library
     published = run_note(root, ids[0])
     assert published.runtime == "antigravity"
     assert fake.sent[-1]["schema"] == antigravity.RESPONSE_SCHEMA
 
     for bad_problem in (
-        {"init_event": {"json_schema": {"type": "object", "required": ["other"]}}},
-        {
-            "result_overrides": {
-                "json_schema": {"type": "object", "required": ["other"]}
-            }
-        },
-        {"init_event": {"json_schema": "not-an-object"}},
+        {"init_event": {"json_schema": antigravity.RESPONSE_SCHEMA}},
         {"init_event": {"json_schema": None}},
-        {"result_overrides": {"json_schema": ["not", "an", "object"]}},
+        {"result_overrides": {"json_schema": antigravity.RESPONSE_SCHEMA}},
+        {"result_overrides": {"structured_output": {"ok": True}}},
+        {"result_overrides": {"structured_output": None}},
     ):
         before = len(fake.sent)
         fake.reset()
@@ -2383,3 +2366,355 @@ def test_xia120_probe_models_calls_directly_without_signature_inspection():
     assert stub.seen == ["codex"]
     assert engines.probe_models(stub, "claude-plan") is None
     assert engines.probe_models(stub, "antigravity") is None
+
+
+# ---------------------------------------------------------------------------
+# 13. The answer as plain JSON text: building the request, steps and response
+# ---------------------------------------------------------------------------
+
+TASK = Task("Do it.", {"type": "object", "properties": {}}, {"x": "é"})
+
+
+def test_prepare_works_while_unavailable_and_counts_the_schema_once():
+    assert antigravity.UNAVAILABLE
+    ready = antigravity.prepare(TASK, "RULES ")
+    assert ready.prompt == "RULES Do it." + antigravity.schema_block(TASK.schema)
+    assert ready.prompt.count('{"type":"object","properties":{}}') == 1
+    assert ready.payload == encode({"x": "é"})
+    assert ready.size == len(ready.prompt.encode()) + len(ready.payload)
+    exact = replace(TASK, limit=ready.size)
+    assert antigravity.prepare(exact, "RULES ") == ready
+    with pytest.raises(Failure) as caught:
+        antigravity.prepare(replace(TASK, limit=ready.size - 1), "RULES ")
+    assert caught.value.code == ErrorCode.INPUT_TOO_LARGE
+
+
+def test_the_final_prompt_is_checked_against_the_argument_limit():
+    room = ARGUMENT_LIMIT - len(antigravity.schema_block(TASK.schema))
+    long = replace(TASK, instructions="x" * room, limit=None)
+    assert len(antigravity.prepare(long, "").prompt) == ARGUMENT_LIMIT
+    # The instructions alone still fit, but not with the schema after them.
+    with pytest.raises(Failure) as caught:
+        antigravity.prepare(replace(long, instructions="x" * (room + 1)), "")
+    assert caught.value.code == ErrorCode.INPUT_TOO_LARGE
+
+
+@pytest.mark.parametrize("adapter", [codex, claude_plan])
+def test_other_engines_prepare_exactly_what_they_sent_before(adapter):
+    ready = adapter.prepare(TASK)
+    assert (ready.prompt, ready.payload) == TASK.prepared("x", adapter.TASK_RULES)
+    schema = json.dumps(TASK.schema, separators=(",", ":"))
+    assert ready.size == len(ready.prompt.encode() + schema.encode() + ready.payload)
+
+
+BLOCK = antigravity.schema_block(TASK.schema)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "schema"),
+    [
+        ("Do it.", TASK.schema),
+        (f"Do it.{BLOCK} ", TASK.schema),
+        (f"Do it.{BLOCK}", {"type": "object"}),
+        (BLOCK, TASK.schema),
+        (f" \n{BLOCK}", TASK.schema),
+        (antigravity.TASK_RULES + "x" * ARGUMENT_LIMIT + BLOCK, TASK.schema),
+        (f"Do it.{antigravity.schema_block({'type': 'array'})}", {"type": "array"}),
+        ("Do it.", None),
+        # The right schema, but without KnowQuarry's rules, or with nothing after them.
+        (f"Do it.{BLOCK}", TASK.schema),
+        (f" {antigravity.TASK_RULES}Do it.{BLOCK}", TASK.schema),
+        (f"{antigravity.TASK_RULES} \n{BLOCK}", TASK.schema),
+    ],
+)
+def test_a_prompt_that_was_not_prepared_never_starts(fake, unlocked, prompt, schema):
+    options = antigravity.Options(MODEL, EFFORT)
+    with pytest.raises(Failure) as caught:
+        antigravity.run_task(options, prompt, schema, b"{}", 20, RunDiagnostics())
+    assert caught.value.code == ErrorCode.INVALID_OPTIONS
+    assert fake.calls == []
+
+
+def ask(fake, **changes):
+    fake.set(**changes)
+    record = RunDiagnostics()
+    return antigravity.call(antigravity.Options(MODEL, EFFORT), TASK, 20, record)
+
+
+@pytest.mark.parametrize("text", ['{"a": 1}', ' \n{"a": 1}\n', '{"a": 1}\r\n\t'])
+def test_the_whole_response_is_the_answer(fake, unlocked, text):
+    assert ask(fake, answer=text) == {"a": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        " \n",
+        '```json\n{"a": 1}\n```',
+        'Here it is: {"a": 1}',
+        '{"a": 1} Done.',
+        '{"a": 1}{"a": 1}',
+        '{"a": 1',
+        '{"a": 1, "a": 2}',
+        '{"a": {"b": 1, "b": 2}}',
+        '{"a": NaN}',
+        '{"a": Infinity}',
+        '{"a": -Infinity}',
+        '{"a": 1e9999}',
+        '{"a": [-1e9999]}',
+        # Half a character, in a value or a key.
+        r'{"a": "\ud800"}',
+        r'{"\udc00": 1}',
+        "[1]",
+        "null",
+        '"{}"',
+        # Too deep for Python's parser, but short enough.
+        '{"a": ' + "[" * 200_000 + "]" * 200_000 + "}",
+    ],
+)
+def test_any_other_response_is_rejected_without_a_retry(fake, unlocked, text):
+    with pytest.raises(Failure) as caught:
+        ask(fake, answer=text)
+    assert caught.value.code == ErrorCode.INVALID_RESPONSE
+    assert len(fake.sent) == 1
+
+
+@pytest.mark.parametrize("value", [DELETE, None, {"a": 1}, 5])
+def test_a_response_that_is_not_text_is_rejected(fake, unlocked, value):
+    with pytest.raises(Failure) as caught:
+        ask(fake, result_overrides={"response": value})
+    assert caught.value.code == ErrorCode.INVALID_RESPONSE
+
+
+def test_the_response_limit_is_in_bytes():
+    frame = '{"a": ""}'
+    letters = "é" * ((antigravity.RESPONSE_LIMIT - len(frame)) // 2)
+    exact = frame.replace('""', f'"{letters}"')
+    exact += " " * (antigravity.RESPONSE_LIMIT - len(exact.encode()))
+    assert antigravity._answer(exact) == {"a": letters}
+    with pytest.raises(Failure) as caught:
+        antigravity._answer(exact + " ")
+    assert caught.value.code == ErrorCode.INVALID_RESPONSE
+
+
+def test_the_largest_answer_fits_in_the_stream(fake, unlocked):
+    """The stream holds the answer twice: in many small updates, then in the result."""
+    text = json.dumps({"a": "x" * (antigravity.RESPONSE_LIMIT - 9)})
+    assert len(text) == antigravity.RESPONSE_LIMIT
+    pieces = [text[n : n + 100] for n in range(0, len(text), 100)]
+    updates = [
+        {
+            "step_index": 1,
+            "step_type": "agent_response",
+            "state": "DONE" if n == len(pieces) - 1 else "ACTIVE",
+            "text_delta": piece,
+        }
+        for n, piece in enumerate(pieces)
+    ]
+    answer = ask(fake, step_events=some_steps(ASKED, *updates), answer=text)
+    assert answer == json.loads(text)
+
+
+@pytest.mark.parametrize("value", ["1e9999", "NaN", "-Infinity"])
+def test_a_bad_number_does_not_hide_a_reported_error(value):
+    result = f'"status":"ERROR","error":"quota exhausted","duration_seconds":{value}'
+    raw = f'{{"event":"result","result":{{{result}}}}}'.encode()
+    options = antigravity.Options(MODEL, EFFORT)
+    with pytest.raises(Failure) as caught:
+        antigravity.parse_stream(raw, f"{MODEL}-{EFFORT}", options, RunDiagnostics())
+    assert caught.value.code == ErrorCode.QUOTA_EXHAUSTED
+
+
+def test_an_event_that_is_too_long_is_never_parsed(fake, unlocked, monkeypatch):
+    parsed = []
+    real = antigravity._loads_strict
+    monkeypatch.setattr(
+        antigravity, "_loads_strict", lambda raw: parsed.append(len(raw)) or real(raw)
+    )
+    for size, code in ((100, None), (antigravity.EVENT_LIMIT, "invalid_response")):
+        big = {"step_index": 1, "step_type": "agent_response", "state": "ACTIVE"}
+        steps = some_steps(ASKED, big | {"text_delta": "x" * size}, ANSWERED)
+        try:
+            assert ask(fake, step_events=steps, answer='{"a": 1}') and code is None
+        except Failure as failure:
+            assert failure.code == code
+    assert max(parsed) < antigravity.EVENT_LIMIT
+
+
+def test_a_long_stream_takes_little_time_and_memory():
+    """Checked by counting, because a time limit would depend on the machine."""
+
+    class Counted(dict):
+        reads = 0
+
+        def get(self, *args):
+            Counted.reads += 1
+            return super().get(*args)
+
+    def reads(count):
+        Counted.reads = 0
+        middle = [(n + 1, "checkpoint", "DONE") for n in range(count)]
+        answer = [(count + 1, "agent_response", "ACTIVE")] * count
+        end = (count + 1, "agent_response", "DONE")
+        keys = ("step_index", "step_type", "state")
+        steps = [
+            Counted(zip(keys, item, strict=True))
+            for item in [ASKED, *middle, *answer, end]
+        ]
+        started = time.process_time()
+        assert antigravity._steps_problem(steps) == ""
+        return Counted.reads, time.process_time() - started
+
+    small, _ = reads(100)
+    large, seconds = reads(35_000)
+    assert large < small * 400
+    # It took 23 seconds when every update went through all finished steps again.
+    assert seconds < 5
+
+
+def test_only_the_needed_fields_of_a_step_are_kept(fake, unlocked, monkeypatch):
+    seen = []
+    real = antigravity._steps_problem
+    monkeypatch.setattr(
+        antigravity, "_steps_problem", lambda steps: seen.extend(steps) or real(steps)
+    )
+    usage = {"usage": {"input_tokens": 1}}
+    first = dict(zip(("step_index", "step_type", "state"), ASKED, strict=True))
+    ask(fake, step_events=some_steps(first | usage, ANSWERED), answer='{"a": 1}')
+    assert seen and all(set(step) <= set(antigravity.STEP_FACTS) for step in seen)
+
+
+def some_steps(*described):
+    """step_update events from (index, type, state), or from whole payloads."""
+    keys = ("step_index", "step_type", "state")
+    return [
+        {
+            "event": "step_update",
+            "step_update": {"conversation_id": "conv-fake-0001"}
+            | (item if isinstance(item, dict) else dict(zip(keys, item, strict=True))),
+        }
+        for item in described
+    ]
+
+
+ASKED = (0, "user_input", "DONE")
+ANSWERED = (1, "agent_response", "DONE")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [ASKED, ANSWERED],
+        [(0, "user_input", "ACTIVE"), ASKED, ANSWERED],
+        [ASKED, *[(1, "agent_response", "ACTIVE")] * 50, ANSWERED],
+        # Google's example skips an index and ends with a checkpoint.
+        [ASKED, (2, "agent_response", "DONE"), (3, "checkpoint", "DONE")],
+        [ASKED, (1, "checkpoint", "DONE"), (2, "agent_response", "DONE")],
+        # Updates of two steps may be mixed.
+        [
+            ASKED,
+            (1, "agent_response", "ACTIVE"),
+            (2, "checkpoint", "ACTIVE"),
+            ANSWERED,
+            (2, "checkpoint", "DONE"),
+        ],
+    ],
+)
+def test_one_finished_prompt_and_answer_is_accepted(fake, unlocked, steps):
+    assert ask(fake, step_events=some_steps(*steps), answer='{"a": 1}') == {"a": 1}
+
+
+# The shape of the real A4 run in `stage0c-002`, where agy asked itself for more turns.
+LOOP = [(n, ("user_input", "agent_response")[n % 2], "DONE") for n in range(8)]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [],
+        [ASKED],
+        [ANSWERED],
+        LOOP,
+        [ASKED, ANSWERED, (2, "agent_response", "DONE")],
+        [ASKED, ANSWERED, (2, "user_input", "DONE")],
+        [(1, "user_input", "DONE"), (0, "agent_response", "DONE")],
+        # In the right index order, but the answer came first.
+        [ANSWERED, ASKED],
+        [(0, "user_input", "ACTIVE"), ANSWERED, ASKED],
+        # Every step has to finish, once, and say so clearly.
+        [ASKED, (1, "agent_response", "ACTIVE")],
+        [ASKED, ANSWERED, (2, "checkpoint", "ACTIVE")],
+        [ASKED, ANSWERED, ANSWERED],
+        [ASKED, ANSWERED, (1, "agent_response", "ACTIVE")],
+        [ASKED, (1, "agent_response", "ERROR")],
+        [ASKED, (1, "agent_response", "ERROR"), ANSWERED],
+        [ASKED, (1, "agent_response", "done")],
+        [ASKED, (1, "agent_response", None)],
+        [ASKED, {"step_index": 1, "step_type": "agent_response"}],
+        # One index is one step.
+        [(0, "user_input", "ACTIVE"), (0, "agent_response", "DONE")],
+        [(0, "user_input", "ACTIVE"), (0, "checkpoint", "DONE"), ANSWERED],
+        [ASKED, (True, "agent_response", "DONE")],
+        [ASKED, (1.0, "agent_response", "DONE")],
+        [ASKED, ("1", "agent_response", "DONE")],
+        [(-1, "user_input", "DONE"), ANSWERED],
+        [ASKED, {"step_type": "agent_response", "state": "DONE"}],
+        [
+            ASKED,
+            {
+                "step_index": 1,
+                "step_type": "agent_response",
+                "state": "DONE",
+                "text_delta": None,
+            },
+        ],
+    ],
+)
+def test_any_other_steps_are_rejected(fake, unlocked, steps):
+    with pytest.raises(Failure) as caught:
+        ask(fake, step_events=some_steps(*steps), answer='{"a": 1}')
+    assert caught.value.code == ErrorCode.INVALID_RESPONSE
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"step_events": some_steps(*LOOP, (8, "tool", "DONE"))}, "tool_use_detected"),
+        ({"result_overrides": {"status": "ERROR", "error": "quota"}}, None),
+        ({"exit_code": 3}, "timeout"),
+        ({"exit_code": 1}, "process_failed"),
+    ],
+)
+def test_the_step_rules_never_hide_a_more_important_problem(
+    fake, unlocked, changes, code
+):
+    with pytest.raises(Failure) as caught:
+        ask(fake, **{"step_events": some_steps(*LOOP), "answer": "bad"} | changes)
+    assert caught.value.code != ErrorCode.INVALID_RESPONSE
+    assert code is None or caught.value.code == ErrorCode(code)
+
+
+def test_ask_shows_and_sends_the_same_prompt(fake, unlocked, library):
+    root, _ = library
+    index = search.Index(root)
+    found = evidence.gather(index, ("evaluation",))
+    index.close()
+    packet = answers.pack(root, "What does transcript one discuss?", found.passages)
+    settings = services.AnalysisSettings(
+        "antigravity", MODEL, EFFORT, "general", "source", 20
+    )
+    reviewed = answers.review(packet, settings)
+    assert reviewed.prompt.endswith(antigravity.schema_block(answers.SCHEMA))
+    assert reviewed.size == len(reviewed.prompt.encode()) + len(reviewed.payload)
+    fake.set(
+        answer={
+            "status": "insufficient",
+            **{key: [] for key in ("summary", "points", "conflicts")},
+            "gaps": ["Nothing."],
+        }
+    )
+    answers.send(root, reviewed, RunDiagnostics())
+    (sent,) = fake.sent
+    assert sent["prompt"] == reviewed.prompt
+    assert sent["payload"].encode() == reviewed.payload

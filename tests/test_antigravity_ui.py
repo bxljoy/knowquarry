@@ -25,6 +25,7 @@ from textual.widgets import Button, Input, RadioButton, Select
 from knowquarry import (
     analysis,
     answers,
+    antigravity,
     batch,
     config,
     engines,
@@ -224,9 +225,14 @@ class FakeAntigravityAdapter:
         record.telemetry = options.empty_telemetry()
         return self.answer_payload
 
+    def prepare(self, task, rules=TASK_RULES):
+        return antigravity.prepare(task, rules)
+
     def call(self, options, task, timeout, record, *, rules=TASK_RULES):
-        prompt, payload = task.prepared(self.LABEL, rules)
-        return self.run_task(options, prompt, task.schema, payload, timeout, record)
+        ready = self.prepare(task, rules)
+        return self.run_task(
+            options, ready.prompt, task.schema, ready.payload, timeout, record
+        )
 
 
 def unlock_antigravity(monkeypatch, *, facts=None, catalog=None):

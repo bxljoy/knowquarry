@@ -9,6 +9,7 @@ import os
 import shutil
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -463,6 +464,46 @@ def test_invalid_engine_output_is_rejected_after_one_call(engines, packet):
     assert len(fake.sent) == 1
 
 
+def bad(name, value):
+    """A valid answer with one field of its first statement changed or removed."""
+    item = claim("x", ["E1"]) | {name: value}
+    return answer(points=[{k: v for k, v in item.items() if v is not ...}])
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        [],
+        {k: v for k, v in answer().items() if k != "gaps"},
+        answer(extra=1),
+        answer(status=["answered"]),
+        answer(status="maybe"),
+        answer(points={}),
+        answer(points=["text"]),
+        answer(gaps=[1]),
+        answer(conflicts=[{"text": "x"}]),
+        bad("cites", ...),
+        bad("extra", 1),
+        bad("text", 1),
+        bad("support", 1),
+        bad("cites", "E1"),
+        bad("cites", [1]),
+    ],
+)
+def test_the_validator_alone_enforces_the_format(packet, raw):
+    """Antigravity doesn't enforce the schema, so nothing else would notice."""
+    with pytest.raises(InvalidAnswer):
+        answers.validate(raw, packet)
+
+
+def test_an_unknown_passage_leaves_the_statement_unverified(packet):
+    found = answers.validate(answer(points=[claim("x", ["E1", "E99"])]), packet)
+    (point,) = found.points
+    assert point.unknown == ("E99",) and point.problem
+    assert point in found.unverified
+
+
 def test_engine_failures_are_not_retried(engines, packet):
     fake, _ = engines
     fake.mode("quota")
@@ -755,12 +796,8 @@ def test_a_tampered_review_is_refused_before_anything_is_sent(engines, library, 
     fake, _ = engines
     reviewed = answers.review(packet, settings())
     for changed in (
-        answers.Reviewed(
-            packet, reviewed.settings, reviewed.prompt + " ", reviewed.payload
-        ),
-        answers.Reviewed(
-            packet, reviewed.settings, reviewed.prompt, reviewed.payload + b" "
-        ),
+        replace(reviewed, prompt=reviewed.prompt + " "),
+        replace(reviewed, payload=reviewed.payload + b" "),
     ):
         with pytest.raises(Failure, match="Nothing was sent"):
             answers.send(root, changed, RunDiagnostics())

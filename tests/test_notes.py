@@ -128,3 +128,73 @@ def test_effort_capabilities_and_provider_args(monkeypatch):
     assert not claude_code.model_efforts("sonnet") and not claude_code.model_efforts(
         None
     )
+
+
+NOTE = {
+    "schema_version": 1,
+    "source_id": "local:x",
+    "items": [
+        {
+            "section": "Walkthrough",
+            "kind": "source_claim",
+            "text": "A claim.",
+            "refs": ["s1"],
+            "span": ["s1", "s2"],
+        },
+        {
+            "section": "Concepts",
+            "kind": "explanation",
+            "text": "An idea.",
+            "refs": ["s1"],
+        },
+    ],
+}
+ROWS = [{"id": "s1"}, {"id": "s2"}]
+
+
+def changed(position=None, **fields):
+    """NOTE with fields of the note, or of one item, changed or (with `...`) removed."""
+    note = json.loads(json.dumps(NOTE))
+    target = note if position is None else note["items"][position]
+    target.update(fields)
+    for name in [name for name, value in fields.items() if value is ...]:
+        del target[name]
+    return note
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        None,
+        [],
+        changed(items=...),
+        changed(source_id=...),
+        changed(extra=1),
+        changed(source_id="local:y"),
+        changed(schema_version="1"),
+        changed(schema_version=True),
+        changed(items=[]),
+        changed(items={}),
+        changed(items=["text"]),
+        *(changed(0, **{name: ...}) for name in NOTE["items"][0]),
+        changed(1, extra=1),
+        changed(1, span=None),
+        changed(1, section="Other"),
+        changed(1, kind="other"),
+        changed(1, text=1),
+        changed(1, text=" "),
+        changed(1, refs="s1"),
+        changed(1, refs=[]),
+        changed(1, refs=[1]),
+        changed(1, refs=["s9"]),
+        changed(0, span="s1"),
+        changed(0, span=["s1"]),
+        changed(0, span=["s1", 2]),
+        changed(0, span=["s1", "s9"]),
+    ],
+)
+def test_the_validator_alone_enforces_the_note_format(note):
+    """Antigravity doesn't enforce the schema, so nothing else would notice."""
+    assert analysis.validate(changed(), "local:x", ROWS)["coverage"] == "partial"
+    with pytest.raises(archive.Failure):
+        analysis.validate(note, "local:x", ROWS)

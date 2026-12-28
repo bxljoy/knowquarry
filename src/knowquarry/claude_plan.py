@@ -12,7 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import claude_code
+from . import claude_code, runtime
 from .claude_code import CONTROLS, MINIMUM_VERSION, RULES, model_efforts, supported
 from .runtime import (
     ErrorCode,
@@ -238,6 +238,11 @@ def analyze(
         limit=None,  # Analysis bounds the note request before an engine is chosen.
     )
     return call(options, task, timeout, record, rules=RULES)
+
+
+def prepare(task: Task, rules: str = TASK_RULES):
+    """Exactly what `call` would send for this task. Starts nothing."""
+    return runtime.prepare(task, LABEL, rules)
 
 
 def call(

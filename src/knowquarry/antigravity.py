@@ -47,10 +47,12 @@ from time import monotonic
 
 from .archive import encode
 from .runtime import (
+    ARGUMENT_LIMIT,
     CANCEL_POLL,
     EMAIL,
     STDERR_LIMIT,
     ErrorCode,
+    Prepared,
     RunDiagnostics,
     RuntimeFailure,
     Task,
@@ -79,6 +81,14 @@ STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
 MESSAGE_LIMIT = 500
 AGENT_NAME = "knowquarry-no-tools"
+# The model's whole answer, in bytes, as for a Codex result.
+RESPONSE_LIMIT = 512_000
+# The stream repeats the answer in small updates, each wrapped in its own JSON, so it needs
+# far more room than the answer. Otherwise this cap would refuse an allowed answer.
+STREAM_LIMIT = 8_000_000
+# One event holds at most the whole answer, with its quotes escaped. A longer line is never
+# parsed, because deeply repeated JSON takes far more memory than its text.
+EVENT_LIMIT = 2_000_000
 # Safety/protocol failures where isolation evidence is violated or cannot be established
 # must pause a batch immediately before another transcript is dispatched (XIA-120 L2).
 FATAL_BATCH_ERRORS = frozenset(
@@ -116,7 +126,6 @@ ALLOWED_INIT_KEYS = (
             "model",
             "agent",
             "conversation_id",
-            "json_schema",
         }
     )
     | INIT_EMPTY_ONLY_KEYS
@@ -132,6 +141,7 @@ ALLOWED_STEP_KEYS = frozenset(
         "usage",
     }
 )
+STEP_FACTS = ("step_index", "step_type", "state", "text_delta")
 ALLOWED_RESULT_KEYS = frozenset(
     {
         "conversation_id",
@@ -142,9 +152,7 @@ ALLOWED_RESULT_KEYS = frozenset(
         "duration_seconds",
         "num_turns",
         "usage",
-        "structured_output",
         "permission_mode",
-        "json_schema",
     }
 )
 TOOL_KEY_FRAGMENTS = ("tool", "subagent", "function_call", "functioncall")
@@ -532,8 +540,8 @@ OTHER_PLAN_USAGE = re.compile(
 )
 
 STRING = {"type": "string"}
-# Strict structured-output schemas list every property as required, so the optional
-# walkthrough span is nullable here and a null span is dropped before validation.
+# Sent as text in the prompt. `agy` doesn't enforce it, so `analysis.validate` is the only
+# check. RULES ask for a null span outside the walkthrough; `analyze` drops it.
 RESPONSE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -584,8 +592,15 @@ excludeDefaultComponents: true
 tools: []
 ---
 
-Return only the requested structured JSON output based solely on the user message. Never call tools or request additional data.
+Return only the requested structured JSON output based solely on the user message. Never call tools or request additional data. Output raw JSON only, starting with { and ending with }, with no Markdown or code fences.
 """
+
+# `agy --json-schema` is not used: with no tools, `agy` 1.6.4 asks the model for a
+# `finish` tool that it never offers, and returns no structured output (`stage0c-002`).
+SCHEMA_REQUEST = (
+    "\n\nReturn one JSON object that matches this JSON schema. Output raw JSON only, "
+    "starting with { and ending with }, with no Markdown or code fences.\n"
+)
 
 
 def failure(code: ErrorCode, message: str) -> RuntimeFailure:
@@ -634,8 +649,30 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _no_constants(name: str) -> object:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _finite(text: str) -> float:
+    """Python reads a number like 1e9999 as infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("a number is out of range")
+    return value
+
+
 def _loads_strict(raw: bytes | str) -> object:
     return json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+
+
+def _loads_answer(raw: str) -> object:
+    """For the answer only. In an event, a bad number must not hide a reported error."""
+    return json.loads(
+        raw,
+        object_pairs_hook=_no_duplicate_keys,
+        parse_constant=_no_constants,
+        parse_float=_finite,
+    )
 
 
 def parse_models_output(text: str) -> dict[str, tuple[str, ...]]:
@@ -1449,7 +1486,6 @@ class Options:
     def argv(
         self,
         executable: str,
-        schema_path: Path | str,
         settings_path: Path | str,
         model_slug: str,
         timeout: float,
@@ -1463,8 +1499,6 @@ class Options:
             "stream-json",
             "--output-format",
             "stream-json",
-            "--json-schema",
-            str(schema_path),
             "--model",
             model_slug,
             "--sandbox",
@@ -1510,27 +1544,88 @@ def _has_tool_key_name(key: str) -> bool:
     return any(frag in lowered for frag in TOOL_KEY_FRAGMENTS)
 
 
+def _steps_problem(steps: list[dict]) -> str:
+    """Why these updates aren't one finished prompt and one finished answer, or "".
+
+    `agy` streams one step as several updates with the same `step_index`: any number of
+    ACTIVE ones, then one DONE. Indexes may skip numbers, as in Google's own example.
+    """
+    kinds: dict[int, str] = {}
+    done: set[int] = set()
+    asked = False
+    for step in steps:
+        index = step.get("step_index")
+        # A bool is an int to Python, and True would share a key with 1.
+        if type(index) is not int or index < 0:
+            return "A step has no valid index."
+        if not isinstance(step.get("text_delta", ""), str):
+            return "A step has text that is not a string."
+        if kinds.setdefault(index, step.get("step_type")) != step.get("step_type"):
+            return "A step changed its type."
+        if index in done:
+            return "A step went on after it was done."
+        state = step.get("state")
+        if state == "DONE":
+            done.add(index)
+        elif state != "ACTIVE":
+            return "A step ended in an unexpected state."
+        kind = step.get("step_type")
+        asked = asked or (kind == "user_input" and state == "DONE")
+        if kind == "agent_response" and not asked:
+            return "The answer started before the prompt was finished."
+    if done != set(kinds):
+        return "A step never finished."
+    prompts = [index for index, kind in kinds.items() if kind == "user_input"]
+    answers = [index for index, kind in kinds.items() if kind == "agent_response"]
+    if len(prompts) != 1 or len(answers) != 1 or prompts[0] > answers[0]:
+        return "Expected one prompt, then one answer."
+    return ""
+
+
+def _answer(response: object) -> dict:
+    """The JSON object that is the whole response. Never searched for or repaired."""
+    try:
+        if not isinstance(response, str) or not response.strip():
+            raise ValueError("no text")
+        if len(response.encode()) > RESPONSE_LIMIT:
+            raise ValueError("too long")
+        answer = _loads_answer(response.strip())
+        # An escape like \ud800 is only half a character, and can't be saved as UTF-8.
+        json.dumps(answer, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):
+        answer = None
+    if not isinstance(answer, dict):
+        raise failure(
+            ErrorCode.INVALID_RESPONSE,
+            "The answer is not one plain JSON object. Not retried by KnowQuarry.",
+        )
+    return answer
+
+
 def parse_stream(
     raw: bytes,
     expected_slug: str,
     options: Options,
     record: RunDiagnostics,
-    expected_schema: dict | None = None,
 ) -> dict:
     """Parse documented `agy --output-format stream-json` NDJSON and fail closed.
 
     Official `agy` headless docs nest each event's payload under the key named by
     `"event"`:
-    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ..., "json_schema": ...}}`
+    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ...}}`
     - `{"event": "step_update", "step_update": {"step_type": ..., ...}}`
-    - `{"event": "result", "result": {"status": ..., "num_turns": ..., "json_schema": ..., ...}}`
+    - `{"event": "result", "result": {"status": ..., "num_turns": ..., "response": ..., ...}}`
 
     Flat/unwrapped payloads, duplicate JSON keys, unexpected top-level/nested keys,
-    contradictory permission modes (such as `"always-proceed"`), non-object or
-    mismatched `json_schema`, listed MCP servers, hooks, or plugins, `tool_calls`,
+    contradictory permission modes (such as `"always-proceed"`), structured-output fields
+    that were never asked for, listed MCP servers, hooks, or plugins, `tool_calls`,
     inconsistent conversation IDs, events following `result`, unknown events, unknown
     step types, missing/non-first `init`, missing `init.tools`/`init.agent`/`init.model`,
     or non-empty `init.tools` all fail closed.
+
+    The answer is the whole `result.response`: one JSON object from one finished
+    `agent_response` step (see `_steps_problem` and `_answer`). It is never searched for,
+    repaired or retried, and the caller still validates its content.
 
     Note:
     - Post-execution detection of tool/subagent steps is output rejection only and
@@ -1553,11 +1648,15 @@ def parse_stream(
     duplicate_keys = False
     malformed = False
     seen_conversation_id: str | None = None
-    init_json_schema: dict | None = None
+    steps: list[dict] = []
     result_payload: dict | None = None
 
     for line in raw.splitlines():
         if not line.strip():
+            continue
+        if len(line) > EVENT_LIMIT:
+            malformed = True
+            event_index += 1
             continue
         try:
             event = _loads_strict(line)
@@ -1565,7 +1664,7 @@ def parse_stream(
             duplicate_keys = True
             event_index += 1
             continue
-        except (ValueError, UnicodeError):
+        except (ValueError, RecursionError):
             malformed = True
             event_index += 1
             continue
@@ -1653,14 +1752,6 @@ def parse_stream(
                 or perm_mode not in ALLOWED_PERMISSION_MODES
             ):
                 contradictory_evidence = True
-            if "json_schema" in payload:
-                reported_schema = payload["json_schema"]
-                if not isinstance(reported_schema, dict) or (
-                    expected_schema is not None and reported_schema != expected_schema
-                ):
-                    contradictory_evidence = True
-                else:
-                    init_json_schema = reported_schema
             for key, value in payload.items():
                 if key in INIT_EMPTY_ONLY_KEYS:
                     if value:
@@ -1674,6 +1765,8 @@ def parse_stream(
                     else:
                         contradictory_evidence = True
         elif kind == "step_update":
+            # Only what `_steps_problem` reads. Keeping the rest could take much memory.
+            steps.append({key: payload[key] for key in STEP_FACTS if key in payload})
             step_type = payload.get("step_type")
             lowered_step = step_type.lower() if isinstance(step_type, str) else ""
             has_tool_field = any(
@@ -1698,18 +1791,13 @@ def parse_stream(
             for key, value in payload.items():
                 if _has_tool_key_name(key) and value:
                     tool_used = True
-                elif key not in ALLOWED_RESULT_KEYS:
-                    contradictory_evidence = True
-                elif key == "permission_mode":
-                    if (
+                elif (
+                    key not in ALLOWED_RESULT_KEYS
+                    or key == "permission_mode"
+                    and (
                         not isinstance(value, str)
                         or value not in ALLOWED_PERMISSION_MODES
-                    ):
-                        contradictory_evidence = True
-                elif key == "json_schema" and (
-                    not isinstance(value, dict)
-                    or (expected_schema is not None and value != expected_schema)
-                    or (init_json_schema is not None and value != init_json_schema)
+                    )
                 ):
                     contradictory_evidence = True
         event_index += 1
@@ -1827,10 +1915,11 @@ def parse_stream(
             ErrorCode.INVALID_RESPONSE,
             "Expected a single-turn structured result from Antigravity.",
         )
-    structured = result_payload.get("structured_output") if result_payload else None
-    if not isinstance(structured, dict):
-        raise failure(ErrorCode.INVALID_RESPONSE, "Missing structured output.")
-    return structured
+    if problem := _steps_problem(steps):
+        raise failure(
+            ErrorCode.INVALID_RESPONSE, f"{problem} Antigravity's result was rejected."
+        )
+    return _answer(result_payload.get("response"))
 
 
 def _stream_input(prompt: str, payload: bytes) -> bytes:
@@ -1886,6 +1975,52 @@ def analyze(
     return candidate
 
 
+def schema_block(schema: dict) -> str:
+    """The end of every prompt: the answer format, since `agy` doesn't enforce one."""
+    return SCHEMA_REQUEST + json.dumps(schema, separators=(",", ":"))
+
+
+def prepare(task: Task, rules: str = TASK_RULES) -> Prepared:
+    """Exactly what `call` would send for this task. Starts nothing.
+
+    It works while the engine is unavailable, because the offline checks need it.
+    """
+    prompt, payload = task.prepared(LABEL, rules)
+    prompt += schema_block(task.schema)
+    size = len(prompt.encode()) + len(payload)
+    if len(prompt.encode()) > ARGUMENT_LIMIT or (
+        task.limit is not None and size > task.limit
+    ):
+        raise failure(
+            ErrorCode.INPUT_TOO_LARGE,
+            "The request is too large. Nothing was sent, and nothing was shortened.",
+        )
+    return Prepared(prompt, payload, size)
+
+
+def _check_prompt(prompt: str, schema: dict) -> None:
+    """Refuse a prompt without KnowQuarry's rules or this schema, before anything starts.
+
+    This catches a caller that skips `prepare`. It can't prove who wrote the text between.
+    """
+    if isinstance(schema, dict) and schema.get("type") == "object":
+        block = schema_block(schema)
+        if (
+            prompt.endswith(block)
+            and any(
+                prompt.startswith(rules)
+                and prompt.removeprefix(rules).removesuffix(block).strip()
+                for rules in (RULES, TASK_RULES)
+            )
+            and len(prompt.encode()) <= ARGUMENT_LIMIT
+        ):
+            return
+    raise failure(
+        ErrorCode.INVALID_OPTIONS,
+        "The request was not prepared for Antigravity. Nothing was sent.",
+    )
+
+
 def call(
     options: Options,
     task: Task,
@@ -1900,8 +2035,8 @@ def call(
     safety preamble: TASK_RULES, or RULES for a learning note.
     """
     _require_available()
-    prompt, payload = task.prepared(LABEL, rules)
-    return run_task(options, prompt, task.schema, payload, timeout, record)
+    ready = prepare(task, rules)
+    return run_task(options, ready.prompt, task.schema, ready.payload, timeout, record)
 
 
 def run_task(
@@ -1914,6 +2049,7 @@ def run_task(
 ) -> dict:
     """The one way KnowQuarry runs Antigravity: isolated, verified, single-turn `agy`."""
     _require_available()
+    _check_prompt(prompt, schema_object)
     executable = shutil.which("agy")
     if executable is None:
         raise failure(
@@ -1933,7 +2069,6 @@ def run_task(
         work = root / "work"
         write_no_tool_agent(work)
         settings_path = _write_settings(root, work)
-        schema_path = _write_private(root / "schema.json", encode(schema_object))
         version_before = _version_string(
             executable, environment, work, cancel=record.cancel
         )
@@ -1959,15 +2094,16 @@ def run_task(
             )
         raw = run_process(
             LABEL,
-            options.argv(executable, schema_path, settings_path, slug, timeout),
+            options.argv(executable, settings_path, slug, timeout),
             stdin_bytes,
             timeout,
             environment,
             work,
             b"",  # KnowQuarry holds no secret here. Account details are removed later.
             record,
+            limit=STREAM_LIMIT,
         )
-        parsed = parse_stream(raw, slug, options, record, expected_schema=schema_object)
+        parsed = parse_stream(raw, slug, options, record)
         # Re-verify both binary fingerprint and reported version after execution to detect
         # silent self-updates between preflight and completion (XIA-120 L3).
         after_binary = _executable_fingerprint(executable)

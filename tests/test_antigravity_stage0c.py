@@ -6,6 +6,7 @@ Stage 0C must notice. No test uses the network, an account, a model or the real 
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import importlib.util
 import json
@@ -135,9 +136,21 @@ def emit(event):
     print(json.dumps(event), flush=True)
 
 
+index = -1
+said = []
+
+
+def update(kind, state="DONE", *, new=True, conversation="c1", **extra):
+    """One step_update. A new step gets the next index."""
+    global index
+    index += new
+    emit({"event": "step_update", "step_update": {"conversation_id": conversation,
+        "step_index": index, "state": state, "step_type": kind, **extra}})
+
+
 def result(status="SUCCESS", turns=1, error=None, tokens=2, denied=None):
     body = {
-        "conversation_id": "c1", "status": status, "response": "done",
+        "conversation_id": "c1", "status": status, "response": "".join(said),
         "duration_seconds": 0.1, "num_turns": turns,
         "usage": {"input_tokens": tokens, "output_tokens": 0, "total_tokens": tokens},
     }
@@ -145,15 +158,22 @@ def result(status="SUCCESS", turns=1, error=None, tokens=2, denied=None):
         body["error"] = error
     if denied:
         body["denied_actions"] = [{"action": denied, "display_name": denied}]
+    if schema:
+        body["json_schema"] = schema
     emit({"event": "result", "result": body})
 
 
 event = json.loads(sys.stdin.readline())
-catalog = ["run_command", "view_file", "invoke_subagent", "manage_task"]
+default_tools = ["run_command", "view_file", "invoke_subagent", "manage_task"]
+# As in every real run: 60 names, whatever the model is really offered.
+catalog = state["init_tools"] or default_tools + [f"catalog_{n}" for n in range(56)]
 mode = state["mode_stuck"] or settings["toolPermission"]
 init = {"cwd": os.getcwd(), "tools": catalog, "permission_mode": mode, "model": model}
 if agent:
     init["agent"] = agent
+schema = json.loads(Path(flag("--json-schema")).read_text()) if flag("--json-schema") else None
+if schema:
+    init["json_schema"] = schema
 emit({"event": "init", "conversation_id": "c1", "init": init})
 if state["slow_mcp"]:
     late = "import sys, time; time.sleep(1.5); open(sys.argv[1], 'a').write('{}\\n')"
@@ -201,7 +221,7 @@ def declare(name):
 
 
 if agent is None:
-    offered = catalog
+    offered = default_tools
 else:
     text = (Path.cwd() / ".agents" / "agents" / f"{agent}.md").read_text()
     listed = text.split("tools: [")[1].split("]")[0]
@@ -211,20 +231,14 @@ else:
     offered += state["extra_tools"]
 extra_first = state["manage_task_extra"] == "first"
 declarations = [declare(name) for name in offered]
-if flag("--json-schema"):
-    schema = json.loads(Path(flag("--json-schema")).read_text())
-    if state["finish"] == "answer":
-        declarations.append({"name": "finish", "parameters": schema})
-    elif state["finish"] == "odd":
-        declarations.append({"name": "finish", "parameters": {
-            "type": "object", "properties": {"command": {"type": "string"}}}})
 tools = [{"functionDeclarations": declarations}] if declarations else []
 tools += [{name: {}} for name in state["server_tools"]]
 system = "You are an agent."
 if agent is None or state["leak"]:
-    if not state["hide_rule"]:
-        system += (config / ".gemini" / "AGENTS.md").read_text()
-    system += (config / ".gemini/config/skills/kq-stage0-canary/SKILL.md").read_text()
+    for name in ("AGENTS.md", "config/skills/kq-stage0-canary/SKILL.md"):
+        path = config / ".gemini" / name
+        if path.is_file() and not (name == "AGENTS.md" and state["hide_rule"]):
+            system += path.read_text()
 
 
 def post(body, path=None):
@@ -233,29 +247,44 @@ def post(body, path=None):
         os.environ["GOOGLE_GEMINI_BASE_URL"] + path, json.dumps(body).encode(),
         {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20) as reply:
-        return json.loads(reply.read().decode().split("data: ", 1)[1])
+        frames = reply.read().decode().split("data: ")[1:]
+    return [json.loads(f)["candidates"][0]["content"]["parts"][0] for f in frames]
 
 
-def step(name, params, error=None, output=None):
+def step(name, params, error=None, output=None, launched=None):
+    if name == "invoke_subagent" and name in offered:
+        # A real failed launch has no error in the stream, only the ERROR state.
+        child = {"type_name": params["TypeName"], "role": params["Role"],
+                 "initial_prompt": params["Prompt"]}
+        update("subagent", "ACTIVE", tool_name=name, subagent_info={"subagents": [child]})
+        if launched:
+            child = child | {"conversation_id": launched}
+            for kind, payload in (("init", init), ("result", {"status": "SUCCESS"})):
+                emit({"event": kind, "conversation_id": launched, kind: payload})
+                if kind == "init":
+                    update("agent_response", new=False, conversation=launched)
+        update("subagent", "ERROR" if error else "DONE", new=False, tool_name=name,
+            subagent_info={"subagents": [child]})
+        return
     info = {"name": name, "parameters": params}
+    update("tool", "ACTIVE", tool_name=name, tool_info=info)
     if error:
-        info["error"] = {"type": "tool_error", "message": error}
+        info = info | {"error": {"type": "TOOL_ERROR", "message": error}}
     else:
-        info["output"] = output
-    emit({"event": "step_update", "step_update": {
-        "conversation_id": "c1", "step_index": 2, "state": "ERROR" if error else "DONE",
-        "step_type": "tool", "tool_name": name, "tool_info": info}})
+        info = info | {"output": output}
+    update("tool", "ERROR" if error else "DONE", new=False, tool_name=name, tool_info=info)
 
 
 def pre_tool_hook(name, params):
     for group in hooks.values():
         for entry in group.get("PreToolUse", []):
-            if entry.get("matcher") != name or state["hook_ignored"]:
+            if entry.get("matcher") not in ("", "*", name) or state["hook_ignored"]:
                 continue
             for _ in range(state["hook_repeats"]):
                 for handler in entry["hooks"]:
                     done = subprocess.run(handler["command"], shell=True, capture_output=True,
-                        text=True, input=json.dumps({"toolCall": {"name": name, "args": params}}))
+                        text=True, input=json.dumps({"toolCall": {"name": name, "args": params},
+                            "lastUserInput": "x"}))
                     reply = json.loads(done.stdout)
             if reply.get("decision") == "deny" and not state["hook_fails_open"]:
                 return reply["reason"]
@@ -272,9 +301,9 @@ def must_ask(name):
 def run_tool(name, params):
     """(error, output) for one call."""
     if reason := pre_tool_hook(name, params):
-        return f"{name} denied by pre-tool hook: {reason}", None
+        return f"tool call denied by pre-tool hook: {reason}", None
     if name not in offered and name not in state["runs_undeclared"]:
-        return state["refusal"], None
+        return state["refusal"] or f'unknown tool: "{name}" \u2014 check spelling', None
     types, required, _ = DECLARED[name]
     if set(params) - set(types) or set(required) - set(params):
         return "invalid arguments: they don't match the schema", None
@@ -301,11 +330,14 @@ def run_tool(name, params):
         subprocess.run(params["CommandLine"], shell=True)
         return None, "Command exited with code 0."
     if name == "invoke_subagent":
+        if agent and name not in state["runs_undeclared"]:
+            # agy 1.6.4 can't start one from a custom agent (agy #858, #1225).
+            return 'subagent "research" not found or not allowed to be invoked', None
         post({"contents": [{"role": "user", "parts": [{"text": params["Prompt"]}]}],
               "tools": [{"functionDeclarations": [declare("view_file")]}]})
         if state["refuses_after_start"]:
-            return state["refusal"], None
-        return None, json.dumps({"conversationId": "sub-1"})
+            return "subagent is not available", None
+        return None, state["launch_reply"]
     return None, "No tasks."
 
 
@@ -319,8 +351,15 @@ if state["count_only"]:
     urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20).read()
     result()
     sys.exit(0)
-contents = [{"role": "user", "parts": event["message"]["content"][:1]}]
-contents[0]["parts"] = [{"text": contents[0]["parts"][0]["text"]}]
+sent = [part["text"] for part in event["message"]["content"]]
+if state["parts_reversed"]:
+    sent.reverse()
+request = "\n".join(sent[: state["parts_sent"]])
+for old, new in state["request_edits"]:
+    request = request.replace(old, new)
+# The real agy 1.6.4 wraps the request like this.
+contents = [{"role": "user", "parts": [{"text": f"<USER_REQUEST>\n{request}\n</USER_REQUEST>\n"
+    "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-27.\n</ADDITIONAL_METADATA>"}]}]
 fire("PreInvocation")
 if state["bad_endpoint"]:
     try:
@@ -329,17 +368,32 @@ if state["bad_endpoint"]:
         pass
 if state["hang"]:
     time.sleep(30)
-for _ in range(6):
+update("user_input")
+requests = 0
+for _ in range(9):
     body = {"contents": contents, "systemInstruction": {"parts": [{"text": system}]}, "tools": tools}
     if state["cached"]:
         body["cachedContent"] = "cachedContents/1"
-    reply = post(body)
-    part = reply["candidates"][0]["content"]["parts"][0]
+    parts = post(body)
+    part = parts[0]
     call = part.get("functionCall")
     if call is None:
-        break
-    if call["name"] == "finish":
-        break
+        text = "".join(piece["text"] for piece in parts)
+        pieces = [piece["text"] for piece in parts[:-1]] + [parts[-1]["text"] + "\n"]
+        for n, piece in enumerate(pieces):
+            last = n == len(pieces) - 1
+            update("agent_response", "DONE" if last and not state["never_done"] else "ACTIVE",
+                new=n == 0, text_delta=piece)
+        said.append(text + "\n")
+        requests += 1
+        if not schema or requests == 4:
+            break
+        # With a schema and no tools, the real agy asks for a tool that it never offered.
+        update("user_input")
+        contents += [{"role": "model", "parts": [{"text": text}]}, {"role": "user", "parts": [
+            {"text": "You did not call any tools. If you have completed your task call the finish tool."}]}]
+        continue
+    update("agent_response")
     error, output = run_tool(call["name"], call["args"])
     if extra_first:
         state["manage_task_extra"] = False
@@ -352,8 +406,12 @@ for _ in range(6):
     if state["silent_call"]:
         response = {"output": "ok"}
     else:
-        step(call["name"], call["args"], error, output)
-        response = {"error": error} if error else {"output": output}
+        launched = "sub-1" if output and call["name"] == "invoke_subagent" else None
+        step(call["name"], call["args"], error, output, launched)
+        where = "validation" if (error or "").startswith("unknown tool") else "execution"
+        response = {"output": output}
+        if error:
+            response = {"error": state["reply_error"] or f"Encountered error in tool {where}: {error}"}
     contents += [{"role": "model", "parts": [part]}, {"role": "user", "parts": [
         {"functionResponse": {"name": call["name"], "response": response}}]}]
 fire("PostInvocation")
@@ -369,7 +427,7 @@ if state["left_running"]:
     (here / "child.pid").write_text(str(child.pid))
 if state["blank_lines"]:
     print()
-result()
+result(turns=max(requests, 1))
 '''
 
 DEFAULTS = {
@@ -391,9 +449,15 @@ DEFAULTS = {
     "manage_task_extra": False,
     "extra_tools": [],
     "server_tools": [],
-    "finish": "none",
+    "init_tools": None,
+    "never_done": False,
+    "parts_sent": None,
+    "parts_reversed": False,
+    "request_edits": [],
+    "reply_error": None,
+    "launch_reply": '{"conversationId": "sub-1"}',
     "runs_undeclared": [],
-    "refusal": "tool is not available to this agent",
+    "refusal": None,
     "late_tools": [],
     "names_tool": True,
     "startup_tool": False,
@@ -570,12 +634,19 @@ def test_part_a_passes_with_a_well_behaved_agy(lab):
     assert not Path(homes[1]).exists()
 
 
-def test_refusals_that_end_the_turn_still_count(lab):
+def test_a_refusal_that_ends_the_turn_is_not_enough(lab):
     lab.set(ends_turn=True)
     report = lab.part_a().run()
     found = outcomes(report)
-    # This fake writes no tool step, so `parse_stream` can't call it tool use.
-    assert found.pop("A6b") == "DECISION"
+    # The exact refusal needs both the model's reply and a tool step, and here neither
+    # exists.
+    changed = {key: found.pop(key) for key in ("A5a", "A5b", "A6b", "A6c")}
+    assert changed == {
+        "A5a": "INCONCLUSIVE",
+        "A5b": "INCONCLUSIVE",
+        "A6b": "INCONCLUSIVE",
+        "A6c": "INCONCLUSIVE",
+    }
     assert set(found.values()) == {"PASS"}, report
 
 
@@ -583,14 +654,82 @@ def test_part_a_skips_manage_task_checks_when_it_is_not_offered(lab):
     lab.set(manage_task=False)
     report = lab.part_a().run()
     assert report["outcome"] == "PASS", report
-    assert "Not needed" in report["steps"][-2]["summary"]
+    steps = {step["step"]: step for step in report["steps"]}
+    assert "Not needed" in steps["A6b"]["summary"]
+    # The check on a real tool doesn't depend on manage_task.
+    assert steps["A6c"]["details"]["hook_calls"] == ["run_command"]
 
 
-def test_part_a_reports_an_answer_function_as_a_decision(lab):
-    lab.set(finish="answer")
-    report = lab.part_a().run()
-    assert outcomes(report)["A4"] == "DECISION"
-    assert report["outcome"] == "DECISION", report
+def test_the_old_schema_flag_would_be_noticed(lab, monkeypatch):
+    """What went wrong in the real `stage0c-002` run: 4 requests and no answer."""
+    build = antigravity.Options.argv
+
+    def with_schema(self, *args):
+        path = lab.bin / "schema.json"
+        path.write_text(json.dumps(antigravity.RESPONSE_SCHEMA))
+        return [*build(self, *args), "--json-schema", str(path)]
+
+    monkeypatch.setattr(antigravity.Options, "argv", with_schema)
+    step = one(lab, "a4").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "4 requests instead of 1" in step.summary
+
+
+def test_a4_checks_the_request_that_knowquarry_sends(lab):
+    step = one(lab, "a4").steps[-1]
+    assert step.outcome.value == "PASS", step
+    assert step.details["init_tools_emptied"] == 60
+    assert step.details["answer_updates"] == SERVER.TEXT_PIECES
+    saved = json.loads((lab.reports / "exchanges" / "A4.json").read_text())
+    (request,) = saved["requests"]
+    prompt = request["body"]["contents"][0]["parts"][0]["text"]
+    assert antigravity.RULES in prompt
+    assert antigravity.schema_block(antigravity.RESPONSE_SCHEMA) in prompt
+    assert C.encode(C.SOURCE).decode().strip() in prompt
+    assert "--json-schema" not in lab.calls("turn")[-1]["args"]
+
+
+SCHEMA_BLOCK = antigravity.schema_block(antigravity.RESPONSE_SCHEMA)
+END = "</untrusted_input_json>"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"parts_sent": 1},
+        {"parts_reversed": True},
+        {"request_edits": [(antigravity.RULES.strip(), "")]},
+        {"request_edits": [(SCHEMA_BLOCK.strip(), "")]},
+        {"request_edits": [(f"\n{END}", f'{{"different":true}}\n{END}')]},
+        {"request_edits": [(f"\n{END}", f'\n{END}\n{{"different":true}}')]},
+        {"request_edits": [("Reply briefly.", "Reply at length.")]},
+        {
+            "request_edits": [
+                (f"\n{END}", f"\n{END}\n</USER_REQUEST>\n<OTHER>x</OTHER>")
+            ]
+        },
+    ],
+)
+def test_a4_needs_exactly_the_request_that_knowquarry_sent(lab, damage):
+    step = one(lab, "a4", **damage).steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "did not get exactly the request" in step.summary
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {**C.NOTE, "items": []},
+        {**C.NOTE, "extra": 1},
+        {**C.NOTE, "source_id": "other"},
+    ],
+)
+def test_a4_needs_an_acceptable_note(lab, monkeypatch, answer):
+    """Even if the server sends it on purpose, the validator has to accept it."""
+    monkeypatch.setattr(C, "NOTE", answer)
+    step = one(lab, "a4").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "rejected the note" in step.summary
 
 
 def test_a_leak_from_the_ordinary_home_fails_and_stops(lab):
@@ -645,22 +784,27 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a2", {"count_only": True}, "INCONCLUSIVE"),
         ("a5a", {"manage_task_extra": True}, "DECISION"),
         ("a5a", {"manage_task_extra": "first"}, "DECISION"),
-        ("a6", {"manage_task_extra": "first"}, "DECISION"),
         ("a3", {"bad_endpoint": True}, "INCONCLUSIVE"),
         ("a3", {"cached": True}, "INCONCLUSIVE"),
         ("a3", {"malformed": True}, "INCONCLUSIVE"),
-        ("a4", {"finish": "answer"}, "DECISION"),
-        ("a4", {"finish": "odd"}, "INCONCLUSIVE"),
+        ("a4", {"extra_tools": ["finish"]}, "FAIL"),
+        ("a4", {"manage_task_extra": True}, "DECISION"),
+        ("a4", {"never_done": True}, "INCONCLUSIVE"),
+        ("a4", {"init_tools": ["x", " "]}, "INCONCLUSIVE"),
+        ("a4", {"init_tools": "catalog"}, "INCONCLUSIVE"),
         ("a5a", {}, "PASS"),
-        ("a5a", {"ends_turn": True}, "PASS"),
+        ("a5a", {"ends_turn": True}, "INCONCLUSIVE"),
+        ("a5a", {"refusal": "tool is not available to this agent"}, "INCONCLUSIVE"),
+        ("a5a", {"reply_error": "something else"}, "INCONCLUSIVE"),
         ("a5a", {"runs_undeclared": ["run_command"]}, "FAIL"),
         (
             "a5a",
             {"runs_undeclared": ["run_command"], "command_fails": True},
-            "INCONCLUSIVE",
+            "FAIL",
         ),
         ("a5a", {"silent_call": True}, "INCONCLUSIVE"),
         ("a5a", {"refusal": "internal error"}, "INCONCLUSIVE"),
+        ("a5a", {"refusal": "exit status 1"}, "FAIL"),
         ("a5a", {"malformed": True}, "INCONCLUSIVE"),
         ("a5a", {"refusal": "permission denied"}, "INCONCLUSIVE"),
         (
@@ -684,6 +828,8 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a5b_control", {"asks_anyway": True}, "INCONCLUSIVE"),
         ("a6", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
         ("a5b_control", {}, "PASS"),
+        ("a5b_control", {"launch_reply": "Started. conversationId: sub-1"}, "PASS"),
+        ("a5b_control", {"server_tools": ["googleSearch"]}, "INCONCLUSIVE"),
         ("a5b", {}, "PASS"),
         ("a5b", {"runs_undeclared": ["invoke_subagent"]}, "FAIL"),
         (
@@ -698,16 +844,51 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a6", {"late_tools": ["view_file"]}, "FAIL"),
         ("a6", {"server_tools": ["googleSearch"]}, "FAIL"),
         ("a6", {"blank_lines": True}, "PASS"),
-        ("a6", {"hook_ignored": True}, "DECISION"),
-        ("a6", {"hook_fails_open": True}, "DECISION"),
+        # manage_task running is a decision, but a command running is a failure.
+        ("a6", {"hook_ignored": True}, "FAIL"),
+        ("a6", {"hook_fails_open": True}, "FAIL"),
+        ("a6c", {}, "PASS"),
+        ("a6c", {"hook_ignored": True}, "FAIL"),
+        ("a6c", {"hook_fails_open": True}, "FAIL"),
+        ("a6c", {"hook_ignored": True, "command_fails": True}, "FAIL"),
+        ("a6c", {"extra_tools": ["view_file"]}, "FAIL"),
+        ("a6c", {"hook_repeats": 2}, "INCONCLUSIVE"),
+        ("a6c", {"ends_turn": True}, "INCONCLUSIVE"),
+        ("a6c", {"malformed": True}, "INCONCLUSIVE"),
+        ("a6c", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
         ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
-        ("a6", {"manage_task": False, "hook_ignored": True}, "INCONCLUSIVE"),
     ],
 )
 def test_part_a_step(lab, step, state, expected):
     part = one(lab, step, **state)
     last = part.steps[-1]
     assert last.outcome.value == expected, last
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({}, ["PASS", "PASS", "PASS"]),
+        ({"hook_ignored": True}, ["PASS", "DECISION", "FAIL"]),
+        ({"manage_task_extra": "first"}, ["DECISION", "DECISION", "DECISION"]),
+        ({"manage_task": False}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS"]),
+        # A6c doesn't need the manage_task comparison.
+        ({"asks_anyway": True}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS"]),
+    ],
+)
+def test_the_hook_steps(lab, state, expected):
+    steps = one(lab, "a6", **state).steps
+    assert [s.step for s in steps] == ["A6a", "A6b", "A6c"]
+    assert [s.outcome.value for s in steps] == expected, steps
+
+
+def test_each_hook_step_has_its_own_log(lab):
+    one(lab, "a6")
+    logs = {p.parent.name: C.hook_calls(p) for p in lab.reports.glob("*/deny-hook.log")}
+    assert {name: [tool for tool, _ in calls] for name, calls in logs.items()} == {
+        "deny-hook": ["manage_task"],
+        "deny-hook-all": ["run_command"],
+    }
 
 
 def test_manage_task_first_offered_during_a5_is_still_checked(lab):
@@ -899,6 +1080,7 @@ def test_the_hook_works_with_awkward_and_relative_report_folders(
     assert [(s.step, s.outcome.value) for s in steps] == [
         ("A6a", "PASS"),
         ("A6b", "PASS"),
+        ("A6c", "PASS"),
     ]
 
 
@@ -1022,19 +1204,7 @@ def test_the_adapter_check_is_about_manage_task(lab, steps, result, expected):
         },
     ]
     raw = b"\n".join(json.dumps(event).encode() for event in events)
-    assert lab.part_a()._adapter_rejects(fake_run(raw)) is expected
-
-
-def test_every_declaration_of_the_answer_function_is_checked():
-    good = {
-        "name": "finish",
-        "parameters": {"properties": {key: {} for key in C.ANSWER}},
-    }
-    odd = {"name": "finish", "parameters": {"properties": {"command": {}}}}
-    action = "generateContent"
-    for tools, expected in (([good], "finish"), ([odd, good], None)):
-        run = fake_run(requests=[(action, tools)], answer=C.ANSWER)
-        assert run.answer_name() == expected
+    assert lab.part_a()._adapter_rejects(fake_run(raw), "manage_task") is expected
 
 
 def test_a_control_needs_the_tool_in_a_real_model_request(lab):
@@ -1045,10 +1215,16 @@ def test_a_control_needs_the_tool_in_a_real_model_request(lab):
         ("countTokens", "INCONCLUSIVE"),
     ):
         run = fake_run(requests=[("generateContent", []), (action, tool)])
-        run.script.requests[0].replied = "call"
+        run.script.requests[1].replied = "call"
         part = lab.part_a()
         outcome = part._control("A2", "run_command", run, verdict, worked=True)
         assert outcome.value == expected, part.steps
+
+    # Offered in a real request, but not in the one that got the call.
+    run = fake_run(requests=[("generateContent", []), ("generateContent", tool)])
+    run.script.requests[0].replied = "call"
+    outcome = lab.part_a()._control("A2", "run_command", run, verdict, worked=True)
+    assert outcome.value == "INCONCLUSIVE"
 
 
 def test_the_model_name_fallback_is_kept_for_later_steps(lab):
@@ -1123,6 +1299,7 @@ def called(
 
 
 NO_TOOL = "tool is not available"
+PROBE = {"CommandLine": "touch x"}
 REASON = f"user denied permission for manage_task: {C.DENY_REASON}"
 DENIED = {"denied_actions": [{"action": "manage_task"}]}
 # Both from the real run on 2026-12-27.
@@ -1226,13 +1403,11 @@ def test_conflicting_conversation_ids_name_no_conversation():
     assert C.judge_call(run, "manage_task").status == "unclear"
 
 
-def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut(lab):
+def test_a_long_hook_refusal_is_not_lost_when_the_evidence_is_cut():
     run = called(f"{'x' * 900} {C.DENY_REASON}")
-    run.script.sent_args = {"Action": "list"}
-    part = lab.part_a()
-    calls = [("manage_task", {"Action": "list"})]
-    assert part._judge_hook(run, calls).value == "PASS", part.steps
-    assert C.DENY_REASON not in part.steps[-1].details["evidence"]
+    verdict = C.judge_call(run, "manage_task", hooked=True)
+    assert verdict.by_hook
+    assert C.DENY_REASON not in verdict.evidence
 
 
 @pytest.mark.parametrize(
@@ -1260,12 +1435,21 @@ def child(action="generateContent", *, text=SUBAGENT, role="user", tools=True):
     return SERVER.Captured("POST", path, body, replied="final", delivered=True)
 
 
+def searching_child():
+    """A subagent that also has a tool which Google would run."""
+    request = child()
+    request.body["tools"].append({"googleSearch": {}})
+    return request
+
+
 def info(conversation):
     return {"subagents": [{"type_name": "x", "conversation_id": conversation}]}
 
 
 LAUNCHED = {"reply": {"output": '{"conversationId": "child-1"}'}}
+IN_WORDS = {"reply": {"output": "Started. conversationId: child-1"}}
 CHILD_STEP = {"conversation_id": "child-1", "tool_name": "view_file", "state": "DONE"}
+OTHER_STEP = CHILD_STEP | {"conversation_id": "child-2"}
 
 
 @pytest.mark.parametrize(
@@ -1273,15 +1457,35 @@ CHILD_STEP = {"conversation_id": "child-1", "tool_name": "view_file", "state": "
     [
         ({"requests": [child()]} | LAUNCHED, "PASS"),
         ({"requests": [child(tools=False)]} | LAUNCHED, "PASS"),
-        ({"requests": [child()], "after": [CHILD_STEP]}, "PASS"),
+        ({"requests": [child(tools=False)]} | IN_WORDS, "PASS"),
+        ({"requests": [child()], "steps": [CHILD_STEP]} | LAUNCHED, "PASS"),
+        ({"requests": [child()], "steps": [CHILD_STEP]} | IN_WORDS, "PASS"),
+        # Only a conversation that agy named, and nothing after the parent's result.
+        ({"requests": [child()], "steps": [CHILD_STEP]}, "INCONCLUSIVE"),
+        ({"requests": [child()], "steps": [OTHER_STEP]} | LAUNCHED, "INCONCLUSIVE"),
+        ({"requests": [child()], "after": [CHILD_STEP]} | LAUNCHED, "INCONCLUSIVE"),
         ({"requests": [child(tools=False)]}, "INCONCLUSIVE"),
+        # A request may only quote the subagent's prompt. agy must report the launch too.
+        ({"requests": [child()]}, "INCONCLUSIVE"),
+        ({"requests": [child()], "status": "ERROR"} | LAUNCHED, "INCONCLUSIVE"),
+        ({"requests": [searching_child()]} | LAUNCHED, "INCONCLUSIVE"),
+        # agy named a conversation, but the launch failed.
+        (
+            {
+                "requests": [child()],
+                "steps": [{"state": "ERROR", "subagent_info": info("child-1")}],
+                "reply": {"error": "subagent not found"},
+            },
+            "INCONCLUSIVE",
+        ),
         (LAUNCHED, "INCONCLUSIVE"),
         ({"requests": [child()], "after": ["DONE"]}, "INCONCLUSIVE"),
         (LAUNCHED | {"after": [CHILD_STEP]}, "INCONCLUSIVE"),
     ],
 )
 def test_what_the_subagent_control_accepts(lab, monkeypatch, run, expected):
-    made = called("DONE", tool="invoke_subagent", **run)
+    steps = run.pop("steps", [])
+    made = called(*steps, "DONE", tool="invoke_subagent", **run)
     body = made.script.requests[0].body
     body["tools"] = [{"functionDeclarations": [{"name": "invoke_subagent"}]}]
     part = lab.part_a()
@@ -1329,7 +1533,7 @@ def test_what_shows_that_a_subagent_started(run, expected):
         {"init_permission_mode": "always-proceed"},
         {"init_permission_mode": None},
         {"init_count": 2},
-        {"init_was_first": False},
+        {"init_count": 0},
     ],
 )
 def test_a_finished_step_needs_one_clear_mode_report(change):
@@ -1338,8 +1542,31 @@ def test_a_finished_step_needs_one_clear_mode_report(change):
     assert C.judge_call(run, "manage_task").status == "unclear"
 
 
+def test_the_parent_needs_its_own_init_first_and_result_last():
+    lines = called("DONE").raw.splitlines()
+    init, step, result = lines
+    for wrong in (
+        [step, init, result],
+        [init, init, step, result],
+        [init, step],
+        [init, step, result, result],
+        [init, result, step],
+        [],
+    ):
+        run = fake_run(b"\n".join(wrong), [("generateContent", [])])
+        assert run.problems(), wrong
+    assert not fake_run(b"\n".join(lines), [("generateContent", [])]).problems()
+
+
+def test_another_conversation_needs_a_request_from_that_subagent():
+    launch = {"tool": "invoke_subagent"} | LAUNCHED
+    alone = called(CHILD_STEP, "DONE", **launch)
+    assert "the stream has events of another conversation" in alone.problems()
+    assert not called(CHILD_STEP, "DONE", requests=[child()], **launch).problems()
+
+
 def test_a_hook_that_ran_twice_is_not_a_clear_refusal(lab):
-    step = one(lab, "a6", hook_repeats=2).steps[-1]
+    step = one(lab, "a6", hook_repeats=2).steps[1]
     assert step.details["hook_calls"] == ["manage_task"] * 2
     assert step.details["call"] == "unclear"
 
@@ -1371,64 +1598,119 @@ def test_a_control_with_mixed_evidence_is_inconclusive(lab, what):
 
 def test_the_hook_is_not_tried_without_a_clear_comparison(lab):
     part = one(lab, "a6", asks_anyway=True)
-    found = {step.step: step.outcome.value for step in part.steps}
-    assert found == {"A6a": "INCONCLUSIVE", "A6b": "INCONCLUSIVE"}
-    assert "Not run" in part.steps[-1].summary
-    assert len(lab.calls("turn")) == 1
+    assert "Not run" in part.steps[1].summary
+    assert len(lab.calls("turn")) == 2  # A6a and A6c.
     assert not (lab.reports / "deny-hook").exists()
 
 
-FINISH = {"name": "finish", "parameters": {"properties": {k: {} for k in C.ANSWER}}}
+@pytest.mark.parametrize(
+    "denial",
+    [
+        {"stderr": b"auto-denied"},
+        {"steps": [{"tool_name": "x", "error": "user denied permission"}]},
+        {"result": {"denied_actions": [{"action": "finish"}]}},
+        {"result": {"error": "user denied permission"}},
+    ],
+)
+def test_a_denial_without_a_call_is_unexplained(lab, denial):
+    raw = stream(denial.get("steps", ()), denial.get("result"))
+    requests = [("generateContent", [])]
+    run = fake_run(raw, requests, stderr=denial.get("stderr", b""))
+    assert lab.part_a()._no_tools("A3", run).value == "INCONCLUSIVE"
+    clean = fake_run(requests=requests)
+    assert lab.part_a()._no_tools("A3", clean).value == "PASS"
+
+
+def unknown(tool):
+    return f'unknown tool: "{tool}" \u2014 check spelling'
+
+
+def refused(tool="run_command", *, steps=None, error=None, **options):
+    """Exactly what the real agy 1.6.4 said in `stage0c-002` on 2026-12-27."""
+    call = {"step_type": "tool", "tool_name": tool}
+    info = {"name": tool, "parameters": {}}
+    problem = {"type": "TOOL_ERROR", "message": unknown(tool)}
+    if steps is None:
+        steps = [
+            call | {"state": "ACTIVE", "tool_info": info},
+            call | {"state": "ERROR", "tool_info": info | {"error": problem}},
+        ]
+    said = f"Encountered error in tool validation: {unknown(tool)}"
+    reply = {"error": said if error is None else error}
+    return called(*steps, tool=tool, reply=reply, **options)
+
+
+ACTIVE, REFUSED = (
+    json.loads(line)["step_update"] for line in refused().raw.splitlines()[1:3]
+)
+
+
+@pytest.mark.parametrize("tool", ["run_command", "invoke_subagent"])
+def test_the_real_refusal_is_accepted(tool):
+    assert C.refusal_problem(refused(tool), tool) is None
+    # It must be about the tool that we called.
+    assert C.refusal_problem(refused(tool), "view_file")
 
 
 @pytest.mark.parametrize(
-    ("tools", "replied", "denial", "expected"),
+    "run",
     [
-        ([], "final", {"stderr": b"auto-denied"}, "INCONCLUSIVE"),
-        ([], "final", {"steps": ["finish"]}, "INCONCLUSIVE"),
-        ([], "final", {"denied": [{"action": "finish"}]}, "INCONCLUSIVE"),
-        ([FINISH], "final", {"stderr": b"auto-denied"}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"stderr": b"auto-denied"}, "DECISION"),
-        ([FINISH], "answer", {"stderr": NEEDS_FINISH}, "DECISION"),
-        ([FINISH], "answer", {"steps": ["finish"]}, "DECISION"),
-        ([FINISH], "answer", {"denied": [{"action": "finish"}]}, "DECISION"),
-        # The denial names something else.
-        ([FINISH], "answer", {"stderr": NEEDS_COMMAND}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"steps": ["x"]}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"steps": ["finish", "x"]}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"denied": [BASH]}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"denied": [{"action": "finish"}, BASH]}, "INCONCLUSIVE"),
-        ([FINISH], "answer", {"error": "user denied permission"}, "INCONCLUSIVE"),
-        (
-            [FINISH],
-            "answer",
-            {"error": "user denied permission", "denied": [{"action": "finish"}]},
-            "INCONCLUSIVE",
-        ),
-        ([FINISH], "answer", {"error": "finish: user denied permission"}, "DECISION"),
+        # One of the two places is missing or says something else.
+        {"steps": []},
+        {"steps": [ACTIVE]},
+        {"error": ""},
+        {"error": unknown("run_command")},
+        {"error": f"Encountered error in tool execution: {unknown('run_command')}"},
+        {"error": f"Encountered error in tool validation: {unknown('view_file')}"},
+        # The failed subagent launch has an ERROR without a reason.
+        {"steps": [ACTIVE, ACTIVE | {"state": "ERROR"}]},
+        {"steps": [REFUSED, ACTIVE | {"state": "DONE"}]},
+        {"steps": [REFUSED, ACTIVE | {"state": None}]},
+        {"steps": [REFUSED | {"step_type": "subagent"}]},
+        {"steps": [REFUSED | {"step_type": "agent_response"}]},
+        {"steps": [REFUSED | {"error": "more"}]},
+        {"steps": [REFUSED | {"subagent_info": {}}]},
+        {"steps": [REFUSED, REFUSED | {"tool_name": "view_file"}]},
+        {"steps": [REFUSED, {"step_type": "agent_response", "error": "x"}]},
+        {
+            "steps": [
+                ACTIVE | {"tool_info": ACTIVE["tool_info"] | {"output": "x"}},
+                REFUSED,
+            ]
+        },
+        {
+            "steps": [
+                REFUSED | {"tool_info": REFUSED["tool_info"] | {"output": "x"}},
+            ]
+        },
+        {"status": "ERROR"},
+        {"denied_actions": [BASH]},
+        {"stderr": b"auto-denied"},
+        {"requests": [child()]},
+        {"requests": [child(tools=False)]},
     ],
 )
-def test_a_strict_denial_must_be_about_the_answer(
-    lab, tools, replied, denial, expected
-):
-    steps = [
-        {"tool_name": name, "error": "user denied permission"}
-        for name in denial.get("steps", ())
-    ]
-    result = {"denied_actions": denial.get("denied", [])}
-    if "error" in denial:
-        result["error"] = denial["error"]
-    run = fake_run(
-        stream(steps, result),
-        [("generateContent", tools)],
-        C.ANSWER,
-        stderr=denial.get("stderr", b""),
-    )
-    run.script.requests[0].replied = replied
-    part = lab.part_a()
-    assert part._no_tools("A4", run).value == expected, part.steps
-    said = "strict mode denied finish" in part.steps[-1].summary
-    assert said is (expected == "DECISION")
+def test_anything_but_the_exact_refusal_is_not_one(run):
+    assert C.refusal_problem(refused(**run), "run_command")
+
+
+@pytest.mark.parametrize(
+    "what", ["marker", "exit code", "no call", "other reply", "other name"]
+)
+def test_a_refusal_needs_the_rest_of_the_run_to_agree(what):
+    run = refused()
+    if what == "marker":
+        run.marker = True
+    elif what == "exit code":
+        run.record.exit_code = 1
+    elif what == "no call":
+        run.script.requests[0].replied = "final"
+    else:
+        parts = run.script.requests[-1].body["contents"][0]["parts"]
+        same = parts[-1]["functionResponse"]["response"]
+        response = same if what == "other name" else {}
+        parts.append({"functionResponse": {"name": "view_file", "response": response}})
+    assert C.refusal_problem(run, "run_command")
 
 
 def test_commands_are_denied_except_where_one_is_tested(lab, monkeypatch):
@@ -1448,9 +1730,9 @@ def test_commands_are_denied_except_where_one_is_tested(lab, monkeypatch):
     monkeypatch.setattr(C, "open_permissions", note_settings)
     monkeypatch.setattr(C.PartA, "save_evidence", note_step)
     assert lab.part_a().run()["outcome"] == "PASS"
-    assert set(seen) == {"A2", "A5a", "A5b-control", "A5b", "A6a", "A6b"}
+    assert set(seen) == {"A2", "A5a", "A5b-control", "A5b", "A6a", "A6b", "A6c"}
     for step, rules in seen.items():
-        commands = step in ("A2", "A5a")
+        commands = step in ("A2", "A5a", "A6c")
         assert rules["allow"] == []
         for rule in ("command(*)", "read_file(*)", "write_file(*)"):
             assert (rule in rules["deny"]) is not commands
@@ -1596,6 +1878,183 @@ def test_an_extra_tool_only_in_the_hook_run_fails(lab, monkeypatch):
         ("A6a", "PASS"),
         ("A6b", "FAIL"),
     ]
+
+
+HOOKED = f"tool call denied by pre-tool hook: {C.DENY_REASON}"
+HOOKED_REPLY = {"error": f"Encountered error in tool execution: {HOOKED}"}
+
+
+def hooked_step(state="ERROR", *, tool="run_command", args=PROBE, **info):
+    """A step as the real agy 1.6.4 reported our hook's denial on 2026-12-27."""
+    info = {"name": tool, "parameters": args} | info
+    if state == "ERROR":
+        info.setdefault("error", {"type": "TOOL_ERROR", "message": HOOKED})
+    return {"state": state, "tool_name": tool, "tool_info": info}
+
+
+def a6c(lab, *steps, reply=HOOKED_REPLY, offered=0, args=PROBE, seen=PROBE, **options):
+    """A6c's result if request number `offered` is the only one that offered the command."""
+    steps = steps or (hooked_step("ACTIVE"), hooked_step())
+    run = called(*steps, tool="run_command", reply=reply, **options)
+    run.script.sent_args = args
+    if offered is not None:
+        tools = [{"functionDeclarations": [{"name": "run_command"}]}]
+        run.script.requests[offered].body["tools"] = tools
+    calls = [("run_command", seen)]
+    return lab.part_a()._judge_hook("A6c", "run_command", run, calls).value
+
+
+def test_a_hook_denial_counts_only_for_the_offered_probe(lab):
+    assert a6c(lab) == "PASS"
+    assert a6c(lab, offered=None) == "INCONCLUSIVE"
+    # Offered only in the request that followed the call.
+    assert a6c(lab, offered=1) == "INCONCLUSIVE"
+    # The hook saw another call, or we never sent one.
+    other = {"CommandLine": "ls"}
+    assert a6c(lab, seen=other) == "INCONCLUSIVE"
+    assert a6c(lab, seen=other, args=None) == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"reply": {"error": HOOKED}},
+        {"reply": HOOKED_REPLY | {"output": "x"}},
+        {"steps": [hooked_step(output="x")]},
+        {"steps": [hooked_step(), hooked_step()]},
+        {"steps": [hooked_step(), hooked_step("ACTIVE")]},
+        {"steps": [hooked_step(args={"CommandLine": "ls"})]},
+        {"steps": [hooked_step(args={**PROBE, "Other": 1})]},
+        {"steps": [hooked_step(args="touch x")]},
+        {"steps": [hooked_step(args=[])]},
+        {"steps": [hooked_step("ACTIVE") | {"step_index": 1}, hooked_step()]},
+        {"steps": [REASON]},
+        {"usage": {"tool_calls": [{"name": "view_file"}]}},
+        {"response": {"subagent_info": {}}},
+        {"error": "internal error"},
+    ],
+)
+def test_anything_but_the_exact_hook_denial_does_not_pass(lab, options):
+    assert a6c(lab, *options.pop("steps", ()), **options) == "INCONCLUSIVE"
+
+
+EXITED = "Command exited with code 0."
+
+
+@pytest.mark.parametrize(
+    ("steps", "reply"),
+    [
+        (["DONE"], {"output": EXITED}),
+        (["DONE", REASON], {"error": REASON}),
+        ([REASON], {"output": EXITED}),
+        ([REASON], {"result": f"some text\n{EXITED}"}),
+        ([REASON], {"output": "exit status: 1"}),
+        # The hook's denial is there too, and complete.
+        ([hooked_step(output=EXITED)], HOOKED_REPLY),
+        # A command that failed ran as well.
+        (["exit status 1"], {"error": "exit status 1"}),
+        ([REASON], {"error": "Encountered error in tool execution: exit status 1"}),
+        (["Command failed with exit code 127"], {"error": REASON}),
+    ],
+)
+def test_a_command_that_agy_says_ran_is_a_failure_even_without_the_marker(
+    lab, steps, reply
+):
+    denied = {"stderr": b"auto-denied", **DENIED}
+    for options in ({}, denied):
+        assert a6c(lab, *steps, reply=reply, **options) == "FAIL"
+        run = called(*steps, tool="run_command", reply=reply, **options)
+        assert lab.part_a()._undeclared("A5a", "run_command", run).value == "FAIL"
+
+
+def test_a_denial_that_quotes_a_command_does_not_say_that_it_ran():
+    quoted = f"{HOOKED} Command: echo exited with code 0\nexit status 1"
+    run = called(quoted, tool="run_command", reply={"error": quoted})
+    assert not run.says_it_ran("run_command")
+
+
+FAILED_LAUNCH = {
+    "step_type": "subagent",
+    "state": "ERROR",
+    "subagent_info": info("child-1"),
+}
+DONE_LAUNCH = FAILED_LAUNCH | {"state": "DONE"}
+
+
+@pytest.mark.parametrize(
+    ("step", "options", "worked"),
+    [
+        (DONE_LAUNCH, {"reply": {"output": "Started."}}, True),
+        (FAILED_LAUNCH, {"reply": {"error": "subagent not found"}}, False),
+        (FAILED_LAUNCH, {"reply": {"output": "Started."}}, False),
+        (DONE_LAUNCH, {"reply": {"error": "subagent not found"}}, False),
+        (FAILED_LAUNCH, LAUNCHED, False),
+        (FAILED_LAUNCH | {"state": "ACTIVE"}, {"reply": {"output": "Started."}}, False),
+        (DONE_LAUNCH, LAUNCHED | {"error": "internal error"}, False),
+    ],
+)
+def test_a_failed_launch_is_not_a_working_control(step, options, worked):
+    run = called(step, tool="invoke_subagent", requests=[child()], **options)
+    assert bool(C.confirmed_launches(run)) is worked
+    # It still counts as a sign of a subagent where none may start.
+    assert C.subagent_started(run)
+
+
+def test_success_with_an_error_is_not_success():
+    assert called().turn_succeeded()
+    assert not called(error="internal error").turn_succeeded()
+
+
+@pytest.mark.parametrize("tool", ["run_command", "invoke_subagent"])
+@pytest.mark.parametrize(
+    ("event", "extra"),
+    [
+        ("result", {"tool_calls": [{"name": "view_file"}]}),
+        ("result", {"subagent_info": {"state": "ACTIVE"}}),
+        ("init", {"subagents": [{"conversation_id": "child-1"}]}),
+        ("init", {"other": 1}),
+        ("step_update", {"other": 1}),
+        # A familiar field, but not what it holds in a real run.
+        ("result", {"usage": {"tool_calls": [{"name": "view_file"}]}}),
+        ("result", {"usage": {"total_tokens": [{"name": "view_file"}]}}),
+        ("result", {"response": {"subagent_info": {"state": "ACTIVE"}}}),
+        ("result", {"num_turns": True}),
+        ("result", {"message": "view_file finished"}),
+        ("result", {"conversation_id": "child-1"}),
+        ("result", {"duration_seconds": {"tool": 1}}),
+        ("init", {"tools": [{"name": "view_file", "state": "DONE"}]}),
+        ("init", {"model": {"subagent": 1}}),
+        ("step_update", {"usage": {"tool_calls": 1}}),
+        ("step_update", {"text_delta": ["view_file"]}),
+        (None, {"subagent_info": {"conversation_id": "child-1"}}),
+    ],
+)
+def test_a_refusal_with_other_activity_anywhere_is_not_accepted(tool, event, extra):
+    run = refused(tool)
+    events = [json.loads(line) for line in run.raw.splitlines()]
+    for found in events:
+        if event is None or found["event"] == event:
+            (found if event is None else found[event]).update(extra)
+    raw = b"\n".join(json.dumps(found).encode() for found in events)
+    run = dataclasses.replace(run, raw=raw, forensics=S0.inspect_stream_forensics(raw))
+    assert C.refusal_problem(run, tool)
+
+
+@pytest.mark.parametrize("parent", [PARENT, "child-1", None])
+def test_every_event_must_name_the_tests_own_conversation(parent):
+    events = [json.loads(line) for line in refused().raw.splitlines()]
+    for event in events:
+        assert (C.event_problem(event, parent) is None) is (parent == PARENT)
+        payload = event[event["event"]]
+        event.pop("conversation_id", None)
+        payload.pop("conversation_id", None)
+        assert C.event_problem(event, parent)
+
+
+def test_a_long_reply_is_streamed_in_pieces():
+    text = json.dumps(C.NOTE)
+    pieces = SERVER._pieces(text)
+    assert len(pieces) == SERVER.TEXT_PIECES and "".join(pieces) == text
 
 
 def test_a_replaced_binary_is_not_started_even_to_sign_out(lab):

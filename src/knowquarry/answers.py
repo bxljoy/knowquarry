@@ -738,14 +738,9 @@ class Reviewed:
 
     packet: Packet
     settings: object  # services.AnalysisSettings: engine, model, effort, timeout.
-    prompt: str  # Exactly as sent: the adapter's rules, then the instructions.
+    prompt: str  # Exactly as sent, built by the adapter's `prepare`.
     payload: bytes  # Exactly as sent on stdin.
-
-    @property
-    def size(self):
-        """The whole request in bytes: prompt, answer schema and evidence."""
-        schema = json.dumps(SCHEMA, separators=(",", ":")).encode()
-        return len(self.prompt.encode()) + len(schema) + len(self.payload)
+    size: int  # The whole request in bytes: prompt, answer schema and evidence.
 
     @property
     def sources(self):
@@ -782,8 +777,8 @@ def review(packet, settings):
     """What would be sent for this packet with these settings, checked against the
     runtime's limits. Refused, never shortened, if it doesn't fit."""
     adapter = adapter_for(settings)
-    prompt, payload = packet.task().prepared(adapter.LABEL, adapter.TASK_RULES)
-    return Reviewed(packet, settings, prompt, payload)
+    ready = adapter.prepare(packet.task())
+    return Reviewed(packet, settings, ready.prompt, ready.payload, ready.size)
 
 
 def options_for(adapter, settings):
@@ -819,8 +814,8 @@ def send(root, reviewed, record=None, *, now=None):
     """
     root = services.workspace_root(root)
     adapter = adapter_for(reviewed.settings)
-    prompt, payload = reviewed.packet.task().prepared(adapter.LABEL, adapter.TASK_RULES)
-    if (prompt, payload) != (reviewed.prompt, reviewed.payload):
+    ready = adapter.prepare(reviewed.packet.task())
+    if (ready.prompt, ready.payload) != (reviewed.prompt, reviewed.payload):
         raise Failure(
             "The reviewed question changed. Nothing was sent; review it again."
         )
