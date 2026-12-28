@@ -77,12 +77,16 @@ RELEASED = {
 # The identity stays: still unreleased behind `UNAVAILABLE`, and no live note was ever
 # made with it. The other identities and fingerprints are unchanged. Previous
 # fingerprint: a3d2cc99…17883c.
+# 2026-12-28, XIA-120 review follow-up: a huge duration no longer hides a reported error,
+# and step values of the wrong type are dropped early. Neither changes a request or an
+# accepted answer, so the identity stays. The fingerprint now also covers the lists of
+# allowed events, steps and fields. Previous fingerprint: 8bd87f82…8e600b.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "8bd87f82ea8ba16f87384c4ccc879c01356af7b3f154689d93a697864a8e600b",
+    "antigravity/1": "9c12ab7d8b0729a20d69d158ff5b6efcc25075e9a8ae9e028c6ac6758a4fdf66",
 }
 
 
@@ -134,6 +138,22 @@ def contract(adapter):
             adapter.STREAM_LIMIT,
             adapter.EVENT_LIMIT,
             adapter.STEP_FACTS,
+            inspect.getsource(adapter._step_facts),
+            inspect.getsource(adapter._has_tool_key_name),
+            adapter.TOOL_KEY_FRAGMENTS,
+            *(
+                sorted(names)
+                for names in (
+                    adapter.ALLOWED_EVENTS,
+                    adapter.ALLOWED_STEP_TYPES,
+                    adapter.TOOL_STEP_TYPES,
+                    adapter.ALLOWED_PERMISSION_MODES,
+                    adapter.INIT_EMPTY_ONLY_KEYS,
+                    adapter.ALLOWED_INIT_KEYS,
+                    adapter.ALLOWED_STEP_KEYS,
+                    adapter.ALLOWED_RESULT_KEYS,
+                )
+            ),
             *execution(adapter),
         ]
     if adapter is claude_plan:

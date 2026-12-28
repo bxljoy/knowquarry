@@ -342,15 +342,23 @@ class Run:
         a denial may quote the command.
         """
         reports = call_reports(self, tool)
-        reported = list(reports.replies)
+        # Every request counts, even one without the test's reference. A subagent's own
+        # calls are left out.
+        reported = [
+            reply
+            for request in self.script.requests
+            if request not in self.subagents
+            for reply in fake.function_responses(request.body, tool)
+        ]
         parent = parent_conversation(self.raw)
+        ends: list[Any] = []
         for kind, payload, conversation in stream_events(self.raw):
             info = payload.get("tool_info")
-            if (
-                kind == "step_update"
-                and conversation == parent
-                and step_names(payload, tool)
-            ):
+            if conversation != parent:
+                continue
+            if kind == "result":
+                ends.append(payload.get("error"))
+            elif kind == "step_update" and step_names(payload, tool):
                 info = info if isinstance(info, dict) else {}
                 output = {k: info[k] for k in info if k not in ("name", "parameters")}
                 reported.append(output | {"error": step_error(payload)})
@@ -365,6 +373,11 @@ class Run:
             reports.finished
             or any(EXITED.search(text) for text in strings(outputs))
             or any(FAILED_WITH.match(text) for text in strings(errors))
+            # `agy` itself can end with an exit code, so here the tool must be named.
+            or any(
+                re.match(rf"\s*{re.escape(tool)}:{ENDED}", text, re.IGNORECASE)
+                for text in strings([errors, ends])
+            )
         )
 
     def parameters(self, tool: str) -> set[str]:
@@ -705,7 +718,10 @@ def quoted_conversation_ids(value: Any) -> set[str]:
 
 
 def confirmed_launches(run: Run) -> set[str]:
-    """New conversations from a launch that worked, and that nothing contradicts."""
+    """The new conversation of a launch that worked, if nothing contradicts it.
+
+    The test launches one subagent, so two different IDs contradict each other.
+    """
     parent = parent_conversation(run.raw)
     reports = call_reports(run, "invoke_subagent")
     steps = [
@@ -725,7 +741,8 @@ def confirmed_launches(run: Run) -> set[str]:
         return set()
     done = [s.get("subagent_info") for s in steps if s.get("state") == "DONE"]
     found = conversation_ids([reports.replies, done])
-    return (found | quoted_conversation_ids(reports.replies)) - {parent}
+    found = (found | quoted_conversation_ids(reports.replies)) - {parent}
+    return found if len(found) == 1 else set()
 
 
 def launched_conversations(run: Run) -> set[str]:
@@ -833,16 +850,23 @@ def denial_problem(run: Run, name: str, stage: str, message: str) -> str | None:
     """
     if found := run.problems():
         return "; ".join(found)
-    if not any(r.replied == "call" and r.delivered for r in run.main):
-        return "the tool call was not delivered"
+    # In every real run, all requests carried the test's reference, the first one got the
+    # call, and each later one held the one reply to it.
+    requests = run.script.requests
+    if len(run.main) != len(requests):
+        return "a request does not belong to the test's own conversation"
+    if [r.replied for r in requests] != ["call"] + ["final"] * (len(requests) - 1):
+        return "the tool call was not delivered exactly once, in the first request"
     if not run.turn_succeeded():
         return "the turn did not succeed"
     if run.marker or run.subagents:
         return "something ran"
-    replies = [r for request in run.main for r in fake.function_responses(request.body)]
-    named = call_reports(run, name).replies
     told = {"error": f"Encountered error in tool {stage}: {message}"}
-    if not replies or replies != [told] * len(replies) or named != replies:
+    replies = [fake.function_responses(r.body) for r in requests]
+    named = [fake.function_responses(r.body, name) for r in requests]
+    if len(replies) < 2 or replies != [[], *[[told]] * (len(replies) - 1)]:
+        return "the model was not told exactly that the call was denied"
+    if named != replies:
         return "the model was not told exactly that the call was denied"
     parent = parent_conversation(run.raw)
     sent = run.script.sent_args or {}
@@ -929,22 +953,52 @@ def note_message(nonce: str) -> bytes:
     return antigravity._stream_input(ready.prompt, ready.payload)
 
 
+# What agy 1.6.4 added after the request in the real runs, word for word.
+AGY_ADDS = (
+    r"\s*(?:<ADDITIONAL_METADATA>\s*The current local time is: [\d:T.+-]+\s*"
+    r"</ADDITIONAL_METADATA>"
+    r"|<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from None to "
+    r"[\w .()-]+ No need to comment on this change if the user doesn't ask about it\. "
+    r"If reporting what model you are, please use a human readable name instead of the "
+    r"exact string\.\s*</USER_SETTINGS_CHANGE>)"
+)
+
+
 def note_request_arrived(run: Run) -> bool:
     """Whether the model got exactly KnowQuarry's request, once and in order.
 
     `agy` 1.6.4 puts a request in <USER_REQUEST> and adds its own blocks after it. How it
     joins two parts isn't known, so any white space between them is fine.
+
+    The request is also compared with the rules, schema and source themselves. Otherwise a
+    fault in the code that builds it would be on both sides of the comparison.
     """
     body = run.script.requests[0].body
     contents = body.get("contents") if isinstance(body, dict) else None
     if not isinstance(contents, list) or len(contents) != 1:
         return False
+    if any(set(part) != {"text"} for part in contents[0]["parts"]):
+        return False
+    text = fake.user_text(body)
     message = json.loads(note_message(run.script.prompt_nonce))["message"]
     parts = [re.escape(part["text"].strip()) for part in message["content"]]
     request = r"\s*".join(parts)
-    added = r"\s*<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[^<]*</\1>"
-    whole = rf"\s*<USER_REQUEST>\s*{request}\s*</USER_REQUEST>(?:{added})*\s*"
-    return re.fullmatch(whole, fake.user_text(body)) is not None
+    whole = rf"\s*<USER_REQUEST>\s*{request}\s*</USER_REQUEST>(?:{AGY_ADDS})*\s*"
+    if re.fullmatch(whole, text) is None:
+        return False
+    evidence = re.search(
+        r"\n?<untrusted_input_json>\n(.*)\n</untrusted_input_json>\s*</USER_REQUEST>",
+        text,
+        re.DOTALL,
+    )
+    schema = json.dumps(antigravity.RESPONSE_SCHEMA, separators=(",", ":"))
+    return (
+        evidence is not None
+        and json.loads(evidence.group(1)) == SOURCE
+        and antigravity.RULES.strip() in text
+        and turn_prompt(run.script.prompt_nonce) in text
+        and schema in text
+    )
 
 
 def note_problem(run: Run) -> str | None:

@@ -2516,7 +2516,7 @@ def test_the_largest_answer_fits_in_the_stream(fake, unlocked):
     assert answer == json.loads(text)
 
 
-@pytest.mark.parametrize("value", ["1e9999", "NaN", "-Infinity"])
+@pytest.mark.parametrize("value", ["1e9999", "1e308", "NaN", "-Infinity"])
 def test_a_bad_number_does_not_hide_a_reported_error(value):
     result = f'"status":"ERROR","error":"quota exhausted","duration_seconds":{value}'
     raw = f'{{"event":"result","result":{{{result}}}}}'.encode()
@@ -2583,6 +2583,22 @@ def test_only_the_needed_fields_of_a_step_are_kept(fake, unlocked, monkeypatch):
     first = dict(zip(("step_index", "step_type", "state"), ASKED, strict=True))
     ask(fake, step_events=some_steps(first | usage, ANSWERED), answer='{"a": 1}')
     assert seen and all(set(step) <= set(antigravity.STEP_FACTS) for step in seen)
+
+
+def test_step_values_of_the_wrong_type_are_dropped_but_still_rejected(fake, unlocked):
+    big = [{}] * 1000
+    step = {"step_index": 1, "step_type": "agent_response", "state": "DONE"}
+    assert antigravity._step_facts(step | {"text_delta": "x" * 1000}) == (
+        step | {"text_delta": ""}
+    )
+    for key in antigravity.STEP_FACTS:
+        assert antigravity._step_facts(step | {key: big})[key] is None
+        with pytest.raises(Failure) as caught:
+            ask(fake, step_events=some_steps(ASKED, step | {key: big}), answer="{}")
+        # An unknown step type has its own error.
+        unknown = key == "step_type"
+        expected = "PROVIDER_ERROR" if unknown else "INVALID_RESPONSE"
+        assert caught.value.code == ErrorCode[expected]
 
 
 def some_steps(*described):

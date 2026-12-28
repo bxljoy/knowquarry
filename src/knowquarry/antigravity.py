@@ -1544,6 +1544,19 @@ def _has_tool_key_name(key: str) -> bool:
     return any(frag in lowered for frag in TOOL_KEY_FRAGMENTS)
 
 
+def _step_facts(payload: dict) -> dict:
+    """Only what `_steps_problem` reads. Keeping the rest could take much memory.
+
+    The text itself isn't needed, and a value of the wrong type becomes None.
+    """
+    return {
+        key: "" if key == "text_delta" and isinstance(value, str) else value
+        for key in STEP_FACTS
+        if key in payload
+        for value in [payload[key] if type(payload[key]) in (str, int) else None]
+    }
+
+
 def _steps_problem(steps: list[dict]) -> str:
     """Why these updates aren't one finished prompt and one finished answer, or "".
 
@@ -1765,8 +1778,7 @@ def parse_stream(
                     else:
                         contradictory_evidence = True
         elif kind == "step_update":
-            # Only what `_steps_problem` reads. Keeping the rest could take much memory.
-            steps.append({key: payload[key] for key in STEP_FACTS if key in payload})
+            steps.append(_step_facts(payload))
             step_type = payload.get("step_type")
             lowered_step = step_type.lower() if isinstance(step_type, str) else ""
             has_tool_field = any(
@@ -1808,7 +1820,9 @@ def parse_stream(
         raw_turns = result_payload.get("num_turns")
         turns = raw_turns if type(raw_turns) is int and raw_turns >= 0 else None
         duration = number(result_payload.get("duration_seconds"))
-        duration_ms = round(duration * 1000) if duration is not None else None
+        # A huge duration becomes infinite here, and `round` can't take that.
+        duration = number(duration * 1000) if duration is not None else None
+        duration_ms = round(duration) if duration is not None else None
         # Normalize unavailable or zero-turn error usage to None (`unknown != 0`).
         extracted_usage = (
             counts(result_payload.get("usage"), USAGE_FIELDS)
