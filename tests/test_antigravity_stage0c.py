@@ -105,6 +105,8 @@ if "models" in args:
     sys.exit(0)
 
 log("turn")
+# The real one left this empty folder in the home it ran in.
+(home / ".gemini" / "config" / "plugins").mkdir(parents=True, exist_ok=True)
 settings = json.loads(Path(flag("--settings")).read_text())
 model = flag("--model")
 if state["reject_first_model"] and "--effort" not in args:
@@ -510,9 +512,7 @@ class Lab:
         )
         self.agy.chmod(0o700)
         self.reports = tmp_path / "reports"
-        self.canary = S0.setup_canaries(
-            self.home, tmp_path / "canary", allow_test_home=True
-        )
+        self.canary = S0.setup_canaries(self.home, tmp_path / "canary")
         self.set()
         self.manifest = C.draft_manifest("test-1", S0.sha256_file(self.agy)) | {
             "status": S0.APPROVED_MANIFEST_STATUS,
@@ -539,7 +539,6 @@ class Lab:
         return {
             "executable": str(self.agy),
             "verify_git_clean": False,
-            "allow_test_home": True,
             "settle_seconds": 0.0,
             "keychain": self.keychain,
         }
@@ -2447,6 +2446,69 @@ def test_questions_need_a_clear_yes_or_no(monkeypatch, capsys):
 
 def test_a_repeated_keychain_dialog_fails(lab):
     assert outcomes(run_b(lab, answers=(True, True)))["B2"] == "FAIL"
+
+
+def test_part_b_runs_after_part_a_in_the_same_home(lab):
+    # Both parts check the home for real, as they do in the VM.
+    assert lab.part_a().run()["outcome"] == "PASS"
+    assert (lab.home / ".gemini" / "config" / "plugins").is_dir()
+    report = lab.part_b().run()
+    assert outcomes(report) == {step: "PASS" for step, _ in C.PART_B_STEPS}, report
+
+
+def test_only_part_b_accepts_the_plugins_folder(lab):
+    (lab.home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+    lab.pass_part_a()
+    lab.part_b()
+    with pytest.raises(S0.SafetyInterlockError, match="config/plugins"):
+        lab.part_a()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["file inside", "folder inside", "file", "link", "broken link", "linked parent"],
+)
+def test_part_b_refuses_any_other_plugins_folder(lab, tmp_path, kind):
+    plugins = lab.home / ".gemini" / "config" / "plugins"
+    plugins.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "file":
+        plugins.write_text("")
+    elif kind == "link":
+        (tmp_path / "empty").mkdir()
+        plugins.symlink_to(tmp_path / "empty")
+    elif kind == "broken link":
+        plugins.symlink_to(tmp_path / "nothing")
+    elif kind == "linked parent":
+        plugins.mkdir()
+        plugins.parent.rename(tmp_path / "elsewhere")
+        plugins.parent.symlink_to(tmp_path / "elsewhere")
+    else:
+        plugins.mkdir()
+        inside = plugins / ".hidden"
+        inside.write_text("") if kind == "file inside" else inside.mkdir()
+    lab.pass_part_a()
+    with pytest.raises(S0.SafetyInterlockError, match="config/plugins"):
+        lab.part_b()
+
+
+@pytest.mark.parametrize(
+    ("found", "named"),
+    [
+        (".ssh", ".ssh"),
+        (".codex", ".codex"),
+        (".config/knowquarry", ".config/knowquarry"),
+        ("KnowledgeBase/KnowQuarry", "KnowledgeBase/KnowQuarry"),
+        (".gemini/GEMINI.md", ".gemini/GEMINI.md"),
+        (".gemini/config/skills/mine", "unmanaged skill 'mine'"),
+    ],
+)
+def test_part_b_still_refuses_a_personal_home(lab, found, named):
+    # As in the VM, where agy has already left its empty folder.
+    (lab.home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+    (lab.home / found).mkdir(parents=True)
+    lab.pass_part_a()
+    with pytest.raises(S0.SafetyInterlockError, match=named):
+        lab.part_b()
 
 
 def test_part_b_does_nothing_unless_overages_are_off(lab):

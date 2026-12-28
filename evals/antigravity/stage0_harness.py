@@ -133,13 +133,14 @@ APPROVED_MANIFEST_STATUS = "APPROVED"
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 # Non-disposable HOME markers refused by safety interlock.
+PLUGINS = Path(".gemini") / "config" / "plugins"
 NON_DISPOSABLE_HOME_MARKERS = (
     Path("KnowledgeBase") / "KnowQuarry",
     Path(".config") / "knowquarry",
     Path(".ssh"),
     Path(".codex"),
     Path(".gemini") / "GEMINI.md",
-    Path(".gemini") / "config" / "plugins",
+    PLUGINS,
 )
 
 # Hardcoded allowlist of Stage 0 canary relative paths under `$HOME/.gemini/`.
@@ -688,15 +689,29 @@ def assert_unavailability_gate_intact() -> None:
         )
 
 
-def assert_disposable_home(home_dir: Path, *, allow_test_home: bool = False) -> None:
-    """Protect against accidental execution outside a clean disposable VM HOME (LB1)."""
+def _is_empty_folder(path: Path) -> bool:
+    """Whether this is an empty folder, reached without any link."""
+    return path.is_dir() and path.resolve() == path and not any(path.iterdir())
+
+
+def assert_disposable_home(
+    home_dir: Path, *, allow_test_home: bool = False, agy_has_run: bool = False
+) -> None:
+    """Protect against accidental execution outside a clean disposable VM HOME (LB1).
+
+    In stage0c-004, agy 1.6.4 left an empty plugins folder in the HOME it ran in. Set
+    `agy_has_run` to accept that folder, but only while it is empty.
+    """
     resolved = home_dir.resolve()
     if not resolved.is_dir():
         raise SafetyInterlockError(f"HOME directory does not exist: {resolved}")
     if allow_test_home:
         return
     for marker in NON_DISPOSABLE_HOME_MARKERS:
-        if (resolved / marker).exists():
+        if agy_has_run and marker == PLUGINS and _is_empty_folder(resolved / marker):
+            continue
+        # A link to nothing doesn't "exist", but it's still not a fresh home.
+        if (resolved / marker).exists() or (resolved / marker).is_symlink():
             raise SafetyInterlockError(
                 f"Refusing to run Stage 0 against a HOME containing {marker}. "
                 "A disposable VM with no host shared folders is required (a second macOS "
