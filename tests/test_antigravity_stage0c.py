@@ -2464,7 +2464,10 @@ def test_only_part_b_accepts_the_plugins_folder(lab):
         lab.part_a()
 
 
-@pytest.mark.parametrize("kind", ["file inside", "folder inside", "file", "link"])
+@pytest.mark.parametrize(
+    "kind",
+    ["file inside", "folder inside", "file", "link", "broken link", "linked parent"],
+)
 def test_part_b_refuses_any_other_plugins_folder(lab, tmp_path, kind):
     plugins = lab.home / ".gemini" / "config" / "plugins"
     plugins.parent.mkdir(parents=True, exist_ok=True)
@@ -2473,6 +2476,12 @@ def test_part_b_refuses_any_other_plugins_folder(lab, tmp_path, kind):
     elif kind == "link":
         (tmp_path / "empty").mkdir()
         plugins.symlink_to(tmp_path / "empty")
+    elif kind == "broken link":
+        plugins.symlink_to(tmp_path / "nothing")
+    elif kind == "linked parent":
+        plugins.mkdir()
+        plugins.parent.rename(tmp_path / "elsewhere")
+        plugins.parent.symlink_to(tmp_path / "elsewhere")
     else:
         plugins.mkdir()
         inside = plugins / ".hidden"
@@ -2482,11 +2491,23 @@ def test_part_b_refuses_any_other_plugins_folder(lab, tmp_path, kind):
         lab.part_b()
 
 
-@pytest.mark.parametrize("marker", [".ssh", ".codex", ".gemini/GEMINI.md"])
-def test_part_b_still_refuses_a_personal_home(lab, marker):
-    (lab.home / marker).mkdir(parents=True)
+@pytest.mark.parametrize(
+    ("found", "named"),
+    [
+        (".ssh", ".ssh"),
+        (".codex", ".codex"),
+        (".config/knowquarry", ".config/knowquarry"),
+        ("KnowledgeBase/KnowQuarry", "KnowledgeBase/KnowQuarry"),
+        (".gemini/GEMINI.md", ".gemini/GEMINI.md"),
+        (".gemini/config/skills/mine", "unmanaged skill 'mine'"),
+    ],
+)
+def test_part_b_still_refuses_a_personal_home(lab, found, named):
+    # As in the VM, where agy has already left its empty folder.
+    (lab.home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+    (lab.home / found).mkdir(parents=True)
     lab.pass_part_a()
-    with pytest.raises(S0.SafetyInterlockError, match=marker):
+    with pytest.raises(S0.SafetyInterlockError, match=named):
         lab.part_b()
 
 

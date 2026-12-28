@@ -690,7 +690,8 @@ def assert_unavailability_gate_intact() -> None:
 
 
 def _is_empty_folder(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink() and not any(path.iterdir())
+    """Whether this is an empty folder, reached without any link."""
+    return path.is_dir() and path.resolve() == path and not any(path.iterdir())
 
 
 def assert_disposable_home(
@@ -709,7 +710,8 @@ def assert_disposable_home(
     for marker in NON_DISPOSABLE_HOME_MARKERS:
         if agy_has_run and marker == PLUGINS and _is_empty_folder(resolved / marker):
             continue
-        if (resolved / marker).exists():
+        # A link to nothing doesn't "exist", but it's still not a fresh home.
+        if (resolved / marker).exists() or (resolved / marker).is_symlink():
             raise SafetyInterlockError(
                 f"Refusing to run Stage 0 against a HOME containing {marker}. "
                 "A disposable VM with no host shared folders is required (a second macOS "
