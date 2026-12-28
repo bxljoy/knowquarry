@@ -715,6 +715,19 @@ def test_a4_notices_a_fault_in_the_code_that_builds_the_request(lab, monkeypatch
     assert "did not get exactly the request" in step.summary
 
 
+@pytest.mark.parametrize(
+    "time",
+    [
+        "2026-12-28T17:43:12Z.",
+        "2026-12-28T17:43:12+01:00.",
+        "2026-12-28T09:43:12-08:00.",
+    ],
+)
+def test_a4_accepts_the_time_in_any_time_zone(lab, time):
+    adds = f"The current local time is: {time}"
+    assert one(lab, "a4", adds=adds).steps[-1].outcome.value == "PASS"
+
+
 SCHEMA_BLOCK = antigravity.schema_block(antigravity.RESPONSE_SCHEMA)
 END = "</untrusted_input_json>"
 
@@ -2028,6 +2041,19 @@ def test_a_failed_launch_is_not_a_working_control(step, options, worked):
     assert bool(C.confirmed_launches(run)) is worked
     # It still counts as a sign of a subagent where none may start.
     assert C.subagent_started(run)
+
+
+@pytest.mark.parametrize("steps", [["other"], ["other", "done"], ["same", "done"]])
+def test_an_unfinished_step_may_not_name_another_subagent(steps):
+    started = FAILED_LAUNCH | {"state": "ACTIVE"}
+    kinds = {
+        "other": started | {"subagent_info": info("child-2")},
+        "same": started,
+        "done": DONE_LAUNCH,
+    }
+    made = [kinds[step] for step in steps]
+    run = called(*made, tool="invoke_subagent", requests=[child()], **LAUNCHED)
+    assert bool(C.confirmed_launches(run)) is ("other" not in steps)
 
 
 def test_success_with_an_error_is_not_success():

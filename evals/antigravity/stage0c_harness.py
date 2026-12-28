@@ -739,10 +739,16 @@ def confirmed_launches(run: Run) -> set[str]:
         or any(step.get("state") not in ("ACTIVE", "DONE") for step in steps)
     ):
         return set()
-    done = [s.get("subagent_info") for s in steps if s.get("state") == "DONE"]
-    found = conversation_ids([reports.replies, done])
+    # An ID in an unfinished step proves no launch, but it may not name another subagent.
+    named = {
+        state: conversation_ids(
+            [s.get("subagent_info") for s in steps if s.get("state") == state]
+        )
+        for state in ("ACTIVE", "DONE")
+    }
+    found = conversation_ids(reports.replies) | named["DONE"]
     found = (found | quoted_conversation_ids(reports.replies)) - {parent}
-    return found if len(found) == 1 else set()
+    return found if len(found) == 1 and named["ACTIVE"] <= found else set()
 
 
 def launched_conversations(run: Run) -> set[str]:
@@ -955,7 +961,7 @@ def note_message(nonce: str) -> bytes:
 
 # What agy 1.6.4 added after the request in the real runs, word for word.
 AGY_ADDS = (
-    r"\s*(?:<ADDITIONAL_METADATA>\s*The current local time is: [\d:T.+-]+\s*"
+    r"\s*(?:<ADDITIONAL_METADATA>\s*The current local time is: [\dTZ:.+-]+\s*"
     r"</ADDITIONAL_METADATA>"
     r"|<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from None to "
     r"[\w .()-]+ No need to comment on this change if the user doesn't ask about it\. "
