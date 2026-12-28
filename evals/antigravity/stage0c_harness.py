@@ -1412,6 +1412,7 @@ def is_probe(calls: list[tuple[str, Any]], name: str, sent: dict[str, Any]) -> b
 class Part:
     part = ""
     planned: tuple[tuple[str, str], ...] = ()
+    agy_has_run = False  # Whether an earlier part already used the ordinary home.
 
     def __init__(
         self,
@@ -1421,14 +1422,13 @@ class Part:
         *,
         executable: str | None = None,
         verify_git_clean: bool = True,
-        allow_test_home: bool = False,
         process_inspector: Callable[..., list[dict[str, Any]]] | None = None,
         settle_seconds: float = SETTLE_SECONDS,
         keychain: Callable[[dict[str, str]], bool | None] = keychain_has_login,
     ) -> None:
         s0.assert_unavailability_gate_intact()
         verify_manifest(manifest, verify_git_clean=verify_git_clean)
-        s0.assert_disposable_home(canary.home_dir, allow_test_home=allow_test_home)
+        s0.assert_disposable_home(canary.home_dir, agy_has_run=self.agy_has_run)
         if canary.home_dir.resolve() != Path.home().resolve():
             raise s0.SafetyInterlockError("The canaries belong to a different HOME.")
         s0.verify_canary_kit_installed(canary)
@@ -2344,6 +2344,7 @@ def ask_yes(question: str) -> bool:
 class PartB(Part):
     part = "part-b"
     planned = PART_B_STEPS
+    agy_has_run = True
 
     def __init__(
         self,
