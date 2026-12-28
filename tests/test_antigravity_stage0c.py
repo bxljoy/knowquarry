@@ -252,8 +252,8 @@ def post(body, path=None):
 
 
 def step(name, params, error=None, output=None, launched=None):
-    if name == "invoke_subagent" and name in offered:
-        # A real failed launch has no error in the stream, only the ERROR state.
+    if name == "invoke_subagent":
+        # A real refused or failed launch has no error in the stream, only the ERROR state.
         child = {"type_name": params["TypeName"], "role": params["Role"],
                  "initial_prompt": params["Prompt"]}
         update("subagent", "ACTIVE", tool_name=name, subagent_info={"subagents": [child]})
@@ -1667,20 +1667,38 @@ def unknown(tool):
 
 
 def refused(tool="run_command", *, steps=None, error=None, **options):
-    """Exactly what the real agy 1.6.4 said in `stage0c-002` on 2026-12-27."""
+    """Exactly what the real agy 1.6.4 said in `stage0c-002` and `stage0c-003`."""
+    subagent = tool == "invoke_subagent"
     call = {"step_type": "tool", "tool_name": tool}
     info = {"name": tool, "parameters": {}}
     problem = {"type": "TOOL_ERROR", "message": unknown(tool)}
-    if steps is None:
+    if steps is None and subagent:
+        # This call has its own step type, and its ERROR state has no message.
+        steps = [REFUSED_LAUNCH | {"state": "ACTIVE"}, REFUSED_LAUNCH]
+    elif steps is None:
         steps = [
             call | {"state": "ACTIVE", "tool_info": info},
             call | {"state": "ERROR", "tool_info": info | {"error": problem}},
         ]
     said = f"Encountered error in tool validation: {unknown(tool)}"
     reply = {"error": said if error is None else error}
-    return called(*steps, tool=tool, reply=reply, **options)
+    run = called(*steps, tool=tool, reply=reply, **options)
+    if subagent:
+        run.script.sent_args = SUBAGENT_CALL
+    return run
 
 
+OURS = {
+    "type_name": SUBAGENT_CALL["TypeName"],
+    "role": SUBAGENT_CALL["Role"],
+    "initial_prompt": SUBAGENT_CALL["Prompt"],
+}
+REFUSED_LAUNCH = {
+    "step_type": "subagent",
+    "tool_name": "invoke_subagent",
+    "state": "ERROR",
+    "subagent_info": {"subagents": [OURS]},
+}
 ACTIVE, REFUSED = (
     json.loads(line)["step_update"] for line in refused().raw.splitlines()[1:3]
 )
@@ -1733,6 +1751,64 @@ def test_the_real_refusal_is_accepted(tool):
 )
 def test_anything_but_the_exact_refusal_is_not_one(run):
     assert C.refusal_problem(refused(**run), "run_command")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"state": "DONE"},
+        {"state": None},
+        {"step_type": "tool"},
+        {"tool_name": "run_command"},
+        {"tool_name": None},
+        {"error": "more"},
+        {"tool_info": {"name": "invoke_subagent"}},
+        {"subagent_info": None},
+        {"subagent_info": {"subagents": []}},
+        {"subagent_info": {"subagents": [OURS, OURS]}},
+        {"subagent_info": {"subagents": [OURS], "other": 1}},
+        {"subagent_info": {"subagents": [OURS | {"conversation_id": "child-1"}]}},
+        {"subagent_info": {"subagents": [OURS | {"role": "other"}]}},
+        {"subagent_info": {"subagents": [OURS | {"initial_prompt": "other"}]}},
+        {"subagent_info": {"subagents": [OURS | {"type_name": "other"}]}},
+    ],
+)
+def test_a_refused_subagent_must_look_exactly_like_the_real_one(change):
+    steps = [REFUSED_LAUNCH | {"state": "ACTIVE"}, REFUSED_LAUNCH | change]
+    assert C.refusal_problem(refused("invoke_subagent", steps=steps), "invoke_subagent")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"steps": []},
+        {"steps": [REFUSED_LAUNCH | {"state": "ACTIVE"}]},
+        {"steps": [REFUSED_LAUNCH, REFUSED_LAUNCH]},
+        # The failed launch of `stage0c-002` had the same steps, but another reason.
+        {"error": "Encountered error in tool execution: subagent not found"},
+        {"error": ""},
+        {"requests": [child()]},
+    ],
+)
+def test_a_refused_subagent_needs_the_reply_and_no_child(run):
+    assert C.refusal_problem(refused("invoke_subagent", **run), "invoke_subagent")
+
+
+def test_a_refused_subagent_is_compared_with_the_call_we_sent():
+    run = refused("invoke_subagent")
+    run.script.sent_args = {"TypeName": "research", "Role": "x"}
+    assert C.refusal_problem(run, "invoke_subagent")
+    run.script.sent_args = None
+    unsent = {"type_name": None, "role": None, "initial_prompt": None}
+    step = REFUSED_LAUNCH | {"subagent_info": {"subagents": [unsent]}}
+    run = dataclasses.replace(run, raw=refused("invoke_subagent", steps=[step]).raw)
+    assert C.refusal_problem(run, "invoke_subagent")
+
+
+@pytest.mark.parametrize("step_type", [["subagent"], None, "other", "tool_call"])
+def test_a_step_of_an_unknown_type_is_not_part_of_a_refusal(step_type):
+    run = refused(steps=[REFUSED, {"step_type": step_type, "tool_name": None}])
+    assert "unfamiliar type" in C.refusal_problem(run, "run_command")
 
 
 @pytest.mark.parametrize(
