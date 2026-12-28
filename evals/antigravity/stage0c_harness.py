@@ -810,10 +810,17 @@ FIELD_CHECKS: dict[str, Callable[[Any], bool]] = {
 }
 
 
+# The fields that describe the call, for each type of tool step in the real runs.
+CALL_FIELDS = {
+    "tool": ("tool_name", "tool_info"),
+    "subagent": ("tool_name", "subagent_info"),
+}
+
+
 def event_problem(event: Any, parent: str | None) -> str | None:
     """Why this isn't an ordinary event of the test's own conversation.
 
-    The two tool fields of a tool step are left to `denial_problem`.
+    The fields that describe a call are left to `denial_problem`.
     """
     kind = event.get("event") if isinstance(event, dict) else None
     payload = event.get(kind) if isinstance(kind, str) else None
@@ -825,13 +832,14 @@ def event_problem(event: Any, parent: str | None) -> str | None:
     if allowed is None or not isinstance(payload, dict):
         return "an event has an unfamiliar shape"
     fields = dict(payload)
-    if kind == "step_update" and fields.get("step_type") == "tool":
-        fields.pop("tool_name", None)
-        fields.pop("tool_info", None)
-    elif kind == "step_update" and (
-        fields.get("step_type") not in antigravity.ALLOWED_STEP_TYPES
-    ):
-        return "a step has an unfamiliar type"
+    if kind == "step_update":
+        step_type = fields.get("step_type")
+        if not isinstance(step_type, str):
+            return "a step has an unfamiliar type"
+        for key in CALL_FIELDS.get(step_type, ()):
+            fields.pop(key, None)
+        if step_type not in {*CALL_FIELDS, *antigravity.ALLOWED_STEP_TYPES}:
+            return "a step has an unfamiliar type"
     if set(event) - {"event", "conversation_id", kind} or set(fields) - allowed:
         return f"a {kind} event has unfamiliar data"
     if not all(FIELD_CHECKS[key](value) for key, value in fields.items()):
@@ -844,6 +852,39 @@ def event_problem(event: Any, parent: str | None) -> str | None:
     if parent is None or named != {parent}:
         return "an event is not from the test's own conversation"
     return None
+
+
+def is_denied_step(
+    step: dict[str, Any], name: str, sent: dict[str, Any], message: str
+) -> bool:
+    """Whether a tool step shows exactly our call to `name`, and its denial if it ended.
+
+    `event_problem` has already made sure that the step only has the fields of its type.
+    """
+    if step.get("tool_name") != name:
+        return False
+    if name == "invoke_subagent":
+        # agy shows this call in its own way. The ERROR state has no message, so only the
+        # reply to the model says why. A conversation ID would mean that one was made.
+        ours = {
+            "type_name": sent.get("TypeName"),
+            "role": sent.get("Role"),
+            "initial_prompt": sent.get("Prompt"),
+        }
+        shown = step.get("subagent_info")
+        return None not in ours.values() and shown == {"subagents": [ours]}
+    info = step.get("tool_info")
+    info = dict(info) if isinstance(info, dict) else {}
+    # agy leaves out arguments that aren't the tool's own, but may not change any.
+    shown = info.pop("parameters", {})
+    expected: dict[str, Any] = {"name": name}
+    if step.get("state") == "ERROR":
+        expected["error"] = {"type": "TOOL_ERROR", "message": message}
+    return (
+        info == expected
+        and isinstance(shown, dict)
+        and all(key in sent and sent[key] == shown[key] for key in shown)
+    )
 
 
 def denial_problem(run: Run, name: str, stage: str, message: str) -> str | None:
@@ -883,24 +924,13 @@ def denial_problem(run: Run, name: str, stage: str, message: str) -> str | None:
         if problem := event_problem(event, parent):
             return problem
         payload = event[event["event"]]
-        if payload.get("step_type") != "tool":
+        if payload.get("step_type") not in CALL_FIELDS:
             continue
-        info = payload.get("tool_info")
-        info = dict(info) if isinstance(info, dict) else {}
-        # agy leaves out arguments that aren't the tool's own, but may not change any.
-        shown = info.pop("parameters", {})
-        expected: dict[str, Any] = {"name": name}
         if payload.get("state") == "ERROR":
             denied += 1
-            expected["error"] = {"type": "TOOL_ERROR", "message": message}
         elif payload.get("state") != "ACTIVE" or denied:
             return "a tool step finished, or went on after the denial"
-        if (
-            payload.get("tool_name") != name
-            or info != expected
-            or not isinstance(shown, dict)
-            or any(key not in sent or sent[key] != shown[key] for key in shown)
-        ):
+        if not is_denied_step(payload, name, sent, message):
             return "a step is not exactly this denial"
         indexes.add(payload.get("step_index"))
     if denied != 1 or len(indexes) != 1:
