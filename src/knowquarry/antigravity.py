@@ -83,6 +83,9 @@ MESSAGE_LIMIT = 500
 AGENT_NAME = "knowquarry-no-tools"
 # The model's whole answer, in bytes, as for a Codex result.
 RESPONSE_LIMIT = 512_000
+# The stream repeats the answer in small updates, each wrapped in its own JSON, so it needs
+# far more room than the answer. Otherwise this cap would refuse an allowed answer.
+STREAM_LIMIT = 8_000_000
 # Safety/protocol failures where isolation evidence is violated or cannot be established
 # must pause a batch immediately before another transcript is dispatched (XIA-120 L2).
 FATAL_BATCH_ERRORS = frozenset(
@@ -646,9 +649,20 @@ def _no_constants(name: str) -> object:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _finite(text: str) -> float:
+    """Python reads a number like 1e9999 as infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("a number is out of range")
+    return value
+
+
 def _loads_strict(raw: bytes | str) -> object:
     return json.loads(
-        raw, object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constants
+        raw,
+        object_pairs_hook=_no_duplicate_keys,
+        parse_constant=_no_constants,
+        parse_float=_finite,
     )
 
 
@@ -1545,6 +1559,10 @@ def _steps_problem(steps: list[dict]) -> str:
             done.add(index)
         elif state != "ACTIVE":
             return "A step ended in an unexpected state."
+        if step.get("step_type") == "agent_response" and "user_input" not in {
+            kinds[index] for index in done
+        }:
+            return "The answer started before the prompt was finished."
     if done != set(kinds):
         return "A step never finished."
     prompts = [index for index, kind in kinds.items() if kind == "user_input"]
@@ -1562,6 +1580,8 @@ def _answer(response: object) -> dict:
         if len(response.encode()) > RESPONSE_LIMIT:
             raise ValueError("too long")
         answer = _loads_strict(response.strip())
+        # An escape like \ud800 is only half a character, and can't be saved as UTF-8.
+        json.dumps(answer, ensure_ascii=False).encode()
     except (ValueError, RecursionError):
         answer = None
     if not isinstance(answer, dict):
@@ -1964,12 +1984,19 @@ def prepare(task: Task, rules: str = TASK_RULES) -> Prepared:
 
 
 def _check_prompt(prompt: str, schema: dict) -> None:
-    """Refuse a prompt that `prepare` didn't build, before anything starts."""
+    """Refuse a prompt without KnowQuarry's rules or this schema, before anything starts.
+
+    This catches a caller that skips `prepare`. It can't prove who wrote the text between.
+    """
     if isinstance(schema, dict) and schema.get("type") == "object":
         block = schema_block(schema)
         if (
             prompt.endswith(block)
-            and prompt.removesuffix(block).strip()
+            and any(
+                prompt.startswith(rules)
+                and prompt.removeprefix(rules).removesuffix(block).strip()
+                for rules in (RULES, TASK_RULES)
+            )
             and len(prompt.encode()) <= ARGUMENT_LIMIT
         ):
             return
@@ -2059,6 +2086,7 @@ def run_task(
             work,
             b"",  # KnowQuarry holds no secret here. Account details are removed later.
             record,
+            limit=STREAM_LIMIT,
         )
         parsed = parse_stream(raw, slug, options, record)
         # Re-verify both binary fingerprint and reported version after execution to detect

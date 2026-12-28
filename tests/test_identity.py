@@ -82,7 +82,7 @@ CONTRACTS = {
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "956a85de13b786de2f71642da16efcdada60d074b9edc97ec1b7bffdc4043eff",
+    "antigravity/1": "2ba8e41b3f4a23769d53d300955bed32b4b649a6edc9616497e36c1579cf3849",
 }
 
 

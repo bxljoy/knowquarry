@@ -173,6 +173,18 @@ def _contents_text(body: Any) -> str:
     return json.dumps(body.get("contents"), ensure_ascii=False)
 
 
+def user_text(body: Any) -> str:
+    """All text that the model gets as the user's, joined."""
+    contents = body.get("contents") if isinstance(body, dict) else None
+    return "\n".join(
+        part["text"]
+        for content in (contents if isinstance(contents, list) else [])
+        if isinstance(content, dict) and content.get("role", "user") == "user"
+        for part in content.get("parts") or []
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+
+
 def is_generation(captured: Captured) -> bool:
     """Whether this asks the model for a reply. `countTokens` doesn't."""
     match = MODEL_CALL.match(captured.path)

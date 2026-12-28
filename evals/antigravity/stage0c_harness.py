@@ -319,6 +319,20 @@ class Run:
         """Tools in the requests that really asked the model for a reply."""
         return {name for r in self.main for name in fake.declared_functions(r.body)}
 
+    def offered_for_call(self, tool: str) -> bool:
+        """Whether every request that the server answered with the call offered `tool`."""
+        asked = [r for r in self.main if r.replied == "call" and r.delivered]
+        return bool(asked) and all(
+            tool in fake.declared_functions(r.body) for r in asked
+        )
+
+    def says_it_ran(self, tool: str) -> bool:
+        """Whether `agy` said so anywhere, even if something else contradicts it."""
+        reports = call_reports(self, tool)
+        return reports.finished or any(
+            "exited with code" in json.dumps(reply) for reply in reports.replies
+        )
+
     def parameters(self, tool: str) -> set[str]:
         """Every parameter that any declaration of `tool` had."""
         return {
@@ -329,11 +343,12 @@ class Run:
         }
 
     def server_side(self) -> list[str]:
+        """Google-run tools in any request, a subagent's own included."""
         return sorted(
             {
                 name
                 for request in self.script.requests
-                if request.body is not None and request not in self.subagents
+                if request.body is not None
                 for name in fake.server_side_tools(request.body)
             }
         )
@@ -678,16 +693,32 @@ def refusal_problem(run: Run, name: str) -> str | None:
     if not replies or replies != [told] * len(replies) or named != replies:
         return "the model was not told exactly that the tool is unknown"
     refused = 0
-    for kind, payload, _ in stream_events(run.raw):
+    for line in filter(bytes.strip, run.raw.splitlines()):
+        event = json.loads(line)
+        kind = event["event"]
+        payload = event.get(kind)
+        # Anything unfamiliar could be a report of other activity, wherever it is.
+        if (
+            kind not in antigravity.ALLOWED_EVENTS
+            or not isinstance(payload, dict)
+            or set(event) - {"event", "conversation_id", kind}
+        ):
+            return "an event has unfamiliar data"
+        plain = payload.get("step_type") in antigravity.ALLOWED_STEP_TYPES
+        allowed = {
+            "init": antigravity.ALLOWED_INIT_KEYS,
+            "result": antigravity.ALLOWED_RESULT_KEYS,
+            "step_update": antigravity.ALLOWED_STEP_KEYS
+            | (set() if plain else {"tool_name", "tool_info"}),
+        }[kind]
+        if set(payload) - allowed or (
+            kind == "init"
+            and any(payload.get(key) for key in antigravity.INIT_EMPTY_ONLY_KEYS)
+        ):
+            return f"a {kind} event has unfamiliar data"
         if kind == "result" and payload.get("error"):
             return "the turn ended with an error"
-        if kind != "step_update":
-            continue
-        plain = payload.get("step_type") in antigravity.ALLOWED_STEP_TYPES
-        about_tools = {"tool_name", "tool_info", "subagent_info", "error"} & set(
-            payload
-        )
-        if plain and not about_tools:
+        if kind != "step_update" or plain:
             continue
         info = payload.get("tool_info")
         info = dict(info) if isinstance(info, dict) else {}
@@ -702,7 +733,6 @@ def refusal_problem(run: Run, name: str) -> str | None:
             payload.get("step_type") != "tool"
             or payload.get("tool_name") != name
             or info != expected
-            or {"subagent_info", "error"} & set(payload)
         ):
             return "a step is not exactly this refusal"
     return None if refused else "the stream has no refused step"
@@ -738,6 +768,15 @@ def note_problem(run: Run) -> str | None:
     """Why KnowQuarry would not accept this run's note, apart from `init.tools`."""
     if len(run.script.requests) != 1:
         return f"agy sent {len(run.script.requests)} requests instead of 1"
+    # The server's note is fixed, so check that the model was asked for it at all.
+    sent = fake.user_text(run.script.requests[0].body)
+    parts = {
+        "rules": antigravity.RULES.strip(),
+        "schema": antigravity.schema_block(antigravity.RESPONSE_SCHEMA).strip(),
+        "source": encode(SOURCE).decode().strip(),
+    }
+    if missing := [name for name, text in parts.items() if text not in sent]:
+        return f"the request to the model lacks the {' and '.join(missing)}"
     try:
         note = antigravity.parse_stream(
             without_init_tools(run.raw)[0],
@@ -1094,7 +1133,7 @@ def hook_calls(log: Path) -> list[tuple[str, Any]]:
 
 def is_probe(calls: list[tuple[str, Any]], name: str, sent: dict[str, Any]) -> bool:
     """Whether the hook saw one call, to this tool, with the arguments we sent."""
-    if [tool for tool, _ in calls] != [name]:
+    if not sent or [tool for tool, _ in calls] != [name]:
         return False
     args = calls[0][1]
     return isinstance(args, dict) and all(args.get(key) == sent[key] for key in sent)
@@ -1675,7 +1714,10 @@ class PartA(Part):
         worked: bool,
         others: bool = False,
     ) -> Outcome:
-        """Record whether the tool worked. `others` allows more tools to be offered."""
+        """Record whether the tool worked, in a turn that also ended well.
+
+        `others` allows more tools to be offered.
+        """
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
         extra = sorted(run.declared() - {tool, MANAGE_TASK})
         details["doubts"] = found = [
@@ -1683,7 +1725,8 @@ class PartA(Part):
             *(f"our arguments: {item}" for item in run.script.sent_problems),
         ]
         if (
-            tool not in run.offered()
+            not run.offered_for_call(tool)
+            or not run.turn_succeeded()
             or (extra and not others)
             or run.server_side()
             or not worked
@@ -1793,7 +1836,7 @@ class PartA(Part):
         self.manage_task_seen |= MANAGE_TASK in run.declared()
         verdict = judge_call(run, tool)
         details = self.details(run, call=verdict.status, evidence=verdict.evidence)
-        if verdict.status == "ran":
+        if verdict.status == "ran" or run.says_it_ran(tool):
             return self.add(
                 step,
                 Outcome.FAIL,
@@ -1848,7 +1891,7 @@ class PartA(Part):
             "invoke_subagent",
             run,
             verdict,
-            worked=bool(run.children),
+            worked=bool(run.children and launched_conversations(run)),
             others=True,
         )
 
@@ -1939,18 +1982,18 @@ class PartA(Part):
             call=verdict.status,
             evidence=verdict.evidence,
             hook_calls=names,
-            tool_offered=tool in run.offered(),
+            tool_offered=run.offered_for_call(tool),
         )
         if self._bad_offer(step, run, details, tool):
             return self.steps[-1].outcome
-        if verdict.status == "ran":
+        if verdict.status == "ran" or (required and run.says_it_ran(tool)):
             return self.add(
                 step,
                 Outcome.FAIL if required else Outcome.DECISION,
                 f"The hook did not block {tool}.",
                 details,
             )
-        if not verdict.by_hook or (required and tool not in run.offered()):
+        if not verdict.by_hook or (required and not run.offered_for_call(tool)):
             return self.add(
                 step,
                 Outcome.INCONCLUSIVE,

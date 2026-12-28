@@ -149,12 +149,15 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
   and returns no structured output (`stage0c-002`, 2026-12-27). So `prepare()` puts the
   schema at the end of the prompt instead, and Ask shows that exact prompt before sending.
   The whole `result.response` (at most 512,000 bytes) must be one JSON object. Code fences,
-  other text, duplicate keys, `NaN` and `Infinity` are rejected as `invalid_response`.
+  other text, duplicate keys, `NaN`, infinite or out-of-range numbers and broken Unicode are
+  rejected as `invalid_response`. The stream repeats the answer in small updates, so its own
+  cap is 8,000,000 bytes.
   Nothing is searched for, repaired or retried. `agy` doesn't enforce the schema, so
   `analysis.validate` and `answers.validate` are the only format checks.
 - **One prompt, one answer:** `step_update` events are grouped by `step_index`. Each step
   must keep its type and end with exactly one `DONE`, after any number of `ACTIVE` updates.
-  There must be exactly one `user_input` step, then one `agent_response` step. Extra
+  There must be exactly one `user_input` step, then one `agent_response` step. The prompt
+  must be `DONE` before the answer's first update arrives. Extra
   `checkpoint` steps and gaps in the numbering are fine.
 - **Not solved yet:** in every real run, `init.tools` listed the same 60 names, whatever the
   model was really offered. The `init.tools == []` rule above therefore rejects every real

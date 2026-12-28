@@ -39,7 +39,6 @@ from knowquarry.archive import Failure, encode
 from knowquarry.batch import BatchState, ItemState, Policy
 from knowquarry.runtime import (
     ARGUMENT_LIMIT,
-    OUTPUT_LIMIT,
     REQUEST_LIMIT,
     ErrorCode,
     RunDiagnostics,
@@ -1063,8 +1062,8 @@ def test_output_limit_and_request_size_boundaries(fake, unlocked, library):
     assert note["source_id"] == ctx["source_id"]
     assert fake.last_payload == encode(ctx).decode()
 
-    # Response exceeding OUTPUT_LIMIT fails closed.
-    fake.set(raw_stdout_bytes=OUTPUT_LIMIT + 32_768)
+    # Response exceeding STREAM_LIMIT fails closed.
+    fake.set(raw_stdout_bytes=antigravity.STREAM_LIMIT + 32_768)
     with pytest.raises(Failure) as caught:
         run_note(root, ids[0])
     assert caught.value.code == ErrorCode.OUTPUT_LIMIT
@@ -1550,7 +1549,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
         ),
         (
             "output_limit",
-            {"raw_stdout_bytes": OUTPUT_LIMIT + 32_768},
+            {"raw_stdout_bytes": antigravity.STREAM_LIMIT + 32_768},
             ErrorCode.OUTPUT_LIMIT,
         ),
         (
@@ -1560,7 +1559,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
                     '{"event":"init","conversation_id":"conv-fake-0001","init":{"cwd":"/tmp","tools":["run_command"],"permission_mode":"always-proceed","agent":"knowquarry-no-tools","model":"gemini-4-neon-medium"}}\n'
                     '{"event":"step_update","step_update":{"conversation_id":"conv-fake-0001","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command"}}\n'
                 ),
-                "raw_stdout_bytes": OUTPUT_LIMIT + 32_768,
+                "raw_stdout_bytes": antigravity.STREAM_LIMIT + 32_768,
             },
             ErrorCode.OUTPUT_LIMIT,
         ),
@@ -2419,9 +2418,13 @@ BLOCK = antigravity.schema_block(TASK.schema)
         (f"Do it.{BLOCK}", {"type": "object"}),
         (BLOCK, TASK.schema),
         (f" \n{BLOCK}", TASK.schema),
-        ("x" * ARGUMENT_LIMIT + BLOCK, TASK.schema),
+        (antigravity.TASK_RULES + "x" * ARGUMENT_LIMIT + BLOCK, TASK.schema),
         (f"Do it.{antigravity.schema_block({'type': 'array'})}", {"type": "array"}),
         ("Do it.", None),
+        # The right schema, but without KnowQuarry's rules, or with nothing after them.
+        (f"Do it.{BLOCK}", TASK.schema),
+        (f" {antigravity.TASK_RULES}Do it.{BLOCK}", TASK.schema),
+        (f"{antigravity.TASK_RULES} \n{BLOCK}", TASK.schema),
     ],
 )
 def test_a_prompt_that_was_not_prepared_never_starts(fake, unlocked, prompt, schema):
@@ -2458,6 +2461,11 @@ def test_the_whole_response_is_the_answer(fake, unlocked, text):
         '{"a": NaN}',
         '{"a": Infinity}',
         '{"a": -Infinity}',
+        '{"a": 1e9999}',
+        '{"a": [-1e9999]}',
+        # Half a character, in a value or a key.
+        r'{"a": "\ud800"}',
+        r'{"\udc00": 1}',
         "[1]",
         "null",
         '"{}"',
@@ -2488,6 +2496,24 @@ def test_the_response_limit_is_in_bytes():
     with pytest.raises(Failure) as caught:
         antigravity._answer(exact + " ")
     assert caught.value.code == ErrorCode.INVALID_RESPONSE
+
+
+def test_the_largest_answer_fits_in_the_stream(fake, unlocked):
+    """The stream holds the answer twice: in many small updates, then in the result."""
+    text = json.dumps({"a": "x" * (antigravity.RESPONSE_LIMIT - 9)})
+    assert len(text) == antigravity.RESPONSE_LIMIT
+    pieces = [text[n : n + 100] for n in range(0, len(text), 100)]
+    updates = [
+        {
+            "step_index": 1,
+            "step_type": "agent_response",
+            "state": "DONE" if n == len(pieces) - 1 else "ACTIVE",
+            "text_delta": piece,
+        }
+        for n, piece in enumerate(pieces)
+    ]
+    answer = ask(fake, step_events=some_steps(ASKED, *updates), answer=text)
+    assert answer == json.loads(text)
 
 
 def some_steps(*described):
@@ -2544,6 +2570,9 @@ LOOP = [(n, ("user_input", "agent_response")[n % 2], "DONE") for n in range(8)]
         [ASKED, ANSWERED, (2, "agent_response", "DONE")],
         [ASKED, ANSWERED, (2, "user_input", "DONE")],
         [(1, "user_input", "DONE"), (0, "agent_response", "DONE")],
+        # In the right index order, but the answer came first.
+        [ANSWERED, ASKED],
+        [(0, "user_input", "ACTIVE"), ANSWERED, ASKED],
         # Every step has to finish, once, and say so clearly.
         [ASKED, (1, "agent_response", "ACTIVE")],
         [ASKED, ANSWERED, (2, "checkpoint", "ACTIVE")],
