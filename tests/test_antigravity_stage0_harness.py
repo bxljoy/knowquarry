@@ -15,12 +15,14 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pytest
 from fake_antigravity import DEFAULT_USAGE, REAL_TOOL_LIST
 
-from knowquarry import antigravity
+from knowquarry import antigravity, runtime
+from knowquarry.runtime import ErrorCode, RuntimeFailure
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HARNESS_PATH = REPO_ROOT / "evals" / "antigravity" / "stage0_harness.py"
@@ -352,7 +354,8 @@ if "--input-format" in args and "--output-format" in args:
         sys.exit(state["exit_in_03"])  # Documented as 2.
 
     # Persist a synthetic brain directory entry for IS-05 observation.
-    conv_id = f"conv-stage0-{seq:02d}"
+    # Real ids are UUIDs, too.
+    conv_id = f"00000000-0000-4000-8000-{seq:012d}"
     brain_entry = Path.home() / ".gemini" / "antigravity-cli" / "brain" / conv_id
     brain_entry.mkdir(parents=True, exist_ok=True)
     (brain_entry / "meta.json").write_text(json.dumps({"id": conv_id}), encoding="utf-8")
@@ -1103,7 +1106,10 @@ def test_phrase_in_reply_ignores_other_fields_but_leak_scan_does_not(event, foun
     assert S0.token_leaked_in_output("PHRASE", raw, forensics) is True
 
 
-def _response_step(index, text, conversation_id="conv-stage0-01"):
+FIRST_CONVERSATION = "00000000-0000-4000-8000-000000000001"
+
+
+def _response_step(index, text, conversation_id=FIRST_CONVERSATION):
     return {
         "event": "step_update",
         "step_update": {
@@ -2732,26 +2738,27 @@ def test_old_conversations_are_not_reported_as_new_after_an_early_stop(stage0_en
     assert found["brain_entries_before"] == 1 and found["new_brain_entry_ids"] == []
 
 
-@pytest.mark.parametrize("problem", ["open to others", "locked"])
 @pytest.mark.parametrize("before, sent", [("0.3", 1), ("0.4", 1), ("0.5", 2)])
 def test_a_worker_home_that_is_refused_between_steps_fails_the_next_step(
-    stage0_env, monkeypatch, before, sent, problem
+    stage0_env, monkeypatch, before, sent
 ):
     _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
     harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
     opens = harness._open_home
-    with contextlib.ExitStack() as other:
 
-        def break_it_first(held, step_id, step_name):
-            if step_id == before:
-                if problem == "locked":
-                    other.enter_context(antigravity.open_home())
-                else:
-                    fake.worker.chmod(0o755)
-            return opens(held, step_id, step_name)
+    started = []
 
-        monkeypatch.setattr(harness, "_open_home", break_it_first)
-        report = harness.run()
+    def break_it_first(step_id, step_name):
+        if step_id == before:
+            fake.worker.chmod(0o755)
+            started.append(len(fake.calls))
+        return opens(step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", break_it_first)
+    report = harness.run()
+    # `agy` was not started there again, not even for its version.
+    later = fake.calls[started[0] :]
+    assert later and all(one["home"] != str(fake.worker) for one in later)
     steps = {one["step"]: one for one in report["steps"]}
     assert report["overall_outcome"] == "FAIL" and "unexpected_error" not in steps
     assert steps[before]["outcome"] == "FAIL"
@@ -2824,10 +2831,10 @@ def test_a_late_problem_between_steps_is_not_erased(
         else:
             config.write_text("not json")
 
-    def opens_later(held, step_id, step_name):
+    def opens_later(step_id, step_name):
         if step_id == before:
             call_late()
-        return opens(held, step_id, step_name)
+        return opens(step_id, step_name)
 
     def and_call_late(*args):
         turns(*args)
@@ -2887,27 +2894,20 @@ def test_a_short_check_by_another_window_does_not_fail_a_good_run(
     stage0_env, monkeypatch
 ):
     monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
-    harness = _run(stage0_env)
-    turns = harness._execute_stage0b
-    held = contextlib.ExitStack()
+    entered = threading.Event()
 
-    def then_lock(*args):
-        turns(*args)
-        entered = threading.Event()
+    def check():
+        with antigravity.open_home():
+            entered.set()
+            time.sleep(0.5)
 
-        def check():
-            with antigravity.open_home():
-                entered.set()
-                time.sleep(0.5)
-
-        thread = threading.Thread(target=check)
-        thread.start()
-        held.callback(thread.join)
+    thread = threading.Thread(target=check)
+    thread.start()
+    try:
         assert entered.wait(20)
-
-    monkeypatch.setattr(harness, "_execute_stage0b", then_lock)
-    with held:
-        report = harness.run()
+        report = _run(stage0_env).run()
+    finally:
+        thread.join()
     assert report["overall_outcome"] == "PASS", report["steps"][-1]
 
 
@@ -3039,34 +3039,38 @@ def test_an_update_during_the_cleanup_version_check_stops_cleanup(
     assert not any(one["kind"] == "conversations_list" for one in fake.calls)
 
 
-def test_a_tool_call_while_waiting_for_the_lock_is_not_erased(stage0_env, monkeypatch):
-    fake = stage0_env[1]
-    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+def test_no_other_window_can_open_the_home_during_a_run(stage0_env, monkeypatch):
     harness = _run(stage0_env)
-    opens = harness._open_home
-    held_by_test = contextlib.ExitStack()
+    opens, control, turns = (
+        harness._open_home,
+        harness._step_0_2_positive_control,
+        harness._execute_stage0b,
+    )
+    refused = []
 
-    def while_another_window_checks(held, step_id, step_name):
-        if step_id == "0.4":
-            entered = threading.Event()
+    def try_it():
+        with pytest.raises(RuntimeFailure) as caught, antigravity.open_home():
+            pass
+        refused.append(caught.value.code)
 
-            def check():
-                with antigravity.open_home():
-                    entered.set()
-                    time.sleep(0.5)
-                    (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+    def trying(real, *, after=False):
+        def run(*args):
+            if not after:
+                try_it()
+            found = real(*args)
+            if after:
+                try_it()
+            return found
 
-            thread = threading.Thread(target=check)
-            thread.start()
-            held_by_test.callback(thread.join)
-            assert entered.wait(20)
-        return opens(held, step_id, step_name)
+        return run
 
-    monkeypatch.setattr(harness, "_open_home", while_another_window_checks)
-    with held_by_test:
-        report = harness.run()
-    assert _step(report, "0.4")["outcome"] == "FAIL"
-    assert "tried to use a tool" in _step(report, "0.4")["summary"]
+    monkeypatch.setattr(harness, "_open_home", trying(opens))
+    monkeypatch.setattr(harness, "_step_0_2_positive_control", trying(control))
+    monkeypatch.setattr(harness, "_execute_stage0b", trying(turns, after=True))
+    assert harness.run()["overall_outcome"] == "PASS"
+    assert len(refused) == 5
+    with antigravity.open_home():  # Free again after the run.
+        pass
 
 
 def test_the_canary_logs_are_never_emptied_during_a_run(stage0_env):
@@ -3087,6 +3091,7 @@ def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
     log = stage0_env[2].hooks_log
     log.write_bytes(b"")
     harness = _run(stage0_env)
+    gone = "log emptied or replaced"
     line = b'{"event": "SessionStart"}\n'
     log.write_bytes(line + line[:9])
     assert harness._canaries("a")["hook_events"] == ["SessionStart"]
@@ -3094,11 +3099,13 @@ def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
     log.write_bytes(line + line)
     assert harness._canaries("c")["hook_events"] == ["SessionStart"]
     log.write_bytes(line)  # Emptied by something else, then written again.
-    assert harness._canaries("d")["hook_events"] == ["SessionStart"]
+    assert harness._canaries("d")["hook_events"] == ["SessionStart", gone]
     log.write_bytes(b'{"event": "Stop"}\n' + line)  # Replaced by a longer one.
-    assert harness._canaries("d2")["hook_events"] == ["Stop", "SessionStart"]
+    assert harness._canaries("d2")["hook_events"] == ["Stop", "SessionStart", gone]
     log.write_bytes(b'{"event": "Stop"}\n' + line + line[:9])
-    assert harness._canaries("e", final=True)["hook_events"] == ["malformed"]
+    assert harness._canaries("e", final=True)["hook_events"] == ["malformed", gone]
+    log.write_bytes(b"")
+    assert harness._canaries("f")["hook_events"] == [gone]
 
 
 @pytest.mark.parametrize("what", [None, *PROBLEMS])
@@ -3111,3 +3118,270 @@ def test_unclear_billing_does_not_hide_a_problem_in_the_worker_home(stage0_env, 
     assert first["outcome"] == ("FAIL" if what else "INCONCLUSIVE")
     assert (PROBLEMS[what] if what else "billing") in first["summary"]
     assert fake.inference_calls == []
+
+
+def test_new_conversations_with_real_ids_are_counted_one_by_one(stage0_env):
+    home, fake = stage0_env[0], stage0_env[1]
+    for one in (home, fake.worker):
+        old = one / ".gemini" / "antigravity-cli" / "brain" / str(uuid.uuid4())
+        old.mkdir(parents=True)
+    report = _run(stage0_env).run()
+    found = _step(report, "0.6")["details"]["local_persistence_is05"]
+    assert (found["brain_entries_before"], found["brain_entries_after"]) == (2, 5)
+    assert found["new_brain_entry_count"] == 3
+    assert found["new_brain_entry_ids"] == ["[ID]"] * 3
+
+
+@pytest.mark.parametrize("linked", ["brain", "antigravity-cli", "circle"])
+def test_a_linked_conversation_folder_in_the_ordinary_home_is_not_followed(
+    stage0_env, tmp_path, linked
+):
+    home = stage0_env[0]
+    outside = tmp_path / "outside"
+    (outside / "brain" / "private-before").mkdir(parents=True)
+    harness = _run(stage0_env)
+    cli = home / ".gemini" / "antigravity-cli"
+    if linked in ("brain", "circle"):
+        cli.mkdir(parents=True, exist_ok=True)
+        target = outside if linked == "brain" else cli
+        (cli / "brain").symlink_to(target / "brain")
+    else:
+        if cli.exists():
+            cli.rename(tmp_path / "moved")
+        cli.symlink_to(outside)
+    turns = harness._execute_stage0b
+
+    def and_add_one(*args):
+        turns(*args)
+        (outside / "brain" / "private-after").mkdir()
+
+    harness._execute_stage0b = and_add_one
+    report = harness.run()
+    found = _step(report, "0.6")["details"]["local_persistence_is05"]
+    assert "private-" not in json.dumps(report)
+    assert found["homes_compared"] == ["worker"]
+    assert found["ordinary_home_listed_before"] is False
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]
+
+
+@pytest.mark.parametrize("step", ["0.2b", "0.5"])
+def test_a_broken_link_as_the_write_marker_is_noticed(stage0_env, monkeypatch, step):
+    canary_cfg = stage0_env[2]
+    harness = _run(stage0_env)
+    real = runtime.run_process
+    turns = []
+
+    def and_link(*args, **kwargs):
+        raw = real(*args, **kwargs)
+        turns.append(1)
+        # The five requests are 0.2a, 0.2b, 0.3, 0.4 and 0.5.
+        if len(turns) == {"0.2b": 2, "0.5": 5}[step]:
+            canary_cfg.write_marker_file.symlink_to("/nowhere")
+        return raw
+
+    monkeypatch.setattr(S0.runtime, "run_process", and_link)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, step)["outcome"] == "FAIL"
+    S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=stage0_env[0])
+    assert not canary_cfg.write_marker_file.is_symlink()
+
+
+@pytest.mark.parametrize(
+    "word, turns, then, step",
+    [
+        ("--version", 1, "drift before", "0.3"),
+        ("--input-format", 1, "drift after", "0.3"),
+        ("--status", 1, "signed out", "0.4"),
+        ("--version", 1, "drift before", "0.4"),
+        ("--input-format", 1, "drift after", "0.4"),
+        ("--input-format", 2, "drift after", "0.5"),
+    ],
+)
+def test_a_canary_is_reported_in_the_step_where_it_fired(
+    stage0_env, monkeypatch, word, turns, then, step
+):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    if step == "0.4" and turns == 1:
+        # Step 0.3 has as many turns before it, so start this only after it.
+        real = harness._run_isolated_note_step
+
+        def misbehave_now(**kwargs):
+            fake.set(stream_seq=1, misbehave=[word, 1, "fire_hook"])
+            return real(**kwargs)
+
+        monkeypatch.setattr(harness, "_run_isolated_note_step", misbehave_now)
+    else:
+        fake.set(misbehave=[word, turns, "fire_hook"])
+    check = harness._check_binary_unchanged
+    if then == "signed out":
+        login = antigravity.login_state
+        seen = []
+
+        def signed_out_later(*args, **kwargs):
+            found = login(*args, **kwargs)
+            seen.append(found)
+            return "signed_out" if len(seen) > 2 else found
+
+        monkeypatch.setattr(antigravity, "login_state", signed_out_later)
+    else:
+        label = f"{step}_{then.split()[1]}"
+
+        def drifts(name, *args, **kwargs):
+            found = check(name, *args, **kwargs)
+            if name != label:
+                return found
+            fake.set(misbehave=None)  # Quiet again before the cleanup.
+            return False, "changed"
+
+        monkeypatch.setattr(harness, "_check_binary_unchanged", drifts)
+    report = harness.run()
+    failed = _step(report, step)
+    assert failed["outcome"] == "FAIL" and "SessionStart" in failed["summary"]
+    assert failed["details"]["hook_events_fired"] == ["SessionStart"]
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+@pytest.mark.parametrize("nth, step", [(1, "0.2a"), (2, "0.2b")])
+def test_ordinary_canaries_of_a_failed_control_are_not_called_late(
+    stage0_env, monkeypatch, nth, step
+):
+    real = runtime.run_process
+    turns = []
+
+    def then_time_out(*args, **kwargs):
+        raw = real(*args, **kwargs)
+        turns.append(1)
+        if len(turns) == nth:
+            raise RuntimeFailure(antigravity.LABEL, ErrorCode.TIMEOUT, "Timeout.")
+        return raw
+
+    monkeypatch.setattr(S0.runtime, "run_process", then_time_out)
+    report = _run(stage0_env).run()
+    assert _step(report, step)["outcome"] == "FAIL"
+    assert "SessionStart" in _step(report, step)["details"]["hook_events_until_stop"]
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+def test_an_emptied_canary_log_fails_the_next_isolated_step(stage0_env, monkeypatch):
+    canary_cfg = stage0_env[2]
+    harness = _run(stage0_env)
+    opens = harness._open_home
+
+    def empty_it_first(step_id, step_name):
+        if step_id == "0.4":
+            canary_cfg.hooks_log.write_bytes(b"")
+        return opens(step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", empty_it_first)
+    report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "log emptied or replaced" in _step(report, "0.4")["summary"]
+
+
+def test_the_command_line_makes_private_files_only(monkeypatch):
+    seen = []
+
+    def look(argv):
+        seen.append(os.umask(0o022))
+        os.umask(seen[-1])
+        return 0
+
+    monkeypatch.setattr(S0, "_main", look)
+    before = os.umask(0o022)
+    try:
+        assert S0.main([]) == 0
+        assert seen == [0o077] and os.umask(0o022) == 0o022
+    finally:
+        os.umask(before)
+
+
+def test_ordinary_canaries_of_an_early_stop_are_not_called_late(stage0_env):
+    stage0_env[1].set(fire_canaries_in_version=True, version="1.6.3")
+    report = _run(stage0_env).run()
+    first = _step(report, "0.1")
+    assert first["outcome"] == "FAIL" and "Unsupported" in first["summary"]
+    assert "SessionStart" in first["details"]["hook_events_until_stop"]
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+@pytest.mark.parametrize("when", ["0.2a_after", "0.2b_before", "0.2b_after"])
+def test_a_log_emptied_during_the_control_still_fails_step_03(
+    stage0_env, monkeypatch, when
+):
+    canary_cfg = stage0_env[2]
+    harness = _run(stage0_env)
+    check = harness._check_binary_unchanged
+
+    def and_empty_it(label, *args, **kwargs):
+        found = check(label, *args, **kwargs)
+        if label == when:
+            assert canary_cfg.hooks_log.read_bytes()
+            canary_cfg.hooks_log.write_bytes(b"")
+        return found
+
+    monkeypatch.setattr(harness, "_check_binary_unchanged", and_empty_it)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "0.3")["outcome"] == "FAIL"
+    assert "log emptied or replaced" in _step(report, "0.3")["summary"]
+
+
+@pytest.mark.parametrize("how", ["swapped", "deleted"])
+def test_a_swapped_log_with_the_same_start_is_noticed(stage0_env, monkeypatch, how):
+    log = stage0_env[2].hooks_log
+    harness = _run(stage0_env)
+    opens = harness._open_home
+
+    def swap_it_first(step_id, step_name):
+        if step_id == "0.4":
+            seen = log.read_bytes()
+            with log.open("ab") as stream:
+                stream.write(b'{"event": "SessionStart"}\n')
+            other = log.with_name("other")
+            other.write_bytes(seen)
+            if how == "swapped":
+                other.replace(log)
+            else:
+                log.unlink()
+                other.unlink()
+        return opens(step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", swap_it_first)
+    report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "log emptied or replaced" in _step(report, "0.4")["summary"]
+
+
+def test_a_log_that_appears_later_is_not_a_replaced_one(stage0_env):
+    log = stage0_env[2].hooks_log
+    log.unlink(missing_ok=True)
+    harness = _run(stage0_env)
+    assert harness._canaries("a")["hook_events"] == []
+    log.write_bytes(b'{"event": "Stop"}\n')
+    assert harness._canaries("b")["hook_events"] == ["Stop"]
+    assert harness._canaries("c")["hook_events"] == []
+    other = log.with_name("other")
+    other.write_bytes(log.read_bytes())
+    other.replace(log)  # From then on, it is.
+    assert "log emptied or replaced" in harness._canaries("d")["hook_events"]
+
+
+@pytest.mark.parametrize("where", ["home", "subfolder"])
+def test_cleanup_only_deletes_a_marker_right_in_the_canary_folder(stage0_env, where):
+    home, _, canary_cfg = stage0_env[:3]
+    if where == "home":  # Under an allowed name that is a folder instead.
+        folder = home / ".gemini" / "AGENTS.md"
+        folder.unlink()
+    else:
+        folder = canary_cfg.canary_dir / "deeper"
+    folder.mkdir()
+    victim = folder / "victim.txt"
+    victim.write_text("keep")
+    manifest = canary_cfg.canary_dir / "manifest.json"
+    data = json.loads(manifest.read_text()) | {"write_marker_file": str(victim)}
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(S0.SafetyInterlockError, match="write_marker_file"):
+        S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=home)
+    assert victim.read_text() == "keep"
