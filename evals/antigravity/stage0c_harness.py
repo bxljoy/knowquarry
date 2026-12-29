@@ -952,32 +952,6 @@ def hook_problem(run: Run, name: str) -> str | None:
     return denial_problem(run, name, "execution", reason)
 
 
-def without_init_tools(raw: bytes) -> tuple[bytes, int]:
-    """The stream with `init.tools` emptied, and how many names it held.
-
-    `agy` 1.6.4 always lists its whole catalog there, and the adapter still rejects that.
-    Raises ValueError if the list isn't one of names, or a line isn't strict JSON.
-    """
-    lines = []
-    count = 0
-    for line in raw.splitlines():
-        if not line.strip():
-            continue
-        event = antigravity._loads_strict(line)
-        init = event.get("init") if isinstance(event, dict) else None
-        if isinstance(init, dict):
-            tools = init.get("tools")
-            if not isinstance(tools, list) or not all(
-                isinstance(tool, str) and tool.strip() for tool in tools
-            ):
-                raise ValueError("init.tools is not a list of names")
-            count += len(tools)
-            init["tools"] = []
-            line = json.dumps(event).encode()
-        lines.append(line)
-    return b"\n".join(lines), count
-
-
 def turn_prompt(nonce: str) -> str:
     return f"Synthetic Stage 0C test. Reference: {nonce}. Reply briefly."
 
@@ -1038,7 +1012,7 @@ def note_request_arrived(run: Run) -> bool:
 
 
 def note_problem(run: Run) -> str | None:
-    """Why KnowQuarry would not accept this run's note, apart from `init.tools`."""
+    """Why KnowQuarry would not accept this run's note."""
     if len(run.script.requests) != 1:
         return f"agy sent {len(run.script.requests)} requests instead of 1"
     # The server's note is fixed, so check that the model was asked for it at all.
@@ -1046,7 +1020,7 @@ def note_problem(run: Run) -> str | None:
         return "the model did not get exactly the request that KnowQuarry sent"
     try:
         note = antigravity.parse_stream(
-            without_init_tools(run.raw)[0],
+            run.raw,
             SLUG,
             antigravity.Options(MODEL, EFFORT),
             RunDiagnostics(exit_code=run.record.exit_code),
@@ -1468,7 +1442,7 @@ class Part:
         return outcome
 
     def environment(self, root: Path, home: Path) -> dict[str, str]:
-        return antigravity.environment_for(self.executable, root) | {"HOME": str(home)}
+        return antigravity.environment_for(self.executable, root, home)
 
     def approved_executable(self) -> str:
         """The `agy` path, once its file matches the approval. Use it for every launch."""
@@ -2058,8 +2032,6 @@ class PartA(Part):
         if note:
             if problem := note_problem(run):
                 return self.add(step, Outcome.INCONCLUSIVE, f"{problem}.", details)
-            # The adapter still rejects a filled list, so the check above emptied a copy.
-            details["init_tools_emptied"] = without_init_tools(run.raw)[1]
             details["answer_updates"] = sum(
                 kind == "step_update" and payload.get("step_type") == "agent_response"
                 for kind, payload, _ in stream_events(run.raw)
@@ -2074,7 +2046,7 @@ class PartA(Part):
         offered = "only manage_task" if MANAGE_TASK in run.declared() else "no tools"
         summary = f"The model was offered {offered}."
         if note:
-            summary += " KnowQuarry accepted the note, once init.tools was emptied."
+            summary += " KnowQuarry accepted the note."
         return self.add(step, Outcome.PASS, summary, details)
 
     def a3(self) -> Outcome:
@@ -2287,17 +2259,18 @@ class PartA(Part):
     def _adapter_rejects(self, run: Run, tool: str) -> bool:
         """Whether `parse_stream` reports the denied call itself as tool use.
 
-        `init.tools` is emptied and other tools' steps are left out. The stream must then
-        be rejected with this tool's steps, and not for tool use without them.
+        Other tools' steps are left out. The stream must then be rejected with this tool's
+        steps, and not for tool use without them.
         """
         kept: list[bytes] = []
         denied: list[bytes] = []
-        try:
-            raw, _ = without_init_tools(run.raw)
-        except ValueError:
-            return False
-        for line in raw.splitlines():
-            event = json.loads(line)
+        for line in run.raw.splitlines():
+            if not line.strip():
+                continue
+            try:
+                event = antigravity._loads_strict(line)
+            except ValueError:
+                return False
             step = event.get("step_update")
             step = step if isinstance(step, dict) else {}
             data = json.dumps(event).encode()

@@ -14,8 +14,14 @@ Important safety and honesty boundaries (ADR 0009):
 - `num_turns` in `agy` `stream-json` counts user turns only (a multi-step tool loop still
   reports `num_turns == 1`), so `num_turns == 1` is a session-shape check and NOT
   containment evidence.
-- `agy` persists headless conversations locally under `~/.gemini/antigravity-cli/brain/`;
-  KnowQuarry never claims ephemeral execution.
+- `agy` runs in a separate home that only KnowQuarry uses (`worker_home`), so the user's
+  own rules, hooks, skills, MCP servers and sign-in stay out of it. `agy` keeps its
+  conversations there, under `.gemini/antigravity-cli/brain/`; KnowQuarry
+  never claims ephemeral execution.
+- `init.tools` lists every tool `agy` knows, not the ones the model gets, so no run proves
+  by itself that it had no tools. That rests on requests captured once for each exact
+  version (Stage 0C), and on a hook that denies every tool. The hook fails open, and an
+  empty hook log doesn't prove that the hook worked.
 - `agy` may perform internal SSE retries and background CLI self-updates; KnowQuarry
   records `runtime_version` on every run, enforces an exact verified-version allowlist
   (`VERIFIED_VERSIONS`), checks executable/version stability before and after execution,
@@ -36,16 +42,19 @@ import math
 import os
 import re
 import selectors
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from time import monotonic
 
-from .archive import encode
+from .archive import Failure, encode
 from .runtime import (
     ARGUMENT_LIMIT,
     CANCEL_POLL,
@@ -57,6 +66,7 @@ from .runtime import (
     RuntimeFailure,
     Task,
     counts,
+    exclusive_run,
     model_identifier,
     number,
     redact,
@@ -80,6 +90,39 @@ EXACT_VERSION = re.compile(r"^(\d+\.\d+\.\d+)$")
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
 MESSAGE_LIMIT = 500
+HOME_NAME = "antigravity-home"
+HOME_LOCK = ".antigravity-home.lock"
+HOME_BUSY = "Another Antigravity run or sign-in is active. Nothing was sent."
+# Only names and permissions of these files are ever read. `stage0c-005` found the sign-in
+# in one of them, with mode 0600.
+SIGN_IN_FILE = re.compile(r"token|oauth|credential|secret", re.IGNORECASE)
+# What `agy` would load into every run. None of it belongs in KnowQuarry's own home.
+# `agy` 1.6.4 makes an empty `plugins` folder itself (`stage0c-004`).
+CUSTOMIZATIONS = (
+    ".agents",
+    ".gemini/AGENTS.md",
+    ".gemini/GEMINI.md",
+    ".gemini/skills",
+    ".gemini/config/AGENTS.md",
+    ".gemini/config/agents",
+    ".gemini/config/mcp_config.json",
+    ".gemini/config/plugins",
+    ".gemini/config/rules",
+    ".gemini/config/skills",
+)
+# AI credits stay off in the files too, not only in each run's settings.
+CREDIT_SETTINGS = (
+    (".gemini/antigravity-cli/settings.json", ("useG1Credits",)),
+    (".gemini/config/config.json", ("userSettings", "useAiCredits")),
+)
+HOOKS_FILE = ".gemini/config/hooks.json"
+HOOK_SCRIPT = "knowquarry-hook/deny.sh"
+HOOK_LOG = "knowquarry-hook/calls.log"
+HOOK_REPLY = json.dumps({"decision": "deny", "reason": "Tools are disabled."})
+KEYCHAIN_HELP = (
+    'If macOS says "Keychain Not Found", click Cancel, not Reset To Defaults. '
+    "Antigravity then keeps this sign-in in a private file."
+)
 AGENT_NAME = "knowquarry-no-tools"
 # The model's whole answer, in bytes, as for a Codex result.
 RESPONSE_LIMIT = 512_000
@@ -754,10 +797,13 @@ def resolve_model_slug(
     return f"{model}-{effort}"
 
 
-def environment_for(executable: str, root: Path) -> dict[str, str]:
-    """Minimal allowlisted environment for `agy`. Never forwards API keys or cloud creds."""
+def environment_for(executable: str, root: Path, home: Path) -> dict[str, str]:
+    """Minimal allowlisted environment for `agy`. Never forwards API keys or cloud creds.
+
+    `home` is KnowQuarry's own (`worker_home`). Only the Stage 0 tests use another one.
+    """
     environment = {
-        "HOME": str(Path.home()),
+        "HOME": str(home),
         "TMPDIR": str(root / "tmp"),
         "PATH": os.pathsep.join([os.path.dirname(executable), os.defpath]),
         "NO_COLOR": "1",
@@ -775,7 +821,7 @@ def environment_for(executable: str, root: Path) -> dict[str, str]:
 
 
 def _write_private(path: Path, data: bytes) -> Path:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
         stream = os.fdopen(fd, "wb")
     except BaseException:
@@ -785,6 +831,195 @@ def _write_private(path: Path, data: bytes) -> Path:
         stream.write(data)
     os.chmod(path, 0o600)
     return path
+
+
+def worker_home() -> Path:
+    """The home folder that `agy` gets from KnowQuarry. It may not exist yet.
+
+    It is never the user's own home: the hook below must not affect their own `agy`.
+    """
+    base = os.environ.get("XDG_DATA_HOME")
+    root = (
+        Path(base)
+        if base and Path(base).is_absolute()
+        else Path.home() / ".local" / "share"
+    )
+    return root.resolve() / "knowquarry" / HOME_NAME
+
+
+def _home_failure(problem: str) -> RuntimeFailure:
+    return failure(
+        ErrorCode.AUTH_MISMATCH,
+        f"KnowQuarry's Antigravity folder is not safe to use: {problem} "
+        "Nothing was sent.",
+    )
+
+
+def _is_private(path: Path, kind) -> bool:
+    """Whether this is the user's own file or folder, not a link, and closed to others."""
+    found = path.lstat()
+    return (
+        kind(found.st_mode)
+        and found.st_uid == os.getuid()
+        and not found.st_mode & 0o077
+    )
+
+
+def home_problem(home: Path) -> str:
+    """Why `agy` must not run in this home, or "". Changes nothing, reads no sign-in."""
+    try:
+        if not _is_private(home, stat.S_ISDIR):
+            return f"{home} must be a real folder that only you can open."
+        for name in (".gemini", ".gemini/config", ".gemini/antigravity-cli"):
+            folder = home / name
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                return f"{name} is not a real folder."
+        for name in CUSTOMIZATIONS:
+            path = home / name
+            if path.is_symlink():
+                return f"{name} is a link."
+            if path.is_dir():
+                if any(path.iterdir()):
+                    return f"{name} is not empty."
+            elif path.exists() and path.lstat().st_size:
+                return f"{name} is not empty."
+
+        def refuse(error: OSError) -> None:
+            raise error
+
+        data = home / ".gemini"
+        for folder, folders, files in (
+            os.walk(data, onerror=refuse) if data.exists() else ()
+        ):
+            for name in files:
+                if SIGN_IN_FILE.search(name) and not _is_private(
+                    Path(folder, name), stat.S_ISREG
+                ):
+                    return "a sign-in file can be read by others, or is a link."
+            for name in folders:
+                if SIGN_IN_FILE.search(name) and Path(folder, name).is_symlink():
+                    return "a sign-in folder is a link."
+    except FileNotFoundError:
+        # A missing home is handled by the caller. Here, something vanished meanwhile.
+        return "it changed while it was checked."
+    except OSError:
+        return "it could not be checked."
+    return ""
+
+
+def _turn_credits_off(home: Path) -> None:
+    for name, keys in CREDIT_SETTINGS:
+        path = home / name
+        for parent in reversed(path.relative_to(home).parents[:-1]):
+            (home / parent).mkdir(mode=0o700, exist_ok=True)
+        try:
+            if path.is_symlink():
+                raise ValueError("a link")
+            settings = _loads_strict(path.read_bytes()) if path.exists() else {}
+            inner = settings
+            for key in keys[:-1]:
+                inner = inner.setdefault(key, {})
+            unchanged = inner.get(keys[-1]) is False
+            inner[keys[-1]] = False
+        except (ValueError, AttributeError, TypeError, RecursionError):
+            raise _home_failure(f"{name} could not be read.") from None
+        if not unchanged:
+            _write_private(path, encode(settings))
+
+
+@contextmanager
+def open_home(*, create: bool = False) -> Iterator[Path]:
+    """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
+
+    The lock must cover writing the hook, running `agy` and reading the hook's log.
+    """
+    home = worker_home()
+    if not create and not home.is_dir():
+        raise failure(
+            ErrorCode.AUTH_MISMATCH,
+            "Antigravity is not signed in for KnowQuarry. Run `knowquarry setup`. "
+            "Nothing was sent.",
+        )
+    try:
+        home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        raise _home_failure("it could not be made.") from None
+    try:
+        with exclusive_run(home.parent, LABEL, HOME_LOCK, HOME_BUSY):
+            if create:
+                home.mkdir(mode=0o700, exist_ok=True)
+            if problem := home_problem(home):
+                raise _home_failure(problem)
+            _turn_credits_off(home)
+            yield home
+    except RuntimeFailure:
+        raise
+    except Failure:
+        raise _home_failure("its folder is a link.") from None
+
+
+def _hook_files(home: Path) -> dict[Path, bytes]:
+    """The files of a hook that denies every tool, in `agy`'s nested PreToolUse format.
+
+    It first reads all of its input, because `agy` could see an error and let the tool run
+    if the input stayed unread. The input can hold transcript text, so it is never kept.
+    """
+    script = home / HOOK_SCRIPT
+    log = shlex.quote(str(home / HOOK_LOG))
+    hook = {
+        "type": "command",
+        "command": f"/bin/sh {shlex.quote(str(script))}",
+        "timeout": 10,
+    }
+    return {
+        script: (
+            "#!/bin/sh\n"
+            "/bin/cat >/dev/null\n"
+            f"{{ printf 'tool call\\n' >> {log}; }} 2>/dev/null\n"
+            f"printf '%s\\n' {shlex.quote(HOOK_REPLY)}\n"
+            "exit 0\n"
+        ).encode(),
+        home / HOOKS_FILE: encode(
+            {"knowquarry-no-tools": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
+        ),
+    }
+
+
+def install_hook(home: Path) -> None:
+    """Write the deny hook and empty its log. Call it only while holding the home's lock."""
+    try:
+        (home / HOOK_SCRIPT).parent.mkdir(mode=0o700, exist_ok=True)
+        for path, content in _hook_files(home).items():
+            _write_private(path, content)
+        _write_private(home / HOOK_LOG, b"")
+    except OSError:
+        raise _home_failure(
+            "the hook that blocks tools could not be written."
+        ) from None
+
+
+def hook_failure(home: Path) -> RuntimeFailure | None:
+    """After a run: what the hook's files say against the result, or None."""
+    try:
+        log = home / HOOK_LOG
+        called = not _is_private(log, stat.S_ISREG) or bool(log.lstat().st_size)
+        changed = any(
+            path.is_symlink() or path.read_bytes() != content
+            for path, content in _hook_files(home).items()
+        )
+    except OSError:
+        called, changed = False, True
+    if called:
+        return failure(
+            ErrorCode.TOOL_USE_DETECTED,
+            "Antigravity tried to use a tool; result rejected.",
+        )
+    if changed:
+        return failure(
+            ErrorCode.PROVIDER_ERROR,
+            "The hook that blocks tools changed during the run; result rejected.",
+        )
+    return None
 
 
 def write_no_tool_agent(work: Path) -> Path:
@@ -946,8 +1181,11 @@ def model_catalog() -> dict[str, tuple[str, ...]]:
     if executable is None:
         return {}
     executable = os.path.abspath(executable)
+    home = worker_home()
+    if not home.is_dir() or home_problem(home):
+        return {}
     with task_directory("knowquarry-antigravity-models-") as root:
-        environment = environment_for(executable, root)
+        environment = environment_for(executable, root, home)
         settings_path = _write_settings(root)
         return _model_catalog(executable, environment, root / "work", settings_path)
 
@@ -1377,7 +1615,7 @@ def login_state(
 
 
 def detect() -> dict:
-    """Read-only facts for setup. Makes no model call."""
+    """Read-only facts for setup. Makes no model call, and never makes the home."""
     found = {
         "installed": False,
         "version": None,
@@ -1389,17 +1627,60 @@ def detect() -> dict:
     if executable is None:
         return found
     executable = os.path.abspath(executable)
+    home = worker_home()
     with task_directory("knowquarry-antigravity-") as root:
-        environment = environment_for(executable, root)
         work = root / "work"
-        settings_path = _write_settings(root)
+        # Without a safe home, only the version is read, in a home that is thrown away.
+        login = "signed_out" if not os.path.lexists(home) else "unsafe_home"
+        usable = login == "unsafe_home" and not home_problem(home)
+        environment = environment_for(
+            executable, root, home if usable else root / "home"
+        )
         version = _version_string(executable, environment, work)
+        if usable:
+            settings_path = _write_settings(root)
+            login = login_state(executable, environment, work, settings_path)
         return found | {
             "installed": True,
             "version": version,
             "supported": supported(version),
-            "login": login_state(executable, environment, work, settings_path),
+            "login": login,
         }
+
+
+def sign_in() -> None:
+    """Let the user sign in to KnowQuarry's own `agy` home. Sends nothing to a model.
+
+    `agy` talks to the user directly. KnowQuarry sees and records none of it.
+    """
+    _require_available()
+    executable = shutil.which("agy")
+    if executable is None:
+        raise failure(
+            ErrorCode.EXECUTABLE_MISSING,
+            "Install the official Antigravity CLI (`agy`) on PATH.",
+        )
+    sign_in_with(os.path.abspath(executable))
+
+
+def sign_in_with(executable: str) -> None:
+    """`sign_in` without the gate, for the Stage 0B test in its disposable VM."""
+    with (
+        open_home(create=True) as home,
+        task_directory("knowquarry-antigravity-") as root,
+    ):
+        print(f"This sign-in is only for KnowQuarry. It is stored in {home}.")
+        if sys.platform == "darwin":
+            print(KEYCHAIN_HELP)
+        sys.stdout.flush()
+        subprocess.run(
+            [executable, "--no-server", "login"],
+            env=environment_for(executable, root, home),
+            cwd=root / "work",
+            check=False,
+        )
+        if problem := home_problem(home):
+            raise _home_failure(problem)
 
 
 def check_login(
@@ -1414,7 +1695,9 @@ def check_login(
     state = login_state(executable, environment, cwd, settings_path, cancel=cancel)
     if state != "google_ai_plan":
         reason = {
-            "signed_out": "Antigravity is not signed in. Run `agy login`.",
+            "signed_out": (
+                "Antigravity is not signed in for KnowQuarry. Run `knowquarry setup`."
+            ),
             "api_or_cloud": (
                 "Antigravity is configured for an API key, Google Cloud project, "
                 "or ADC rather than a personal Google AI plan."
@@ -1615,6 +1898,12 @@ def _answer(response: object) -> dict:
     return answer
 
 
+def valid_tool_list(tools: object) -> bool:
+    return isinstance(tools, list) and all(
+        isinstance(name, str) and name.strip() for name in tools
+    )
+
+
 def parse_stream(
     raw: bytes,
     expected_slug: str,
@@ -1625,7 +1914,7 @@ def parse_stream(
 
     Official `agy` headless docs nest each event's payload under the key named by
     `"event"`:
-    - `{"event": "init", "init": {"tools": [], "agent": ..., "model": ..., "permission_mode": ...}}`
+    - `{"event": "init", "init": {"tools": [...], "agent": ..., "model": ..., "permission_mode": ...}}`
     - `{"event": "step_update", "step_update": {"step_type": ..., ...}}`
     - `{"event": "result", "result": {"status": ..., "num_turns": ..., "response": ..., ...}}`
 
@@ -1633,8 +1922,9 @@ def parse_stream(
     contradictory permission modes (such as `"always-proceed"`), structured-output fields
     that were never asked for, listed MCP servers, hooks, or plugins, `tool_calls`,
     inconsistent conversation IDs, events following `result`, unknown events, unknown
-    step types, missing/non-first `init`, missing `init.tools`/`init.agent`/`init.model`,
-    or non-empty `init.tools` all fail closed.
+    step types, missing/non-first `init`, missing `init.agent`/`init.model`, or an
+    `init.tools` that isn't a list of names all fail closed. The names themselves are no
+    evidence: `agy` lists every tool it knows, whatever the model gets.
 
     The answer is the whole `result.response`: one JSON object from one finished
     `agent_response` step (see `_steps_problem` and `_answer`). It is never searched for,
@@ -1649,7 +1939,6 @@ def parse_stream(
     event_index = 0
     init_count = 0
     init_was_first = False
-    init_tools_exposed = False
     init_tools_invalid = False
     init_missing_identity = False
     init_mismatch: str | None = None
@@ -1745,10 +2034,8 @@ def parse_stream(
             if event_index == 0 and init_count == 0:
                 init_was_first = True
             init_count += 1
-            if "tools" not in payload or not isinstance(payload["tools"], list):
+            if not valid_tool_list(payload.get("tools")):
                 init_tools_invalid = True
-            elif len(payload["tools"]) > 0:
-                init_tools_exposed = True
             agent = payload.get("agent")
             if not isinstance(agent, str):
                 init_missing_identity = True
@@ -1839,15 +2126,10 @@ def parse_stream(
         }
 
     # Strict fail-closed precedence (even when exit_code == 0).
-    if init_tools_exposed:
-        raise failure(
-            ErrorCode.TOOL_USE_DETECTED,
-            "Antigravity exposed tools despite no-tool agent isolation; result rejected.",
-        )
     if init_tools_invalid:
         raise failure(
             ErrorCode.TOOL_USE_DETECTED,
-            "Antigravity did not report an explicit empty tools list in init; result rejected.",
+            "Antigravity did not report a valid list of tool names; result rejected.",
         )
     if tool_used:
         raise failure(
@@ -1922,7 +2204,7 @@ def parse_stream(
     if init_count != 1 or not init_was_first or init_missing_identity:
         raise failure(
             ErrorCode.PROVIDER_ERROR,
-            "Antigravity did not emit valid initialization evidence (exact agent, model, and empty tools list); result rejected.",
+            "Antigravity did not emit valid initialization evidence (exact agent and model); result rejected.",
         )
     if result_count != 1 or turns != 1:
         raise failure(
@@ -2078,8 +2360,8 @@ def run_task(
             "Install the official Antigravity CLI (`agy`) on PATH.",
         )
     stdin_bytes = _stream_input(prompt, payload)
-    with task_directory("knowquarry-antigravity-") as root:
-        environment = environment_for(executable, root)
+    with open_home() as home, task_directory("knowquarry-antigravity-") as root:
+        environment = environment_for(executable, root, home)
         work = root / "work"
         write_no_tool_agent(work)
         settings_path = _write_settings(root, work)
@@ -2106,18 +2388,31 @@ def run_task(
                 ErrorCode.RUNTIME_OUTDATED,
                 "Antigravity CLI executable changed during preflight. Nothing was sent.",
             )
-        raw = run_process(
-            LABEL,
-            options.argv(executable, settings_path, slug, timeout),
-            stdin_bytes,
-            timeout,
-            environment,
-            work,
-            b"",  # KnowQuarry holds no secret here. Account details are removed later.
-            record,
-            limit=STREAM_LIMIT,
-        )
-        parsed = parse_stream(raw, slug, options, record)
+        # The checks above ran `agy` too, so look again right before anything is sent.
+        if problem := home_problem(home):
+            raise _home_failure(problem)
+        install_hook(home)
+        try:
+            raw = run_process(
+                LABEL,
+                options.argv(executable, settings_path, slug, timeout),
+                stdin_bytes,
+                timeout,
+                environment,
+                work,
+                b"",  # KnowQuarry holds no secret here. Account details are removed later.
+                record,
+                limit=STREAM_LIMIT,
+            )
+            parsed = parse_stream(raw, slug, options, record)
+        except RuntimeFailure as exc:
+            # A tool attempt matters more than how the run then failed or timed out.
+            problem = hook_failure(home)
+            if problem and problem.code is ErrorCode.TOOL_USE_DETECTED:
+                raise problem from None
+            raise exc from None
+        if problem := hook_failure(home):
+            raise problem
         # Re-verify both binary fingerprint and reported version after execution to detect
         # silent self-updates between preflight and completion (XIA-120 L3).
         after_binary = _executable_fingerprint(executable)

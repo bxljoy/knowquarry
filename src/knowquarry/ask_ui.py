@@ -325,7 +325,7 @@ class AskScreen(FindEvidenceScreen):
                 message = "Canceled. No answer was kept."
             elif code == ErrorCode.BUSY:
                 message = (
-                    "Another analysis or batch is already running in this workspace. "
+                    "Another analysis or batch is already running. "
                     "Wait for it to finish. No answer was kept."
                 )
             else:

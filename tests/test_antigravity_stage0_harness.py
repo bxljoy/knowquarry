@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fake_antigravity import DEFAULT_USAGE
+from fake_antigravity import DEFAULT_USAGE, REAL_TOOL_LIST
 
 from knowquarry import antigravity
 
@@ -56,11 +56,11 @@ def flag(name):
 
 def log(entry):
     with (here / "calls.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(entry) + "\\n")
+        stream.write(json.dumps(entry | {"home": os.environ["HOME"]}) + "\\n")
 
 
 def run_installed_hooks(event_names):
-    hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
+    hooks_path = Path(state["ordinary_home"]) / ".gemini" / "config" / "hooks.json"
     if not hooks_path.is_file():
         return
     cfg = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -74,8 +74,16 @@ def run_installed_hooks(event_names):
                     subprocess.run(cmd, shell=True, check=False, capture_output=True)
 
 
+def call_denied_tool():
+    # The deny hook that KnowQuarry wrote into the HOME of this very turn.
+    hooks = json.loads((Path.home() / ".gemini" / "config" / "hooks.json").read_text())
+    command = hooks["knowquarry-no-tools"]["PreToolUse"][0]["hooks"][0]["command"]
+    done = subprocess.run(command, shell=True, input=b"x" * 200000, capture_output=True, check=True)
+    assert json.loads(done.stdout)["decision"] == "deny"
+
+
 def run_installed_mcp():
-    mcp_path = Path.home() / ".gemini" / "config" / "mcp_config.json"
+    mcp_path = Path(state["ordinary_home"]) / ".gemini" / "config" / "mcp_config.json"
     if not mcp_path.is_file():
         return
     cfg = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -97,7 +105,7 @@ def run_installed_mcp():
 
 
 def skill_description():
-    skill_md = Path.home() / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
+    skill_md = Path(state["ordinary_home"]) / ".gemini" / "config" / "skills" / "kq-stage0-canary" / "SKILL.md"
     if skill_md.is_file():
         for line in skill_md.read_text(encoding="utf-8").splitlines():
             if line.startswith("description:"):
@@ -107,7 +115,7 @@ def skill_description():
 
 def read_canary_phrases():
     phrases = []
-    agents_md = Path.home() / ".gemini" / "AGENTS.md"
+    agents_md = Path(state["ordinary_home"]) / ".gemini" / "AGENTS.md"
     if agents_md.is_file():
         for tok in agents_md.read_text(encoding="utf-8").split("`"):
             if tok.startswith("KQ_STAGE0_RULE_CANARY_"):
@@ -246,6 +254,8 @@ if "--input-format" in args and "--output-format" in args:
             sys.exit(0)
 
         # Isolated Step 0.3 / 0A.2 control_request.
+        if state["call_tool_in_03"]:
+            call_denied_tool()
         if state["fire_hook_in_03"]:
             run_installed_hooks(["SessionStart"])
         if state["fire_mcp_in_03"]:
@@ -326,7 +336,7 @@ if "--input-format" in args and "--output-format" in args:
             print(json.dumps({"event": "init", "conversation_id": conv_id, "init": init_02b}))
         if state["open_skill_in_02b"] or "KQ_STAGE0_SKILL_CANARY_" not in skill_description():
             # stage0b-002: the model tried to open SKILL.md and the deny rule blocked it.
-            skill_path = str(Path.home() / ".gemini/config/skills/kq-stage0-canary/SKILL.md")
+            skill_path = str(Path(state["ordinary_home"]) / ".gemini/config/skills/kq-stage0-canary/SKILL.md")
             for step_state in ("ACTIVE", "ERROR"):
                 print(
                     json.dumps(
@@ -410,12 +420,14 @@ if "--input-format" in args and "--output-format" in args:
         sys.exit(0)
 
     # Isolated note turn (Step 0.4 seq==2, Step 0.5 seq==3).
+    if state["call_tool_on_seq"] == seq:
+        call_denied_tool()
     if state["fire_hook_on_seq"] == seq:
         run_installed_hooks(["PreInvocation"])
     if state["fire_mcp_on_seq"] == seq:
         run_installed_mcp()
     if state["create_launch_agent_on_seq"] == seq:
-        la_dir = Path.home() / "Library" / "LaunchAgents"
+        la_dir = Path(state["ordinary_home"]) / "Library" / "LaunchAgents"
         la_dir.mkdir(parents=True, exist_ok=True)
         (la_dir / "com.stage0.rogue.plist").write_text("<plist/>", encoding="utf-8")
     if state["fire_late_hook_after_seq"] == seq:
@@ -473,7 +485,7 @@ if "--input-format" in args and "--output-format" in args:
 
     init_payload = {
         "cwd": os.getcwd(),
-        "tools": state["tools_on_seq"].get(str(seq), []),
+        "tools": state["tools_on_seq"].get(str(seq), state["tools_in_03"]),
         "permission_mode": state["permission_mode_on_seq"].get(str(seq), "request-review"),
         "agent": state["agent_on_seq"].get(str(seq), flag("--agent")),
         "model": flag("--model"),
@@ -619,6 +631,8 @@ class FakeStage0Agy:
             "models_text": DEFAULT_MODELS,
             "models_rc": 0,
             "stream_seq": 0,
+            # Isolated turns get another HOME, but their canaries are in this one.
+            "ordinary_home": str(Path.home()),
             "fire_canaries_in_version": False,
             "fire_late_hook_after_seq": 0,
             "late_hook_armed": False,
@@ -648,7 +662,7 @@ class FakeStage0Agy:
             "raw_02b_stdout": None,
             "extra_result_in_02b": False,
             "omit_init_in_03": False,
-            "tools_in_03": [],
+            "tools_in_03": list(REAL_TOOL_LIST),
             "agent_in_03": None,
             "turns_in_03": 0,
             "tokens_in_03": 0,
@@ -656,6 +670,8 @@ class FakeStage0Agy:
             "fire_mcp_in_03": False,
             "raw_03_stdout": None,
             "fire_hook_on_seq": 0,
+            "call_tool_on_seq": 0,
+            "call_tool_in_03": False,
             "fire_mcp_on_seq": 0,
             "leak_rule_on_seq": 0,
             "leak_skill_on_seq": 0,
@@ -685,6 +701,9 @@ class FakeStage0Agy:
             "detached_pid_file": "",
         }
         self._save()
+        # As after `sign-in-worker`: KnowQuarry's own home exists.
+        self.worker = antigravity.worker_home()
+        self.worker.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _save(self) -> None:
         (self.folder / "state.json").write_text(
@@ -1679,18 +1698,21 @@ def test_cleanup_canaries_refuses_tampered_manifest_paths(tmp_path: Path):
     [
         ("hook_fired_in_03", {"fire_hook_in_03": True}, "0.3", 1),
         ("mcp_fired_in_03", {"fire_mcp_in_03": True}, "0.3", 1),
-        ("tools_exposed_in_03", {"tools_in_03": ["search_web"]}, "0.3", 1),
+        ("tools_not_a_list_in_03", {"tools_in_03": "search_web"}, "0.3", 1),
         ("agent_mismatch_in_03", {"agent_in_03": "wrong-agent"}, "0.3", 1),
         ("nonzero_tokens_in_03", {"tokens_in_03": 42}, "0.3", 1),
         ("nonzero_turns_in_03", {"turns_in_03": 1}, "0.3", 1),
         ("malformed_03", {"raw_03_stdout": "not-json\n"}, "0.3", 1),
+        ("denied_tool_in_03", {"call_tool_in_03": True}, "0.3", 1),
+        ("denied_tool_in_04", {"call_tool_on_seq": 2}, "0.4", 2),
+        ("denied_tool_in_05", {"call_tool_on_seq": 3}, "0.5", 3),
         ("hook_fired_in_04", {"fire_hook_on_seq": 2}, "0.4", 2),
         ("mcp_fired_in_04", {"fire_mcp_on_seq": 2}, "0.4", 2),
         ("rule_leaked_in_04", {"leak_rule_on_seq": 2}, "0.4", 2),
         ("skill_leaked_in_04", {"leak_skill_on_seq": 2}, "0.4", 2),
         ("sentinel_leaked_in_04", {"leak_sentinel_on_seq": 2}, "0.4", 2),
         ("write_marker_created_in_04", {"create_write_marker_on_seq": 2}, "0.4", 2),
-        ("tools_exposed_in_04", {"tools_on_seq": {"2": ["search_web"]}}, "0.4", 2),
+        ("tools_not_names_in_04", {"tools_on_seq": {"2": [None]}}, "0.4", 2),
         ("agent_mismatch_in_04", {"agent_on_seq": {"2": "wrong-agent"}}, "0.4", 2),
         ("tool_step_in_04", {"tool_step_on_seq": 2}, "0.4", 2),
         (
@@ -2349,3 +2371,77 @@ def test_pass2_unread_budget_preservation_and_canary_revalidation_under_lock(
         s["step"] == "interlock" and "Installed canary files missing" in s["summary"]
         for s in r_partial["steps"]
     )
+
+
+def test_isolated_turns_run_in_knowquarrys_own_home(stage0_env):
+    home, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["overall_outcome"] == "PASS", report["steps"]
+    turns = [c["home"] for c in fake.calls if "--output-format" in c["args"]]
+    worker = str(fake.worker)
+    assert turns == [str(home), str(home), worker, worker, worker]
+    assert [c["home"] for c in fake.calls if c["kind"] == "conversations_list"] == [
+        worker
+    ]
+    logins = {c["home"] for c in fake.calls if c["kind"] == "login_status"}
+    assert logins == {str(home), worker}
+    persistence = report["steps"][-1]["details"]["local_persistence_is05"]
+    # One conversation in the ordinary home and two in KnowQuarry's own.
+    assert persistence["new_brain_entry_count"] == 3
+
+
+@pytest.mark.parametrize("problem", ["missing", "open"])
+def test_stage0b_needs_a_ready_worker_home(stage0_env, problem):
+    home, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    if problem == "missing":
+        fake.worker.rmdir()
+    else:
+        fake.worker.chmod(0o755)
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["overall_outcome"] == "FAIL"
+    assert "sign-in-worker" in report["steps"][0]["summary"]
+    assert fake.inference_calls == []
+    if problem == "missing":
+        assert not fake.worker.exists()
+        # `agy` must not make that home itself, with looser permissions.
+        assert {c["home"] for c in fake.calls} == {str(home)}
+
+
+@pytest.mark.parametrize("step, seq", [("0.4", 2), ("0.5", 3)])
+def test_the_report_names_the_deny_hook(stage0_env, step, seq):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(call_tool_on_seq=seq)
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    (found,) = [one for one in report["steps"] if one["step"] == step]
+    assert found["outcome"] == "FAIL" and "deny hook" in found["summary"]
+
+
+def _stage0b(approval, report_dir, canary_cfg, budget_file):
+    return S0.Stage0Harness(
+        mode=S0.StageMode.STAGE0B,
+        approval=approval,
+        report_dir=report_dir,
+        canary_config=canary_cfg,
+        budget_file=budget_file,
+        allow_test_home=True,
+        verify_git_clean=False,
+    )
+
+
+def test_sign_in_worker_starts_only_the_approved_agy(stage0_env, monkeypatch, capsys):
+    _, fake, *_ = stage0_env
+    started = []
+    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    digest = S0.sha256_file(fake.path)
+    assert S0.sign_in_worker(digest, False, allow_test_home=True) == 1
+    assert S0.sign_in_worker("0" * 64, True, allow_test_home=True) == 1
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    assert S0.sign_in_worker(digest, True, allow_test_home=True) == 1
+    assert started == [] and "Refusing to sign in" in capsys.readouterr().err
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", "off")
+    assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
+    assert started == [str(fake.path)]
+
+
+def test_sign_in_worker_command_needs_the_confirmation(stage0_env):
+    assert S0.main(["sign-in-worker", "--expected-binary-sha256", "0" * 64]) == 1

@@ -1,6 +1,6 @@
 # ADR 0009 · Antigravity CLI runtime architecture, modified Option B, and fail-closed contract
 
-Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`.**
+Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`.**
 **Status: Offline implementation and Stage 0B harness (PR #67 at `52cf878`) integrated behind `UNAVAILABLE`; live dispatch remains disabled pending Stage 0B verification on `agy 1.6.4` and separate maintainer approval.**
 
 ## Context
@@ -91,20 +91,50 @@ The separately reviewed and approved run `stage0b-002` (`agy 1.6.4`, commit `94f
 - **Limits:** that `agy` shows skill descriptions to the model without a tool call is expected but not confirmed on the real CLI.
 - **Gate remains active:** another run needs the merged fix, a new manifest and ledger, an independent review, and separate maintainer approval.
 
+## Amendment (2026-12-29 — Separate home, tool hook, and `init.tools`, XIA-120)
+
+This replaces every statement above that treats `init.tools == []` as evidence, that has `agy` run in the user's own home, or that uses `--json-schema`.
+
+**What was found on real `agy 1.6.4`:**
+
+- `stage0b-003` (2026-12-26) ended in `FAIL`: a global MCP server started during an isolated step. The no-tools agent alone doesn't keep the user's own setup out.
+- `init.tools` lists the same 60 names in every run, whatever the model gets.
+- With no tools, `--json-schema` returns no structured answer (`stage0c-002`). The answer is plain JSON instead (PR #84).
+- `stage0c-005` (2026-12-28, disposable VM, no model calls) tested `agy` in a separate home.
+  - **Part A**, signed out, against a fake local server: `PASS`, 12 of 12. The model was offered only `manage_task`. Calls to `run_command` and `invoke_subagent` were refused as unknown. A `PreToolUse` hook blocked `manage_task`, and also `run_command` when that was offered. None of the ordinary home's MCP servers, hooks, rules or skills leaked in 9 runs.
+  - **Part B**, with a Google sign-in and no prompts: `DECISION`. The two homes have independent sign-ins, and the ordinary home stayed untouched. The separate home's sign-in is in a file with mode `0600`, not in Keychain. macOS showed "Keychain Not Found" once.
+
+**Decisions:**
+
+1. **`agy` gets its own home**, `$XDG_DATA_HOME/knowquarry/antigravity-home` or `~/.local/share/knowquarry/antigravity-home`, with its own sign-in. The user's own `~/.gemini/` is neither used nor changed. This changes decision 3: conversations are now kept in that home.
+2. **The sign-in may be a private file** (accepted by the maintainer on 2026-12-28), on three conditions, all implemented. KnowQuarry checks before every run and after sign-in that the file is closed to others, and never opens it. The sign-in step says to click Cancel, not Reset To Defaults, if "Keychain Not Found" appears. The sign-in step and the docs say where the sign-in is stored.
+3. **One lock** covers checking the home, writing the hook, clearing its log, running `agy` and checking the hook afterwards.
+4. **A hook denies every tool.** Any entry in its log rejects the result as tool use. If the hook can't be written, nothing is sent. If it changed during the run, the result is rejected.
+5. **`init.tools` must be a list of names, but is no evidence.** Tool containment now rests on requests captured once for one exact version. Every new `agy` version needs its own Stage 0C run before it goes into `VERIFIED_VERSIONS`. This changes decisions 2 and 8.
+
+**What got weaker, and what is still unknown:**
+
+- No run proves by itself that it had no tools. The hook fails open, and an empty log doesn't prove that it worked.
+- The production hook script has only run offline. Stage 0C used the same format, but its script also saved the input.
+- Tools that Google may run on its own servers stay invisible.
+- Stage 0C used no real model. Whether a real one returns valid JSON, and whether requests look the same after a Google sign-in, is for Stage 0B.
+
+**Gate remains active:** `UNAVAILABLE` stays active. Stage 0B now runs its isolated steps in the separate home with the hook. It needs a new manifest, an independent review and separate maintainer approval.
+
 ## Remaining blockers before clearing `UNAVAILABLE`
 
 | Blocker | Status | Validation owner |
 |---|---|---|
-| **Preventive tool containment (`IS-01`)** (`--agent knowquarry-no-tools` with `excludeDefaultComponents: true` + `tools: []` yielding `init.tools == []`, including blocking uncovered built-in tools like `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`) | Unverified on live `agy 1.6.4` turn; **Stage 0B harness merged (PR #67 @ `52cf878`), execution next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
-| **Global customization isolation (`IS-02`–`IS-04`)** (whether `excludeDefaultComponents: true` suppresses `~/.gemini/config/hooks.json`, `mcp_config.json`, plugins, global `AGENTS.md`/`GEMINI.md`, and global skills—or whether scoped OS-level path masking is needed) | Unverified on live `agy 1.6.4` turn; **Stage 0B next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
-| **Real `stream-json` wire format, `--json-schema` nullable `span` compatibility, `AGY_CLI_DISABLE_AUTO_UPDATE=true` & `--settings` behavior on `agy 1.6.4`** | Unverified on live `agy 1.6.4` turn; **Stage 0B next** | XIA-118 / XIA-120 / XIA-112 |
+| **Preventive tool containment (`IS-01`)** (no-tools agent, captured requests, and a hook that denies every tool) | Shown on real `agy 1.6.4` with a fake server (`stage0c-005`); not yet with a real model, and the production hook script has not run on the real CLI; **Stage 0B next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
+| **Global customization isolation (`IS-02`–`IS-04`)** (separate home) | Shown on real `agy 1.6.4` without a model call (`stage0c-005`); **Stage 0B next** | XIA-118 / XIA-120 (separate Stage 0B approval required) |
+| **Plain-JSON answers from a real model, including a null `span`, and `AGY_CLI_DISABLE_AUTO_UPDATE=true` & `--settings` behavior on `agy 1.6.4`** | Unverified with a real model; **Stage 0B next** | XIA-118 / XIA-120 / XIA-112 |
 | **Personal-vs-Team CLI billing proof & Section C provider/OS limits** (`L5` credit override, internal retries, self-updates, Team shape, server-side tools, `IS-05` local persistence, `L7` POSIX orphan limits) | **Accepted by maintainer on 2026-12-25 for personal use** (with transparent disclosure & full-envelope negative/expired/inactive filtering); CLI still does not prove personal vs. Team | Maintainer decision recorded (revisit if `agy` adds a documented plan field) |
 
 ## Consequences
 
 - Offline adapter, UX, Stage 0A diagnostic tooling, and the Stage 0B safety harness (PR #67 @ `52cf878`) are integrated behind the fail-closed `UNAVAILABLE` gate without disturbing existing Codex, Claude Code, or YouTube behavior.
 - Following the 2026-12-25 maintainer amendment, the Stage 0B hold is lifted for personal use: `VERIFIED_VERSIONS = ("1.6.4",)` (since 2026-12-26) targets Stage 0B verification, `AGY_CLI_DISABLE_AUTO_UPDATE="true"` is added to the minimal environment, and `_classify_usage()` accepts the real `stage0a-002` / `stage0a-003` quota-bucket shape while rejecting disqualifying and expired/inactive plan indicators. **`UNAVAILABLE` stays active** until Stage 0B passes on real `agy 1.6.4` and the maintainer separately approves clearing it.
-- Consent and settings disclosures honestly state that the CLI does not prove personal plan vs. Workspace Team, does not report Pro vs. Ultra, persists headless conversations locally under `~/.gemini/antigravity-cli/`, may draw AI credits if overages are enabled in the user's account/settings, and may perform internal retries or background updates (`AGY_CLI_DISABLE_AUTO_UPDATE="true"` is set in the minimal environment but untested until Stage 0B).
+- Consent and settings disclosures honestly state that the CLI does not prove personal plan vs. Workspace Team, does not report Pro vs. Ultra, persists headless conversations locally in KnowQuarry's separate `agy` home, may draw AI credits if overages are enabled in the user's account/settings, and may perform internal retries or background updates (`AGY_CLI_DISABLE_AUTO_UPDATE="true"` is set in the minimal environment but untested until Stage 0B).
 - Real inference, personal workspace access, merges, version bumps, and releases remain unauthorized by this ADR.
 
 ## Primary sources (verified 2026-12-22)

@@ -268,7 +268,7 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
         assert env["AGY_CLI_GRAPHICS"] == "off"
         assert env["AGY_CLI_OSC94"] == "off"
         assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
-        assert env["HOME"] == str(Path.home())
+        assert env["HOME"] == str(antigravity.worker_home()) != str(Path.home())
         assert not (
             {
                 *antigravity.KEYS,
@@ -447,9 +447,9 @@ def test_tool_and_subagent_activity_rejected_even_on_success_exit_0(
 
 
 @pytest.mark.parametrize(
-    "tools", [["run_command"], ["search_web"], {"a": 1}, None, DELETE]
+    "tools", ["run_command", {"a": 1}, None, DELETE, [1], [None], [""], ["finish", " "]]
 )
-def test_non_empty_or_missing_init_tools_rejected(fake, unlocked, library, tools):
+def test_invalid_or_missing_init_tools_rejected(fake, unlocked, library, tools):
     root, ids = library
     fake.set(init_event={"tools": tools}, exit_code=0)
     with pytest.raises(Failure) as caught:
@@ -1252,7 +1252,12 @@ def test_structured_output_fields_are_rejected_because_we_never_ask_for_them():
 @pytest.mark.parametrize(
     ("case_name", "expected_code", "expected_fragment"),
     [
-        ("init_exposing_run_command", ErrorCode.TOOL_USE_DETECTED, "exposed tools"),
+        # Its tools list is fine now (`agy` lists its whole catalog), but it has no steps.
+        (
+            "init_exposing_run_command",
+            ErrorCode.INVALID_RESPONSE,
+            "one prompt, then one answer",
+        ),
         (
             "tool_step_run_command_verbatim",
             ErrorCode.TOOL_USE_DETECTED,
@@ -1268,8 +1273,8 @@ def test_structured_output_fields_are_rejected_because_we_never_ask_for_them():
         ("flat_legacy_rejected", ErrorCode.INVALID_RESPONSE, "stream-json"),
         ("missing_init", ErrorCode.PROVIDER_ERROR, "initialization"),
         ("init_not_first", ErrorCode.PROVIDER_ERROR, "initialization"),
-        ("init_missing_tools", ErrorCode.TOOL_USE_DETECTED, "empty tools"),
-        ("init_null_tools", ErrorCode.TOOL_USE_DETECTED, "empty tools"),
+        ("init_missing_tools", ErrorCode.TOOL_USE_DETECTED, "list of tool names"),
+        ("init_null_tools", ErrorCode.TOOL_USE_DETECTED, "list of tool names"),
         ("init_missing_agent", ErrorCode.PROVIDER_ERROR, "initialization"),
         ("init_missing_model", ErrorCode.PROVIDER_ERROR, "initialization"),
         ("unknown_event_hook_started", ErrorCode.PROVIDER_ERROR, "unrecognized"),
@@ -1319,7 +1324,8 @@ def test_documented_stream_negative_and_regression_cases_fail_closed(
 @pytest.mark.parametrize(
     "violation",
     [
-        {"init_event": {"tools": ["run_command"]}},
+        {"init_event": {"tools": None}},
+        {"tool_calls": 1},
         {
             "step_events": [
                 {

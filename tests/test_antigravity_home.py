@@ -1,0 +1,405 @@
+"""The separate home that KnowQuarry gives `agy`: its checks, lock, tool hook and sign-in.
+
+Offline, with the fake `agy` only. `tests/conftest.py` moves the home to a temporary folder.
+"""
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from fake_antigravity import REAL_TOOL_LIST, FakeAgy, on_path
+
+from knowquarry import antigravity
+from knowquarry.runtime import ErrorCode, RunDiagnostics, RuntimeFailure, Task
+
+OPTIONS = antigravity.Options("gemini-4-neon", "medium")
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["answer"],
+    "properties": {"answer": {"type": "string"}},
+}
+TASK = Task("Answer briefly.", SCHEMA, {"question": "What is BM25?"})
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    agy = FakeAgy(tmp_path / "agy-bin")
+    agy.set(answer={"answer": "A ranking function."})
+    monkeypatch.setenv("PATH", on_path(agy))
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    return agy
+
+
+def ask(timeout=20):
+    record = RunDiagnostics()
+    return antigravity.call(OPTIONS, TASK, timeout, record)
+
+
+def refused(code, *words):
+    with pytest.raises(RuntimeFailure) as caught:
+        ask()
+    assert caught.value.code is code, caught.value
+    for word in words:
+        assert word in str(caught.value)
+
+
+def put(home, name, text="x", mode=0o600):
+    path = home / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+# The place
+
+
+def test_home_is_private_data_and_never_the_users_own(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/is/ignored")
+    expected = tmp_path.resolve() / ".local/share/knowquarry/antigravity-home"
+    assert antigravity.worker_home() == expected
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert antigravity.worker_home() == expected
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    assert antigravity.worker_home().is_relative_to(tmp_path.resolve() / "data")
+
+
+def test_every_agy_start_of_a_run_uses_it(fake):
+    assert ask()["answer"] == "A ranking function."
+    assert len(fake.calls) > 3
+    assert {call["env"]["HOME"] for call in fake.calls} == {str(fake.home)}
+
+
+# The checks
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".gemini/GEMINI.md",
+        ".gemini/AGENTS.md",
+        ".gemini/config/mcp_config.json",
+        ".gemini/config/plugins/mine/plugin.json",
+        ".gemini/config/skills/mine/SKILL.md",
+        ".gemini/config/rules/mine.md",
+        ".agents/agents/mine/agent.md",
+    ],
+)
+def test_anything_that_agy_would_load_blocks_the_run(fake, name):
+    put(fake.home, name)
+    refused(ErrorCode.AUTH_MISMATCH, "is not empty", "Nothing was sent")
+    assert fake.calls == []
+    assert antigravity.detect()["login"] == "unsafe_home"
+    assert antigravity.model_catalog() == {}
+
+
+def test_what_real_agy_leaves_behind_is_fine(fake):
+    # `stage0c-004`: agy makes this folder itself. `stage0c-005`: the sign-in is 0600.
+    (fake.home / ".gemini/config/plugins").mkdir(parents=True)
+    put(fake.home, ".gemini/antigravity-cli/oauth-token")
+    put(fake.home, ".gemini/antigravity-cli/log.txt", mode=0o644)
+    assert ask()["answer"]
+    assert antigravity.detect()["login"] == "google_ai_plan"
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o620])
+def test_a_sign_in_file_that_others_can_open_blocks_the_run(fake, mode):
+    path = put(fake.home, ".gemini/antigravity-cli/oauth-token", "SECRET", mode)
+    refused(ErrorCode.AUTH_MISMATCH, "sign-in file")
+    assert fake.calls == []
+    path.chmod(0o600)
+    assert ask()["answer"]
+
+
+def test_a_linked_sign_in_file_blocks_the_run(fake, tmp_path):
+    real = put(tmp_path, "elsewhere")
+    (fake.home / ".gemini").mkdir()
+    (fake.home / ".gemini/token.json").symlink_to(real)
+    refused(ErrorCode.AUTH_MISMATCH, "link")
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o705, 0o755])
+def test_an_open_home_blocks_the_run(fake, mode):
+    fake.home.chmod(mode)
+    refused(ErrorCode.AUTH_MISMATCH, "only you can open")
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("name", ["", ".gemini", ".gemini/config"])
+def test_a_linked_folder_blocks_the_run(fake, tmp_path, name):
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    link = fake.home / name if name else fake.home
+    if not name:
+        link.rmdir()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    refused(ErrorCode.AUTH_MISMATCH)
+    assert fake.calls == [] and list(target.iterdir()) == []
+
+
+def test_a_change_during_the_preflight_blocks_the_request(fake, monkeypatch):
+    check = antigravity.check_login
+
+    def and_add_a_skill(*args, **kwargs):
+        check(*args, **kwargs)
+        put(fake.home, ".gemini/config/skills/late/SKILL.md")
+
+    monkeypatch.setattr(antigravity, "check_login", and_add_a_skill)
+    refused(ErrorCode.AUTH_MISMATCH, "Nothing was sent")
+    assert fake.sent == []
+
+
+def test_without_a_sign_in_nothing_is_made_or_sent(fake):
+    fake.home.rmdir()
+    refused(ErrorCode.AUTH_MISMATCH, "knowquarry setup", "Nothing was sent")
+    assert fake.calls == []
+    found = antigravity.detect()
+    assert (found["version"], found["login"]) == ("1.6.4", "signed_out")
+    assert antigravity.model_catalog() == {}
+    assert not fake.home.exists()
+    # Only the version was read, and in a home that is gone again.
+    (call,) = fake.calls
+    assert call["args"][-1] == "--version"
+    assert not Path(call["env"]["HOME"]).exists()
+
+
+def test_ai_credits_are_turned_off_and_other_settings_kept(fake):
+    path = put(
+        fake.home,
+        ".gemini/config/config.json",
+        '{"userSettings":{"useAiCredits":true,"theme":"dark"}}',
+    )
+    assert ask()["answer"]
+    assert json.loads(path.read_text()) == {
+        "userSettings": {"useAiCredits": False, "theme": "dark"}
+    }
+    other = fake.home / ".gemini/antigravity-cli/settings.json"
+    assert json.loads(other.read_text()) == {"useG1Credits": False}
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"userSettings": 1}'])
+def test_unreadable_credit_settings_block_the_run(fake, text):
+    path = put(fake.home, ".gemini/config/config.json", text)
+    refused(ErrorCode.AUTH_MISMATCH, "could not be read")
+    assert fake.calls == [] and path.read_text() == text
+
+
+# The lock
+
+
+def test_a_second_run_or_sign_in_is_refused(fake):
+    with antigravity.open_home():
+        refused(ErrorCode.BUSY, "Nothing was sent")
+        with pytest.raises(RuntimeFailure) as caught:
+            antigravity.sign_in()
+        assert caught.value.code is ErrorCode.BUSY
+        assert fake.calls == []
+    assert ask()["answer"]
+
+
+def test_the_lock_is_held_until_the_hook_log_is_read(fake, monkeypatch):
+    seen = []
+
+    def note(name):
+        real = getattr(antigravity, name)
+
+        def wrapped(*args, **kwargs):
+            with pytest.raises(RuntimeFailure) as caught, antigravity.open_home():
+                pass
+            seen.append((name, caught.value.code))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(antigravity, name, wrapped)
+
+    for name in ("install_hook", "run_process", "hook_failure"):
+        note(name)
+    assert ask()["answer"]
+    assert seen == [
+        (name, ErrorCode.BUSY)
+        for name in ("install_hook", "run_process", "hook_failure")
+    ]
+
+
+# The hook
+
+
+def run_hook(home, data):
+    hooks = json.loads((home / antigravity.HOOKS_FILE).read_text())
+    ((rule,),) = (group["PreToolUse"] for group in hooks.values())
+    assert rule["matcher"] == "*"
+    (hook,) = rule["hooks"]
+    return subprocess.run(
+        ["/bin/sh", "-c", hook["command"]],
+        input=data,
+        capture_output=True,
+        timeout=hook["timeout"],
+        check=False,
+    )
+
+
+def test_the_hook_reads_all_of_a_large_input(tmp_path):
+    """`subprocess.run` hides a broken pipe, so this writes to the hook directly."""
+    (tmp_path / ".gemini/config").mkdir(parents=True)
+    antigravity.install_hook(tmp_path)
+    with subprocess.Popen(
+        ["/bin/sh", str(tmp_path / antigravity.HOOK_SCRIPT)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as process:
+        process.stdin.write(b"x" * 300_000)
+        process.stdin.close()
+        assert json.loads(process.stdout.read())["decision"] == "deny"
+
+
+@pytest.mark.parametrize("size", [0, 10, 300_000])
+def test_the_hook_denies_and_keeps_nothing_of_its_input(tmp_path, size):
+    home = tmp_path / 'it\'s a "home" $HOME'
+    (home / ".gemini/config").mkdir(parents=True)
+    antigravity.install_hook(home)
+    assert antigravity.hook_failure(home) is None
+    done = run_hook(home, b"SECRET"[: size or 0] * max(1, size // 6))
+    assert done.returncode == 0 and done.stderr == b""
+    assert json.loads(done.stdout)["decision"] == "deny"
+    assert (home / antigravity.HOOK_LOG).read_text() == "tool call\n"
+    assert antigravity.hook_failure(home).code is ErrorCode.TOOL_USE_DETECTED
+    for path in home.rglob("*"):
+        assert path.is_dir() or b"SECRET" not in path.read_bytes()
+        assert path.is_dir() or stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_the_hook_still_denies_when_its_log_is_gone(tmp_path):
+    (tmp_path / ".gemini/config").mkdir(parents=True)
+    antigravity.install_hook(tmp_path)
+    log = tmp_path / antigravity.HOOK_LOG
+    log.unlink()
+    log.mkdir()
+    done = run_hook(tmp_path, b"x" * 200_000)
+    assert json.loads(done.stdout)["decision"] == "deny" and done.returncode == 0
+    assert antigravity.hook_failure(tmp_path).code is ErrorCode.TOOL_USE_DETECTED
+
+
+def test_the_real_tool_catalog_is_accepted_with_a_silent_hook(fake):
+    assert len(REAL_TOOL_LIST) == 60
+    assert ask()["answer"]
+    assert fake.sent[0]["hook_replies"] == []
+
+
+def test_a_denied_tool_rejects_an_otherwise_good_answer(fake):
+    fake.set(tool_calls=2)
+    refused(ErrorCode.TOOL_USE_DETECTED, "tried to use a tool")
+    replies = fake.sent[0]["hook_replies"]
+    assert [json.loads(out)["decision"] for _, out in replies] == ["deny", "deny"]
+    # The next run starts with an empty log.
+    fake.set(tool_calls=0)
+    assert ask()["answer"]
+
+
+@pytest.mark.parametrize(
+    "also", [{"raw_stdout": ""}, {"exit_code": 3}, {"exit_code": 0, "seconds": 30}]
+)
+def test_a_tool_attempt_wins_over_how_the_run_failed(fake, also):
+    fake.set(tool_calls=1, **also)
+    with pytest.raises(RuntimeFailure) as caught:
+        ask(timeout=3)
+    assert caught.value.code is ErrorCode.TOOL_USE_DETECTED
+
+
+@pytest.mark.parametrize("name", [antigravity.HOOKS_FILE, antigravity.HOOK_SCRIPT])
+@pytest.mark.parametrize("content", [None, "{}"])
+def test_a_changed_hook_rejects_the_answer(fake, name, content):
+    fake.set(break_hook=name, break_hook_with=content)
+    refused(ErrorCode.PROVIDER_ERROR, "changed during the run")
+
+
+def test_a_deleted_log_rejects_the_answer(fake):
+    fake.set(break_hook=antigravity.HOOK_LOG)
+    refused(ErrorCode.PROVIDER_ERROR, "changed during the run")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [antigravity.HOOKS_FILE, antigravity.HOOK_SCRIPT, antigravity.HOOK_LOG],
+)
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_a_hook_that_cannot_be_written_sends_nothing(fake, tmp_path, name, kind):
+    path = fake.home / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = put(tmp_path, "target", "untouched")
+    if kind == "folder":
+        path.mkdir()
+    else:
+        path.symlink_to(target)
+    refused(ErrorCode.AUTH_MISMATCH, "Nothing was sent")
+    assert fake.sent == [] and target.read_text() == "untouched"
+
+
+# The sign-in
+
+
+def signing_in(fake, monkeypatch, platform="darwin", after=lambda home: None):
+    started = []
+
+    def run(argv, *, env, cwd, check):
+        started.append((argv, env))
+        after(Path(env["HOME"]))
+
+    monkeypatch.setattr(antigravity.sys, "platform", platform)
+    monkeypatch.setattr(antigravity.subprocess, "run", run)
+    return started
+
+
+def test_sign_in_uses_the_private_home_and_explains_itself(fake, monkeypatch, capsys):
+    fake.home.rmdir()
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    old = os.umask(0)
+    try:
+        started = signing_in(fake, monkeypatch)
+        antigravity.sign_in()
+    finally:
+        os.umask(old)
+    ((argv, env),) = started
+    assert argv == [str(fake.path), "--no-server", "login"]
+    assert env["HOME"] == str(fake.home) and "GEMINI_API_KEY" not in env
+    assert stat.S_IMODE(fake.home.stat().st_mode) == 0o700
+    said = capsys.readouterr().out
+    assert str(fake.home) in said
+    assert "click Cancel, not Reset To Defaults" in said
+
+
+def test_keychain_advice_is_only_for_macos(fake, monkeypatch, capsys):
+    signing_in(fake, monkeypatch, platform="linux")
+    antigravity.sign_in()
+    assert "Keychain" not in capsys.readouterr().out
+
+
+def test_sign_in_reports_a_file_that_others_can_open(fake, monkeypatch):
+    signing_in(
+        fake,
+        monkeypatch,
+        after=lambda home: put(home, ".gemini/oauth-token", mode=0o644),
+    )
+    with pytest.raises(RuntimeFailure) as caught:
+        antigravity.sign_in()
+    assert "sign-in file" in str(caught.value)
+
+
+def test_the_gate_blocks_the_sign_in_too(fake, monkeypatch):
+    started = signing_in(fake, monkeypatch)
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", "off")
+    fake.home.rmdir()
+    with pytest.raises(RuntimeFailure):
+        antigravity.sign_in()
+    assert started == [] and not fake.home.exists()
+
+
+def test_sign_in_without_agy(fake, monkeypatch):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(RuntimeFailure) as caught:
+        antigravity.sign_in()
+    assert caught.value.code is ErrorCode.EXECUTABLE_MISSING

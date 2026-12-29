@@ -8,6 +8,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -32,7 +33,9 @@ from knowquarry import (
     evidence,
     runtime,
     services,
+    ui,
 )
+from knowquarry.archive import Failure
 from knowquarry.ask_ui import AnswerReader, AskScreen, ConfirmAsk
 from knowquarry.batch import Policy
 from knowquarry.batch_ui import ReviewBatch
@@ -347,7 +350,7 @@ def test_default_unavailable_gate_blocks_every_surface(bench, tmp_path):  # noqa
     engine = engines.ENGINES["antigravity"]
     assert engine.unavailable and "ADR 0009" in engine.unavailable
     assert engine.sign_in_command == ("agy", "login")
-    assert engine.sign_in_button == "Sign in with Google (agy login)"
+    assert engine.sign_in_button == "Sign in with Google (for KnowQuarry)"
 
     # blocked / detect / environment_checks never call subprocesses while gated.
     blocked = engines.detect("antigravity")
@@ -473,7 +476,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
             (
                 "isn't installed",
                 "https://antigravity.google/docs/install/?tab=cli",
-                "agy login",
+                "knowquarry setup",
             ),
         ),
         (
@@ -494,7 +497,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "signed_out",
             },
             False,
-            ("isn't signed in", "agy login"),
+            ("isn't signed in for KnowQuarry", "knowquarry setup"),
         ),
         (
             {
@@ -507,7 +510,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
             (
                 "API key",
                 "Google Cloud",
-                "agy login --status",
+                "knowquarry setup",
                 "never uses API or cloud billing",
             ),
         ),
@@ -519,7 +522,17 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "other_plan",
             },
             False,
-            ("eligible personal Google AI plan", "agy usage", "agy login"),
+            ("eligible personal Google AI plan", "knowquarry setup"),
+        ),
+        (
+            {
+                "installed": True,
+                "version": "1.6.4",
+                "supported": True,
+                "login": "unsafe_home",
+            },
+            False,
+            ("isn't safe to use", "docs/ANTIGRAVITY_ADAPTER.md"),
         ),
         (
             {
@@ -529,7 +542,7 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
                 "login": "unknown",
             },
             False,
-            ("Couldn't confirm", "agy login --status", "agy usage"),
+            ("Couldn't confirm", "knowquarry setup"),
         ),
         (
             {
@@ -791,7 +804,10 @@ def test_setup_explicit_agy_login_sign_in_flow(tmp_path, monkeypatch):
         await pilot.pause()
         assert "isn't signed in" in text(app, "#engine-status")
         button = app.screen.query_one("#sign-in", Button)
-        assert button.display and str(button.label) == "Sign in with Google (agy login)"
+        assert (
+            button.display
+            and str(button.label) == "Sign in with Google (for KnowQuarry)"
+        )
         button.press()
         await settled(app, pilot)
         assert pressed(app) == "antigravity" and not button.display
@@ -1409,3 +1425,29 @@ def test_library_personal_tags_with_antigravity_engine_selection(
     asyncio.run(drive(app_unlocked, check_unlocked, size=(90, 34)))
     assert bench.calls == []
     assert adapter.analyze_calls == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_sign_in_button_uses_knowquarrys_own_home(monkeypatch, fails):
+    """Never a plain `agy login`, which would sign in the user's own home."""
+    seen = []
+
+    class App:
+        @contextmanager
+        def suspend(self):
+            seen.append("suspended")
+            yield
+            seen.append("back")
+
+        def notify(self, message, **_):
+            seen.append(message)
+
+    def own_sign_in():
+        seen.append("own sign-in")
+        if fails:
+            raise Failure("not safe")
+
+    monkeypatch.setattr(antigravity, "sign_in", own_sign_in)
+    monkeypatch.setattr(ui.subprocess, "run", lambda *a, **k: seen.append("plain"))
+    ui.sign_in(App(), "antigravity")
+    assert seen == ["suspended", "own sign-in", "not safe" if fails else "back"]

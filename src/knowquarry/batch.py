@@ -111,7 +111,7 @@ REASONS = {
     ErrorCode.AUTH_MISMATCH: "The provider sign-in could not be confirmed. Check it in Settings.",
     ErrorCode.AUTH_REJECTED: "The provider refused the sign-in, API key or permissions.",
     ErrorCode.RUNTIME_OUTDATED: "The provider's command-line tool is too old or its version could not be read. Update it.",
-    ErrorCode.BUSY: "Another analysis is running in this workspace.",
+    ErrorCode.BUSY: "Another analysis is already running.",
     ErrorCode.START_FAILED: "The provider's command-line tool could not start.",
     ErrorCode.QUOTA_EXHAUSTED: "The provider reported a usage or rate limit.",
     ErrorCode.TIMEOUT: "The provider did not finish in time.",
