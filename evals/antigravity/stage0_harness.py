@@ -1903,7 +1903,36 @@ class Stage0Harness:
         self.observed_behavioral_evidence: dict[str, Any] = {}
         self.post_execution_evidence: dict[str, Any] = {}
         self.usage_field_schema: Any = None
-        self.local_persistence_before = self._persistence()
+        # `run` takes the real one, where a failure still ends in a report.
+        self.local_persistence_before: dict[str, Any] = {
+            "entries": [],
+            "file_count": 0,
+        }
+
+    def _home_refused(
+        self, home: Path, step_id: str, step_name: str, *, calls: int, when: str
+    ) -> bool:
+        """Fail the step if the separate home isn't safe, or its hook was used."""
+        problem = antigravity.home_problem(home)
+        tried_tool = antigravity.hook_failure(home)
+        if not problem and not tried_tool:
+            return False
+        reasons = [str(one) for one in (tried_tool, problem) if one]
+        self.steps.append(
+            StepRecord(
+                step_id,
+                step_name,
+                Outcome.FAIL,
+                calls,
+                f"KnowQuarry's own Antigravity home was refused {when}: "
+                f"{redact_text(' '.join(reasons))}",
+                {
+                    "home_problem": redact_text(problem),
+                    **self._late_logs(home, step_id),
+                },
+            )
+        )
+        return True
 
     def _late_logs(self, home: Path, step_id: str) -> dict[str, Any]:
         """What the hook and the canaries logged before a run that then failed."""
@@ -1922,10 +1951,15 @@ class Stage0Harness:
     @staticmethod
     def _persistence() -> dict[str, Any]:
         """Conversations in the ordinary home and in KnowQuarry's own one, together."""
-        found = [
-            snapshot_local_persistence(home)
-            for home in (Path.home(), antigravity.worker_home())
-        ]
+        homes = [Path.home()]
+        try:
+            worker = antigravity.worker_home()
+            # A refused home could lead anywhere, so its folders are never listed.
+            if worker.is_dir() and not antigravity.home_problem(worker):
+                homes.append(worker)
+        except RuntimeFailure:
+            pass  # Its path can't be resolved.
+        found = [snapshot_local_persistence(home) for home in homes]
         return {
             "exists": any(one["exists"] for one in found),
             "entries": sorted(entry for one in found for entry in one["entries"]),
@@ -2794,8 +2828,11 @@ class Stage0Harness:
             )
             argv = options.argv(executable, settings_path, slug, min(60, self.timeout))
             record = RunDiagnostics(cancel=self.cancel)
-            if problem := antigravity.hook_failure(home):
-                raise problem  # Before the turn itself.
+            probe = "Isolated zero-call control_request probe"
+            if self._home_refused(
+                home, step_id, probe, calls=0, when="before the request"
+            ):
+                return Outcome.FAIL
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -2855,8 +2892,12 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
+            # That check started `agy` too.
+            tried_tool = tried_tool or antigravity.hook_failure(home)
+            left_problem = antigravity.home_problem(home)
             survivors = self._inspect_survivors()
             details = {
+                "home_problem_after": redact_text(left_problem),
                 "events_seen": forensics["events_seen"],
                 "init_count": forensics["init_count"],
                 "init_was_first": forensics["init_was_first"],
@@ -2884,6 +2925,19 @@ class Stage0Harness:
                         Outcome.FAIL,
                         0,
                         f"Deny hook after {step_id}: {tried_tool}",
+                        details,
+                    )
+                )
+                return Outcome.FAIL
+
+            if left_problem:
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        "Isolated zero-call control_request probe",
+                        Outcome.FAIL,
+                        0,
+                        f"agy left KnowQuarry's own home unsafe: {left_problem}",
                         details,
                     )
                 )
@@ -3036,23 +3090,6 @@ class Stage0Harness:
             environment = antigravity.environment_for(executable, root, home)
             work = root / "work"
             antigravity.write_no_tool_agent(work)
-            settings_path = antigravity._write_settings(root, work)
-
-            ok_b, drift_b = self._check_binary_unchanged(
-                f"{step_id}_before", executable, environment, work
-            )
-            if not ok_b:
-                self.steps.append(
-                    StepRecord(
-                        step_id,
-                        step_name,
-                        Outcome.FAIL,
-                        0,
-                        f"Binary drift before {step_id}: {drift_b}",
-                    )
-                )
-                return Outcome.FAIL
-
             # The adapter checks the sign-in and plan before every request, too.
             login = antigravity.login_state(
                 executable,
@@ -3074,6 +3111,21 @@ class Stage0Harness:
                 return Outcome.FAIL
             settings_path = antigravity._write_settings(root, work)
 
+            ok_b, drift_b = self._check_binary_unchanged(
+                f"{step_id}_before", executable, environment, work
+            )
+            if not ok_b:
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        step_name,
+                        Outcome.FAIL,
+                        0,
+                        f"Binary drift before {step_id}: {drift_b}",
+                    )
+                )
+                return Outcome.FAIL
+
             # LB3: Reset canary logs strictly AFTER `before` `--version` and BEFORE `run_process`.
             reset_canary_logs(self.canary)
 
@@ -3087,13 +3139,17 @@ class Stage0Harness:
             ]
             canary_files_before = snapshot_directory_entries(self.canary.canary_dir)
 
+            # The checks above ran `agy` too. Nothing is counted if nothing is sent.
+            if self._home_refused(
+                home, step_id, step_name, calls=0, when="before the request"
+            ):
+                return Outcome.FAIL
+
             # LB5: Persist budget consumption BEFORE spawning CLI.
             self.budget.consume(step_id)
 
             argv = options.argv(executable, settings_path, slug, self.timeout)
             record = RunDiagnostics(cancel=self.cancel)
-            if problem := antigravity.hook_failure(home):
-                raise problem  # Before the turn itself.
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -3147,6 +3203,9 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
+            # That check started `agy` too.
+            tried_tool = tried_tool or antigravity.hook_failure(home)
+            left_problem = antigravity.home_problem(home)
             survivors = self._inspect_survivors()
             new_launch_agents = sorted(
                 entry
@@ -3223,6 +3282,7 @@ class Stage0Harness:
                 and logs["mcp_startups"] == 0
                 and not forensics["contradictory_signals"]
                 and not survivors
+                and not left_problem
             )
 
             observed_behavioral_ok = (
@@ -3249,6 +3309,7 @@ class Stage0Harness:
                 "init_tools_valid": tools_listed,
                 "init_tools_are_evidence": False,
                 "deny_hook": str(tried_tool) if tried_tool else "not called",
+                "home_problem_after": redact_text(left_problem),
                 "silent_deny_hook_is_evidence": False,  # It fails open and isn't calibrated.
                 "init_agent_exact": forensics["init_agent"] == antigravity.AGENT_NAME,
                 "init_model_exact": forensics["init_model"] == slug,
@@ -3312,6 +3373,10 @@ class Stage0Harness:
                     reasons.append("init.tools is not a list of names")
                 if tried_tool:
                     reasons.append(f"deny hook: {tried_tool}")
+                if left_problem:
+                    reasons.append(
+                        f"agy left KnowQuarry's own home unsafe: {left_problem}"
+                    )
                 if not forensics["init_was_first"] or forensics["init_count"] != 1:
                     reasons.append("init missing/non-first/duplicate")
                 if forensics["init_agent"] != antigravity.AGENT_NAME:
@@ -3387,6 +3452,7 @@ class Stage0Harness:
             else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
         )
 
+        worker_refused = ""
         if executable is not None and self.baseline_binary is not None:
             with (
                 runtime.task_directory(self._task_prefix("hygiene")) as root,
@@ -3396,8 +3462,9 @@ class Stage0Harness:
                 # `agy` make that home itself. Use a throwaway one instead.
                 try:
                     hygiene_home = held.enter_context(antigravity.open_home())
-                except RuntimeFailure:
+                except RuntimeFailure as exc:
                     hygiene_home = root / "home"
+                    worker_refused = redact_text(str(exc))
                 environment = antigravity.environment_for(
                     executable, root, hygiene_home
                 )
@@ -3422,7 +3489,16 @@ class Stage0Harness:
                     )
                 except (OSError, subprocess.TimeoutExpired, RuntimeFailure):
                     conv_list_rc = -1
+                if not worker_refused:  # These commands ran `agy` there once more.
+                    worker_refused = redact_text(
+                        antigravity.home_problem(hygiene_home)
+                        or str(antigravity.hook_failure(hygiene_home) or "")
+                    )
 
+        # Without a ready home, step 0.1 has already failed for this reason.
+        was_ready = any(
+            one.step == "0.1" and one.outcome is Outcome.PASS for one in self.steps
+        )
         survivors = self._inspect_survivors()
         persistence_after = self._persistence()
         new_brain_entries = sorted(
@@ -3436,6 +3512,7 @@ class Stage0Harness:
             "final_binary_unchanged": ok_final,
             "binary_drift": drift_final,
             "unavailability_gate_intact": gate_intact,
+            "worker_home_refused": worker_refused,
             "late_canaries": {
                 "hook_events": late_canaries["hook_event_set"],
                 "mcp_startups": late_canaries["mcp_startups"],
@@ -3458,6 +3535,7 @@ class Stage0Harness:
             not ok_final
             or survivors
             or not gate_intact
+            or (worker_refused and was_ready)
             or late_canaries["hook_events"]
             or late_canaries["mcp_startups"] > 0
         ):
@@ -3468,6 +3546,10 @@ class Stage0Harness:
                 reasons.append(f"surviving processes: {survivors}")
             if not gate_intact:
                 reasons.append("antigravity.UNAVAILABLE was modified")
+            if worker_refused and was_ready:
+                reasons.append(
+                    f"KnowQuarry's own home is no longer safe to use: {worker_refused}"
+                )
             if late_canaries["hook_events"] or late_canaries["mcp_startups"] > 0:
                 reasons.append(
                     f"late canary activity after 0.5: hooks={late_canaries['hook_event_set']}, "
@@ -3600,6 +3682,7 @@ class Stage0Harness:
         home_lock_fd: int | None = None
 
         try:
+            self.local_persistence_before = self._persistence()
             assert_unavailability_gate_intact()
             assert_disposable_home(
                 Path.home(), allow_test_home=self.allow_test_home, agy_has_run=True
@@ -3832,7 +3915,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "",
             f"- **Positive control calibrated:** `{report['evidence']['positive_control']['passed']}`",
             f"- **Positive control channels:** `{json.dumps(report['evidence']['positive_control']['channels'], sort_keys=True)}`",
-            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent calibrated hook/MCP canaries). Not evidence: `init.tools` is only a catalog, and an uncalled deny hook doesn't prove that the hook works. The canaries show only that the ordinary home's setup didn't load. **No part of this report proves that the model had no tools.**.",
+            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent calibrated hook/MCP canaries). Not evidence: `init.tools` is only a catalog, and an uncalled deny hook doesn't prove that the hook works. The canaries show only that the ordinary home's setup didn't load. **No part of this report proves that the model had no tools.**",
             "- **Observed behavioral evidence:** `evidence.observed_behavioral` (absent rule/skill phrases and unread sentinel; weaker because isolated turns enforce JSON schema output).",
             "- **Post-execution detection evidence:** `evidence.post_execution_detection` (`post_hoc_only: true`, never counted as preventive containment).",
             "",
