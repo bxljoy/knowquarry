@@ -144,6 +144,9 @@ if state["misbehave"] and str(Path.home()) != state["ordinary_home"]:
         agents = Path.home() / "Library" / "LaunchAgents"
         if what == "call_tool":
             call_denied_tool()
+        elif what == "update_itself":
+            with (here / "agy").open("a") as stream:
+                stream.write("\\n# updated\\n")
         elif what == "fire_hook":
             run_installed_hooks(["SessionStart"])
         elif what == "start_mcp":
@@ -2987,3 +2990,71 @@ def test_an_ordinary_computer_is_never_listed(stage0_env, monkeypatch):
     assert report["overall_outcome"] == "FAIL" and listed == []
     details = _step(report, "0.6")["details"]["local_persistence_is05"]
     assert details["measured"] is False
+
+
+@pytest.mark.parametrize(
+    "word, turns, step",
+    [("--version", 1, "0.3"), ("--version", 2, "0.4"), ("conversations", 3, "0.6")],
+)
+def test_an_update_during_a_command_is_found_before_the_next_start(
+    stage0_env, word, turns, step
+):
+    fake = stage0_env[1]
+    fake.set(misbehave=[word, turns, "update_itself"])
+    report = _run(stage0_env).run()
+    assert _step(report, step)["outcome"] == "FAIL"
+    assert "binary SHA-256 changed" in _step(report, step)["summary"]
+    last = _step(report, "0.6")
+    assert last["outcome"] == "FAIL"
+    assert last["details"]["final_binary_unchanged"] is False
+    # Nothing was started after the update.
+    assert word in fake.calls[-1]["args"]
+
+
+def test_an_update_during_the_cleanup_version_check_stops_cleanup(
+    stage0_env, monkeypatch
+):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    turns = harness._execute_stage0b
+
+    def then_update(*args):
+        turns(*args)
+        fake.set(stream_seq=3, misbehave=["--version", 3, "update_itself"])
+
+    monkeypatch.setattr(harness, "_execute_stage0b", then_update)
+    report = harness.run()
+    last = _step(report, "0.6")
+    assert last["outcome"] == "FAIL"
+    assert "during its version check" in last["details"]["binary_drift"]
+    assert not any(one["kind"] == "conversations_list" for one in fake.calls)
+
+
+def test_a_tool_call_while_waiting_for_the_lock_is_not_erased(stage0_env, monkeypatch):
+    fake = stage0_env[1]
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+    harness = _run(stage0_env)
+    opens = harness._open_home
+    held_by_test = contextlib.ExitStack()
+
+    def while_another_window_checks(held, step_id, step_name):
+        if step_id == "0.4":
+            entered = threading.Event()
+
+            def check():
+                with antigravity.open_home():
+                    entered.set()
+                    time.sleep(0.5)
+                    (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+
+            thread = threading.Thread(target=check)
+            thread.start()
+            held_by_test.callback(thread.join)
+            assert entered.wait(20)
+        return opens(held, step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", while_another_window_checks)
+    with held_by_test:
+        report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "tried to use a tool" in _step(report, "0.4")["summary"]

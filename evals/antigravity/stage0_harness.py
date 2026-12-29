@@ -1973,14 +1973,14 @@ class Stage0Harness:
             return None
 
     def _enter_home(self, held: contextlib.ExitStack, *, cancel=None) -> Path:
-        # Opening the home empties the hook's log, so look for a late tool call first.
-        if self.worker_was_ready:
-            worker = antigravity.worker_home()
-            if tried_tool := antigravity.hook_failure(worker):
-                raise tried_tool
-        # As the adapter does, wait for a short check by another KnowQuarry window.
+        # As the adapter does, wait for a short check by another KnowQuarry window. Once
+        # step 0.1 has passed, also look for a late tool call from an earlier step.
         return held.enter_context(
-            antigravity.open_home(wait=antigravity.HOME_WAIT, cancel=cancel)
+            antigravity.open_home(
+                wait=antigravity.HOME_WAIT,
+                cancel=cancel,
+                check_hook=self.worker_was_ready,
+            )
         )
 
     def _canaries(self, label: str) -> dict[str, Any]:
@@ -2094,14 +2094,16 @@ class Stage0Harness:
         canary_dir = self.canary.canary_dir if self.canary is not None else None
         return self.process_inspector(self.run_tag, canary_dir)
 
-    def _replaced(self, label: str, executable: str) -> str | None:
+    def _replaced(
+        self, label: str, executable: str, expected: BinaryFingerprint | None = None
+    ) -> str | None:
         """Why this file must not even be started. It is only read, never run."""
         found = antigravity._executable_fingerprint(executable)
         if found is None:
             digest, reason = None, "binary unreadable/missing"
         else:
             digest = found[1]
-            baseline = self.baseline_binary
+            baseline = expected or self.baseline_binary
             approved = self.approval.expected_binary_sha256
             if baseline is not None and digest != baseline.binary_sha256:
                 reason = "binary SHA-256 changed"
@@ -2162,6 +2164,9 @@ class Stage0Harness:
                 "is_script_launcher": current.is_script_launcher,
             }
         )
+        # `agy` could have updated itself while it reported its version.
+        if self._replaced(f"{label}_recheck", executable, current):
+            return False, "binary SHA-256 changed during its version check"
         if self.baseline_binary is None:
             self.baseline_binary = current
             if (
@@ -3672,6 +3677,10 @@ class Stage0Harness:
                     )
                 except (OSError, subprocess.TimeoutExpired, RuntimeFailure):
                     conv_list_rc = -1
+                if ok_final and (
+                    replaced := self._replaced(f"{step_id}_end", executable)
+                ):
+                    ok_final, drift_final = False, replaced
                 if not worker_refused:  # These commands ran `agy` there once more.
                     worker_refused = redact_text(
                         unsafe_home(hygiene_home)

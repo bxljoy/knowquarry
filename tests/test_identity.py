@@ -92,7 +92,7 @@ CONTRACTS = {
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "af691bc2fe45166be8e280464e68a7cdbce3352a799e029db0f58b85accfac45",
+    "antigravity/1": "b7cbd7c8f27a1b9e7d9a069713be71879de1c60e4d31ce694501fae65b91786b",
 }
 
 
@@ -131,6 +131,7 @@ def contract(adapter):
             inspect.getsource(adapter.home_problem),
             adapter.CUSTOMIZATIONS,
             inspect.getsource(adapter._turn_credits_off),
+            inspect.getsource(adapter.credits_problem),
             adapter.CREDIT_SETTINGS,
             inspect.getsource(adapter.open_home),
             inspect.getsource(adapter._hook_files),

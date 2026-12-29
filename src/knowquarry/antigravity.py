@@ -1018,10 +1018,13 @@ def _home_lock(folder: Path, wait: float, cancel) -> Iterator[None]:
 
 
 @contextmanager
-def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator[Path]:
+def open_home(
+    *, create: bool = False, wait: float = 0, cancel=None, check_hook: bool = False
+) -> Iterator[Path]:
     """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
 
     The lock must cover writing the hook, running `agy` and reading the hook's log.
+    `check_hook` refuses a home whose hook was called or changed since it was last opened.
     """
     home = worker_home()
     if not create and not os.path.lexists(home):
@@ -1038,6 +1041,9 @@ def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator
                 home.mkdir(mode=0o700)
             if problem := home_problem(home):
                 raise _home_failure(problem)
+            # Only under the lock, because installing the hook empties its log.
+            if check_hook and (problem := hook_failure(home)):
+                raise problem
             _turn_credits_off(home)
             # Also replaces any hooks file that was there, before `agy` can load it.
             install_hook(home)

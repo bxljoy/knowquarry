@@ -84,7 +84,7 @@ A **problem in KnowQuarry's own home** is any of these. If it is found before a 
 - `agy` turned paid credits on or left their settings unreadable. Loose permissions on that file alone are repaired, not a `FAIL`.
 - A hook or the MCP server of the ordinary home ran during any command in KnowQuarry's own home, not only during a request.
 
-A changed `agy` file is never started, not even for its version. A call that is canceled before it is sent isn't counted.
+A changed `agy` file is never started, not even for its version. If a cancellation is seen in the check right before a call is counted, the call is neither counted nor sent. One that arrives later can still count a call that was never sent: counting too many is safer than too few.
 
 ---
 
