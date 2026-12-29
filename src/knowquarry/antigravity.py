@@ -956,8 +956,8 @@ def home_problem(home: Path) -> str:
 def credits_problem(home: Path) -> str:
     """Whether `agy` turned credits on or broke their settings, or "". Changes nothing.
 
-    A missing setting or loose permissions are no problem: `open_home` repairs both, and
-    every request also turns credits off in its own settings.
+    A missing or `null` setting or loose permissions are no problem: `open_home` repairs
+    them, and every request also turns credits off in its own settings.
     """
     for name, keys in CREDIT_SETTINGS:
         path = home / name
@@ -968,8 +968,9 @@ def credits_problem(home: Path) -> str:
                 return f"{name} is not a regular file."
             inner = _loads_strict(path.read_bytes())
             for key in keys[:-1]:
-                inner = inner.get(key, {})
-            if inner.get(keys[-1], False) is not False:
+                inner = {} if inner.get(key) is None else inner[key]
+            setting = inner.get(keys[-1])
+            if setting is not None and setting is not False:
                 return f"{name} turns paid credits on."
         except (OSError, ValueError, AttributeError, TypeError, RecursionError):
             return f"{name} could not be read."
@@ -987,7 +988,9 @@ def _turn_credits_off(home: Path) -> None:
             settings = _loads_strict(path.read_bytes()) if path.exists() else {}
             inner = settings
             for key in keys[:-1]:
-                inner = inner.setdefault(key, {})
+                if inner.get(key) is None:
+                    inner[key] = {}
+                inner = inner[key]
             unchanged = (
                 inner.get(keys[-1]) is False
                 and _is_private(path, stat.S_ISREG)
@@ -1017,15 +1020,35 @@ def _home_lock(folder: Path, wait: float, cancel) -> Iterator[None]:
         yield
 
 
+def ready_home(home: Path, *, recheck: bool = False) -> None:
+    """Check this home and reset its credit settings and hook. Only while it is locked.
+
+    `recheck` refuses a home if, since the last call, its hook was called or changed, or
+    paid credits were turned on.
+    """
+    try:
+        if problem := home_problem(home):
+            raise _home_failure(problem)
+        # Before the lines below, which reset what this looks at.
+        if recheck:
+            if tried_tool := hook_failure(home):
+                raise tried_tool
+            if problem := credits_problem(home):
+                raise _home_failure(problem)
+        _turn_credits_off(home)
+        # Also replaces any hooks file that was there, before `agy` can load it.
+        install_hook(home)
+    except RuntimeFailure:
+        raise
+    except (Failure, OSError):
+        raise _home_failure("it could not be opened.") from None
+
+
 @contextmanager
-def open_home(
-    *, create: bool = False, wait: float = 0, cancel=None, recheck: bool = False
-) -> Iterator[Path]:
+def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator[Path]:
     """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
 
     The lock must cover writing the hook, running `agy` and reading the hook's log.
-    `recheck` refuses a home if, since it was last opened, its hook was called or changed,
-    or paid credits were turned on.
     """
     home = worker_home()
     if not create and not os.path.lexists(home):
@@ -1040,17 +1063,7 @@ def open_home(
         with _home_lock(home.parent, wait, cancel):
             if create and not os.path.lexists(home):
                 home.mkdir(mode=0o700)
-            if problem := home_problem(home):
-                raise _home_failure(problem)
-            # Under the lock and before the lines below, which reset what this looks at.
-            if recheck:
-                if tried_tool := hook_failure(home):
-                    raise tried_tool
-                if problem := credits_problem(home):
-                    raise _home_failure(problem)
-            _turn_credits_off(home)
-            # Also replaces any hooks file that was there, before `agy` can load it.
-            install_hook(home)
+            ready_home(home)
             ready = True
             yield home
     except RuntimeFailure:
@@ -2546,15 +2559,12 @@ def run_task(
             raise problem
         # Re-verify both binary fingerprint and reported version after execution to detect
         # silent self-updates between preflight and completion (XIA-120 L3).
-        after_binary = _executable_fingerprint(executable)
-        version_after = _version_string(
-            executable, environment, work, cancel=record.cancel
-        )
+        # A changed file is not started again, and the version check could change it too.
         if (
-            after_binary is None
-            or after_binary != before_binary
-            or not supported(version_after)
-            or version_after != version_before
+            _executable_fingerprint(executable) != before_binary
+            or _version_string(executable, environment, work, cancel=record.cancel)
+            != version_before
+            or _executable_fingerprint(executable) != before_binary
         ):
             raise failure(
                 ErrorCode.PROVIDER_ERROR,

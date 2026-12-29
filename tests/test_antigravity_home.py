@@ -787,7 +787,9 @@ def test_credits_that_are_turned_on_during_the_checks_send_nothing(fake, monkeyp
         ('{"userSettings": {"useAiCredits": false}}', ""),
         (CREDITS_ON[1], "turns paid credits on"),
         ('{"userSettings": {"useAiCredits": "yes"}}', "turns paid credits on"),
-        ('{"userSettings": {"useAiCredits": null}}', "turns paid credits on"),
+        ('{"userSettings": {"useAiCredits": 0}}', "turns paid credits on"),
+        ('{"userSettings": {"useAiCredits": null}}', ""),
+        ('{"userSettings": null}', ""),
         ('{"userSettings": []}', "could not be read"),
         ("[]", "could not be read"),
         ("not json", "could not be read"),
@@ -817,3 +819,43 @@ def test_the_name_of_a_link_is_never_shown(fake):
     (fake.home / "private-name").symlink_to("/")
     problem = antigravity.home_problem(fake.home)
     assert "link to somewhere else" in problem and "private-name" not in problem
+
+
+@pytest.mark.parametrize(
+    "text", ['{"userSettings": {"useAiCredits": null}}', '{"userSettings": null}']
+)
+def test_an_unset_credit_setting_is_turned_off(fake, text):
+    put(fake.home, CREDITS_ON[0], text)
+    with antigravity.open_home() as home:
+        settings = json.loads((home / CREDITS_ON[0]).read_text())
+    assert settings["userSettings"]["useAiCredits"] is False
+
+
+@pytest.mark.parametrize("change_after", ["the answer", "the version check"])
+def test_an_agy_that_changes_at_the_end_is_noticed_and_not_started(
+    fake, monkeypatch, change_after
+):
+    real_run, real_version = antigravity.run_process, antigravity._version_string
+    checks = []
+
+    def change():
+        with fake.path.open("a") as stream:
+            stream.write("\n# changed\n")
+
+    def run(*args, **kwargs):
+        answer = real_run(*args, **kwargs)
+        if change_after == "the answer":
+            change()
+        return answer
+
+    def version(*args, **kwargs):
+        found = real_version(*args, **kwargs)
+        checks.append(found)
+        if change_after == "the version check" and len(checks) == 2:
+            change()
+        return found
+
+    monkeypatch.setattr(antigravity, "run_process", run)
+    monkeypatch.setattr(antigravity, "_version_string", version)
+    refused(ErrorCode.PROVIDER_ERROR, "changed during execution")
+    assert len(checks) == (1 if change_after == "the answer" else 2)

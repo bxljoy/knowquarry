@@ -13,7 +13,7 @@
       "language": "en",
       "caption_type": "manual",
       "profile": "ai-engineering",
-      "title": "Read-Through Cache Lease Tokens",
+      "title": "Read-Through Cache Leases",
       "required_concepts": [
         "concurrent read-miss and database update race causing stale cache fill",
         "monotonic lease token issued on miss and invalidated on delete",
