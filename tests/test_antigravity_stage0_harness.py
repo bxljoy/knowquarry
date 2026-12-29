@@ -2693,3 +2693,32 @@ def test_old_conversations_are_not_reported_as_new_after_an_early_stop(stage0_en
     report = harness.run()
     found = report["steps"][-1]["details"]["local_persistence_is05"]
     assert found["brain_entries_before"] == 1 and found["new_brain_entry_ids"] == []
+
+
+@pytest.mark.parametrize("problem", ["open to others", "locked"])
+@pytest.mark.parametrize("before, sent", [("0.3", 1), ("0.4", 1), ("0.5", 2)])
+def test_a_worker_home_that_is_refused_between_steps_fails_the_next_step(
+    stage0_env, monkeypatch, before, sent, problem
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
+    opens = harness._open_home
+    with contextlib.ExitStack() as other:
+
+        def break_it_first(held, step_id, step_name):
+            if step_id == before:
+                if problem == "locked":
+                    other.enter_context(antigravity.open_home())
+                else:
+                    fake.worker.chmod(0o755)
+            return opens(held, step_id, step_name)
+
+        monkeypatch.setattr(harness, "_open_home", break_it_first)
+        report = harness.run()
+    steps = {one["step"]: one for one in report["steps"]}
+    assert report["overall_outcome"] == "FAIL" and "unexpected_error" not in steps
+    assert steps[before]["outcome"] == "FAIL"
+    assert "refused before the request" in steps[before]["summary"]
+    assert steps[before]["details"]["home_problem"]
+    assert len(fake.inference_calls) == sent
+    assert report["invocation_budget"]["application_cli_invocations_used"] == sent

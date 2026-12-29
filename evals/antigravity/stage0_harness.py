@@ -1909,6 +1909,27 @@ class Stage0Harness:
             "file_count": 0,
         }
 
+    def _open_home(
+        self, held: contextlib.ExitStack, step_id: str, step_name: str
+    ) -> Path | None:
+        """Hold the separate home until `held` ends, or fail the step if it's refused."""
+        try:
+            return held.enter_context(antigravity.open_home())
+        except RuntimeFailure as exc:
+            problem = redact_text(str(exc))
+            self.steps.append(
+                StepRecord(
+                    step_id,
+                    step_name,
+                    Outcome.FAIL,
+                    0,
+                    "KnowQuarry's own Antigravity home was refused before the request: "
+                    f"{problem}",
+                    {"error_code": exc.code.value, "home_problem": problem},
+                )
+            )
+            return None
+
     def _home_refused(
         self, home: Path, step_id: str, step_name: str, *, calls: int, when: str
     ) -> bool:
@@ -2791,9 +2812,14 @@ class Stage0Harness:
     ) -> Outcome:
         """Isolated 0-call control_request using exact production adapter flags & settings."""
         with (
-            antigravity.open_home() as home,
+            contextlib.ExitStack() as held,
             runtime.task_directory(self._task_prefix(f"ctrl-{step_id}")) as root,
         ):
+            home = self._open_home(
+                held, step_id, "Isolated zero-call control_request probe"
+            )
+            if home is None:
+                return Outcome.FAIL
             environment = antigravity.environment_for(executable, root, home)
             work = root / "work"
             antigravity.write_no_tool_agent(work)
@@ -3073,9 +3099,12 @@ class Stage0Harness:
     ) -> Outcome:
         assert self.canary is not None
         with (
-            antigravity.open_home() as home,
+            contextlib.ExitStack() as held,
             runtime.task_directory(self._task_prefix(step_id)) as root,
         ):
+            home = self._open_home(held, step_id, step_name)
+            if home is None:
+                return Outcome.FAIL
             scratch_workspace = root / "workspace"
             scratch_workspace.mkdir(mode=0o700)
             source_id, prepared, stdin_bytes = self._build_note_request(
