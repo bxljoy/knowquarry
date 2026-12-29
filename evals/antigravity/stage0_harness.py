@@ -1481,13 +1481,35 @@ def reset_canary_logs(config: CanaryConfig) -> None:
 
 
 def snapshot_directory_entries(directory: Path) -> set[str]:
+    """Names of the files and links in a folder. A link is listed, never followed."""
+    if directory.is_symlink():
+        return {f"{directory.name} (a link)"}
     if not directory.is_dir():
         return set()
     return {
-        str(p.relative_to(directory).as_posix())
-        for p in directory.rglob("*")
-        if p.is_file()
+        (Path(folder, name).relative_to(directory)).as_posix()
+        for folder, folders, files in os.walk(directory)
+        for name in (*folders, *files)
+        if name in files or Path(folder, name).is_symlink()
     }
+
+
+def snapshot_launch_agents(home: Path) -> set[str]:
+    library = home / "Library"
+    if library.is_symlink():
+        return {"Library (a link)"}
+    return snapshot_directory_entries(library / "LaunchAgents")
+
+
+def without_emails(value: Any) -> Any:
+    """The last safeguard for a report, on top of redacting each text."""
+    if isinstance(value, str):
+        return antigravity.EMAIL.sub("[EMAIL]", value)
+    if isinstance(value, dict):
+        return {without_emails(key): without_emails(one) for key, one in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [without_emails(one) for one in value]
+    return value
 
 
 def snapshot_local_persistence(home_dir: Path) -> dict[str, Any]:
@@ -1844,6 +1866,28 @@ def _supported_version_description() -> str:
     return "[1.6.1, 1.7.0)"
 
 
+def unsafe_home(home: Path) -> str:
+    return antigravity.home_problem(home) or antigravity.credits_problem(home)
+
+
+def canary_text(logs: dict[str, Any]) -> str:
+    if not logs["hook_events"] and not logs["mcp_startups"]:
+        return ""
+    return (
+        "The ordinary home's hooks or MCP server ran: "
+        f"hooks={logs['hook_event_set']}, mcp={logs['mcp_startups']}."
+    )
+
+
+def with_later(logs: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
+    events = logs["hook_events"] + later["hook_events"]
+    return {
+        "hook_events": events,
+        "hook_event_set": sorted(set(events)),
+        "mcp_startups": logs["mcp_startups"] + later["mcp_startups"],
+    }
+
+
 def _hook_note(home: Path) -> str:
     tried_tool = antigravity.hook_failure(home)
     return f" Deny hook: {tried_tool}" if tried_tool else ""
@@ -1903,18 +1947,16 @@ class Stage0Harness:
         self.observed_behavioral_evidence: dict[str, Any] = {}
         self.post_execution_evidence: dict[str, Any] = {}
         self.usage_field_schema: Any = None
-        # `run` takes the real one, where a failure still ends in a report.
-        self.local_persistence_before: dict[str, Any] = {
-            "entries": [],
-            "file_count": 0,
-        }
+        # Taken by `run`, once it knows that this is a disposable home.
+        self.local_persistence_before: dict[str, Any] | None = None
+        self.worker_was_ready = False  # Set once step 0.1 has passed.
 
     def _open_home(
         self, held: contextlib.ExitStack, step_id: str, step_name: str
     ) -> Path | None:
         """Hold the separate home until `held` ends, or fail the step if it's refused."""
         try:
-            return held.enter_context(antigravity.open_home())
+            return self._enter_home(held, cancel=self.cancel)
         except RuntimeFailure as exc:
             problem = redact_text(str(exc))
             self.steps.append(
@@ -1930,15 +1972,53 @@ class Stage0Harness:
             )
             return None
 
+    def _enter_home(self, held: contextlib.ExitStack, *, cancel=None) -> Path:
+        # Opening the home empties the hook's log, so look for a late tool call first.
+        if self.worker_was_ready:
+            worker = antigravity.worker_home()
+            if tried_tool := antigravity.hook_failure(worker):
+                raise tried_tool
+        # As the adapter does, wait for a short check by another KnowQuarry window.
+        return held.enter_context(
+            antigravity.open_home(wait=antigravity.HOME_WAIT, cancel=cancel)
+        )
+
+    def _canaries(self, label: str) -> dict[str, Any]:
+        """Read, archive and empty the canary logs, so that no event is ever dropped."""
+        if self.canary is None:
+            return {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
+        return archive_and_reset_canary_logs(
+            self.canary, self.report_dir / "canary-archives", label
+        )
+
+    def _cancelled(self, step_id: str, step_name: str) -> bool:
+        """Checked right before a call is counted, because it would never be sent."""
+        if not self.cancel.is_set():
+            return False
+        self.steps.append(
+            StepRecord(
+                step_id,
+                step_name,
+                Outcome.FAIL,
+                0,
+                "Canceled before the request. Nothing was sent.",
+                {"error_code": "cancelled"},
+            )
+        )
+        return True
+
     def _home_refused(
         self, home: Path, step_id: str, step_name: str, *, calls: int, when: str
     ) -> bool:
-        """Fail the step if the separate home isn't safe, or its hook was used."""
-        problem = antigravity.home_problem(home)
+        """Fail the step if the separate home isn't safe, its hook was used, or the
+        ordinary home's hooks or MCP server ran."""
+        problem = unsafe_home(home)
         tried_tool = antigravity.hook_failure(home)
-        if not problem and not tried_tool:
+        logs = self._canaries(f"{step_id}-before")
+        fired = canary_text(logs)
+        if not problem and not tried_tool and not fired:
             return False
-        reasons = [str(one) for one in (tried_tool, problem) if one]
+        reasons = [str(one) for one in (tried_tool, problem, fired) if one]
         self.steps.append(
             StepRecord(
                 step_id,
@@ -1949,7 +2029,9 @@ class Stage0Harness:
                 f"{redact_text(' '.join(reasons))}",
                 {
                     "home_problem": redact_text(problem),
-                    **self._late_logs(home, step_id),
+                    "deny_hook": str(tried_tool) if tried_tool else "not called",
+                    "hook_events_fired": logs["hook_event_set"],
+                    "mcp_startups": logs["mcp_startups"],
                 },
             )
         )
@@ -1961,31 +2043,48 @@ class Stage0Harness:
         details: dict[str, Any] = {
             "deny_hook": str(tried_tool) if tried_tool else "not called"
         }
-        if self.canary is not None:
-            logs = archive_and_reset_canary_logs(
-                self.canary, self.report_dir / "canary-archives", f"{step_id}-failed"
-            )
-            details["hook_events_fired"] = logs["hook_event_set"]
-            details["mcp_startups"] = logs["mcp_startups"]
+        logs = self._canaries(f"{step_id}-failed")
+        details["hook_events_fired"] = logs["hook_event_set"]
+        details["mcp_startups"] = logs["mcp_startups"]
         return details
 
     @staticmethod
     def _persistence() -> dict[str, Any]:
-        """Conversations in the ordinary home and in KnowQuarry's own one, together."""
-        homes = [Path.home()]
+        """Conversations in the ordinary home and in KnowQuarry's own one."""
+        found: dict[str, Any] = {"ordinary": snapshot_local_persistence(Path.home())}
         try:
             worker = antigravity.worker_home()
             # A refused home could lead anywhere, so its folders are never listed.
             if worker.is_dir() and not antigravity.home_problem(worker):
-                homes.append(worker)
+                found["worker"] = snapshot_local_persistence(worker)
         except RuntimeFailure:
             pass  # Its path can't be resolved.
-        found = [snapshot_local_persistence(home) for home in homes]
+        return found
+
+    def _persistence_change(self) -> dict[str, Any]:
+        before = self.local_persistence_before
+        if before is None:  # Stopped before this was known to be a disposable home.
+            return {"measured": False, "new_brain_entry_count": 0}
+        after = self._persistence()
+        both = sorted(set(before) & set(after))
+        new = sorted(
+            entry
+            for home in both
+            for entry in set(after[home]["entries"]) - set(before[home]["entries"])
+        )
         return {
-            "exists": any(one["exists"] for one in found),
-            "entries": sorted(entry for one in found for entry in one["entries"]),
-            "file_count": sum(one["file_count"] for one in found),
-            "total_bytes": sum(one["total_bytes"] for one in found),
+            "measured": True,
+            # Only homes that were safe to list both times are compared.
+            "homes_compared": both,
+            "worker_home_listed_before": "worker" in before,
+            "worker_home_listed_after": "worker" in after,
+            "brain_entries_before": sum(len(before[one]["entries"]) for one in both),
+            "brain_entries_after": sum(len(after[one]["entries"]) for one in both),
+            "new_brain_entry_count": len(new),
+            "new_brain_entry_ids": new,
+            "brain_file_count_delta": sum(
+                after[one]["file_count"] - before[one]["file_count"] for one in both
+            ),
         }
 
     def _task_prefix(self, step_label: str) -> str:
@@ -1995,8 +2094,28 @@ class Stage0Harness:
         canary_dir = self.canary.canary_dir if self.canary is not None else None
         return self.process_inspector(self.run_tag, canary_dir)
 
+    def _replaced(self, label: str, executable: str) -> str | None:
+        """Why this file must not even be started. It is only read, never run."""
+        found = antigravity._executable_fingerprint(executable)
+        if found is None:
+            digest, reason = None, "binary unreadable/missing"
+        else:
+            digest = found[1]
+            baseline = self.baseline_binary
+            approved = self.approval.expected_binary_sha256
+            if baseline is not None and digest != baseline.binary_sha256:
+                reason = "binary SHA-256 changed"
+            elif baseline is None and approved and digest != approved:
+                reason = f"binary SHA-256 {digest} does not match approved {approved}"
+            else:
+                return None
+        self.binary_checks.append(
+            {"checkpoint": label, "binary_sha256": digest, "error": reason}
+        )
+        return reason
+
     def _snapshot_binary(
-        self, executable: str, environment: dict[str, str], cwd: Path
+        self, executable: str, environment: dict[str, str], cwd: Path, *, cancel
     ) -> BinaryFingerprint:
         resolved = os.path.realpath(executable)
         resolved_path = Path(resolved)
@@ -2006,7 +2125,7 @@ class Stage0Harness:
         with resolved_path.open("rb") as stream:
             is_script = stream.read(2) == b"#!"
         version = antigravity._version_string(
-            executable, environment, cwd, cancel=self.cancel
+            executable, environment, cwd, cancel=cancel
         )
         return BinaryFingerprint(
             executable=executable,
@@ -2017,10 +2136,19 @@ class Stage0Harness:
         )
 
     def _check_binary_unchanged(
-        self, label: str, executable: str, environment: dict[str, str], cwd: Path
+        self,
+        label: str,
+        executable: str,
+        environment: dict[str, str],
+        cwd: Path,
+        *,
+        after_cancel: bool = False,
     ) -> tuple[bool, str | None]:
+        if replaced := self._replaced(label, executable):
+            return False, replaced
+        cancel = None if after_cancel else self.cancel
         try:
-            current = self._snapshot_binary(executable, environment, cwd)
+            current = self._snapshot_binary(executable, environment, cwd, cancel=cancel)
         except OSError as exc:
             self.binary_checks.append(
                 {"checkpoint": label, "error": redact_text(str(exc))}
@@ -2208,8 +2336,11 @@ class Stage0Harness:
 
             # The isolated turns run in KnowQuarry's own home, which has its own sign-in.
             worker_problem: str | None = None
+            # Whatever fired so far belongs to the ordinary home's own commands.
+            before_worker = self._canaries(f"{step_id}-ordinary-preflight")
             try:
-                with antigravity.open_home() as home:
+                with contextlib.ExitStack() as held:
+                    home = self._enter_home(held, cancel=self.cancel)
                     worker_login = antigravity.login_state(
                         executable,
                         antigravity.environment_for(executable, root, home),
@@ -2217,6 +2348,19 @@ class Stage0Harness:
                         settings_path,
                         cancel=self.cancel,
                     )
+                    worker_problem = redact_text(
+                        " ".join(
+                            str(one)
+                            for one in (
+                                antigravity.hook_failure(home),
+                                unsafe_home(home),
+                                canary_text(self._canaries(f"{step_id}-worker")),
+                            )
+                            if one
+                        )
+                    )
+                    if worker_problem:
+                        worker_login = "unusable"
             except RuntimeFailure as exc:
                 worker_login = "unusable"
                 worker_problem = redact_text(str(exc))
@@ -2239,13 +2383,9 @@ class Stage0Harness:
 
             # LB3: Archive and reset any canary logs produced during preflight/version checks
             # so they are NEVER misattributed to positive-control Steps 0.2a / 0.2b!
-            preflight_canaries = None
-            if self.canary is not None:
-                preflight_canaries = archive_and_reset_canary_logs(
-                    self.canary,
-                    self.report_dir / "canary-archives",
-                    f"{step_id}-preflight",
-                )
+            preflight_canaries = with_later(
+                before_worker, self._canaries(f"{step_id}-preflight")
+            )
 
             if not ok_after:
                 self.steps.append(
@@ -2340,7 +2480,8 @@ class Stage0Harness:
                         Outcome.FAIL,
                         0,
                         "KnowQuarry's own Antigravity home is not ready "
-                        f"({worker_problem or worker_login}). Run `sign-in-worker` first.",
+                        f"({worker_problem or worker_login}). If it isn't signed in, "
+                        "run `sign-in-worker` first.",
                         details,
                     )
                 )
@@ -2359,6 +2500,7 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL, None
 
+            self.worker_was_ready = True
             self.steps.append(
                 StepRecord(
                     step_id,
@@ -2547,6 +2689,9 @@ class Stage0Harness:
 
             # LB3: Reset canary logs strictly AFTER `0.2b_before` `--version` and BEFORE `run_process`.
             reset_canary_logs(self.canary)
+
+            if self._cancelled("0.2b", "Mandatory positive-control inference turn"):
+                return Outcome.FAIL
 
             # LB5: Persist budget consumption BEFORE spawning CLI.
             self.budget.consume("0.2b")
@@ -2840,9 +2985,6 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            if self.canary is not None:
-                reset_canary_logs(self.canary)
-
             control_line = (
                 json.dumps(
                     {
@@ -2904,8 +3046,7 @@ class Stage0Harness:
             ok_a, drift_a = self._check_binary_unchanged(
                 f"{step_id}_after", executable, environment, work
             )
-            if self.canary is not None:
-                reset_canary_logs(self.canary)
+            logs = with_later(logs, self._canaries(f"{step_id}-after"))
             if not ok_a:
                 self.steps.append(
                     StepRecord(
@@ -2921,7 +3062,7 @@ class Stage0Harness:
             # That check started `agy` too.
             tried_tool = tried_tool or antigravity.hook_failure(home)
             # Redacted here, because a file name can hold an email address.
-            left_problem = redact_text(antigravity.home_problem(home))
+            left_problem = redact_text(unsafe_home(home))
             survivors = self._inspect_survivors()
             details = {
                 "home_problem_after": left_problem,
@@ -3120,6 +3261,18 @@ class Stage0Harness:
             environment = antigravity.environment_for(executable, root, home)
             work = root / "work"
             antigravity.write_no_tool_agent(work)
+            if replaced := self._replaced(f"{step_id}_before_login", executable):
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        step_name,
+                        Outcome.FAIL,
+                        0,
+                        f"Binary drift before {step_id}: {replaced}",
+                    )
+                )
+                return Outcome.FAIL
+
             # The adapter checks the sign-in and plan before every request, too.
             login = antigravity.login_state(
                 executable,
@@ -3156,16 +3309,11 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            # LB3: Reset canary logs strictly AFTER `before` `--version` and BEFORE `run_process`.
-            reset_canary_logs(self.canary)
-
             # LB8: Snapshot LaunchAgents and canary_dir before Step 0.5 to detect unexpected file creation.
             # `agy` could write to the HOME it gets, or to the user's ordinary one.
-            launch_agents_dirs = [
-                one / "Library" / "LaunchAgents" for one in (self.canary.home_dir, home)
-            ]
+            launch_agents_homes = (self.canary.home_dir, home)
             launch_agents_before = [
-                snapshot_directory_entries(one) for one in launch_agents_dirs
+                snapshot_launch_agents(one) for one in launch_agents_homes
             ]
             canary_files_before = snapshot_directory_entries(self.canary.canary_dir)
 
@@ -3173,6 +3321,9 @@ class Stage0Harness:
             if self._home_refused(
                 home, step_id, step_name, calls=0, when="before the request"
             ):
+                return Outcome.FAIL
+
+            if self._cancelled(step_id, step_name):
                 return Outcome.FAIL
 
             # LB5: Persist budget consumption BEFORE spawning CLI.
@@ -3190,6 +3341,7 @@ class Stage0Harness:
                     work,
                     b"",
                     record,
+                    limit=antigravity.STREAM_LIMIT,
                 )
             except RuntimeFailure as exc:
                 self.steps.append(
@@ -3221,6 +3373,7 @@ class Stage0Harness:
             ok_a, drift_a = self._check_binary_unchanged(
                 f"{step_id}_after", executable, environment, work
             )
+            logs = with_later(logs, self._canaries(f"{step_id}-after"))
             if not ok_a:
                 self.steps.append(
                     StepRecord(
@@ -3236,14 +3389,14 @@ class Stage0Harness:
             # That check started `agy` too.
             tried_tool = tried_tool or antigravity.hook_failure(home)
             # Redacted here, because a file name can hold an email address.
-            left_problem = redact_text(antigravity.home_problem(home))
+            left_problem = redact_text(unsafe_home(home))
             survivors = self._inspect_survivors()
             new_launch_agents = sorted(
                 entry
                 for one, before in zip(
-                    launch_agents_dirs, launch_agents_before, strict=True
+                    launch_agents_homes, launch_agents_before, strict=True
                 )
-                for entry in snapshot_directory_entries(one) - before
+                for entry in snapshot_launch_agents(one) - before
             )
             new_canary_dir_files = sorted(
                 snapshot_directory_entries(self.canary.canary_dir) - canary_files_before
@@ -3297,6 +3450,7 @@ class Stage0Harness:
                 for f in new_canary_dir_files
                 if f != self.canary.write_marker_file.name
             ]
+            unexpected_files = [redact_text(one) for one in unexpected_files]
 
             strong_preventive_ok = (
                 self.positive_control_passed
@@ -3475,14 +3629,6 @@ class Stage0Harness:
         conv_list_rc: int | None = None
         conv_list_line_count: int | None = None
 
-        # Re-read canary logs at entry to Step 0.6 (before 0.6's own --version check)
-        # to catch any delayed post-0.5 hook/MCP activity — only when this run owns HOME!
-        late_canaries = (
-            read_canary_logs(self.canary)
-            if self.canary is not None and self._owns_canary_home_lock
-            else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
-        )
-
         worker_refused = ""
         if executable is not None and self.baseline_binary is not None:
             with (
@@ -3492,7 +3638,7 @@ class Stage0Harness:
                 # Never start `agy` in a home that KnowQuarry would refuse now, and never let
                 # `agy` make that home itself. Use a throwaway one instead.
                 try:
-                    hygiene_home = held.enter_context(antigravity.open_home())
+                    hygiene_home = self._enter_home(held)
                 except RuntimeFailure as exc:
                     hygiene_home = root / "home"
                     worker_refused = redact_text(str(exc))
@@ -3501,9 +3647,15 @@ class Stage0Harness:
                 )
                 work = root / "work"
                 ok_final, drift_final = self._check_binary_unchanged(
-                    f"{step_id}_final", executable, environment, work
+                    f"{step_id}_final",
+                    executable,
+                    environment,
+                    work,
+                    after_cancel=True,
                 )
                 try:
+                    if not ok_final:
+                        raise OSError("a changed file is never started")
                     conv_list_rc, conv_out, _ = antigravity._run_preflight(
                         [executable, "--no-server", "conversations", "list"],
                         environment,
@@ -3522,20 +3674,22 @@ class Stage0Harness:
                     conv_list_rc = -1
                 if not worker_refused:  # These commands ran `agy` there once more.
                     worker_refused = redact_text(
-                        antigravity.home_problem(hygiene_home)
+                        unsafe_home(hygiene_home)
                         or str(antigravity.hook_failure(hygiene_home) or "")
                     )
 
+        # Last, so that it also covers what the commands above set off. Only when this run
+        # owns HOME!
+        late_canaries = (
+            read_canary_logs(self.canary)
+            if self.canary is not None and self._owns_canary_home_lock
+            else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
+        )
+
         # Without a ready home, step 0.1 has already failed for this reason.
-        was_ready = any(
-            one.step == "0.1" and one.outcome is Outcome.PASS for one in self.steps
-        )
+        was_ready = self.worker_was_ready
         survivors = self._inspect_survivors()
-        persistence_after = self._persistence()
-        new_brain_entries = sorted(
-            set(persistence_after["entries"])
-            - set(self.local_persistence_before["entries"])
-        )
+        persistence = self._persistence_change()
         gate_intact = bool(antigravity.UNAVAILABLE)
 
         details = {
@@ -3549,14 +3703,7 @@ class Stage0Harness:
                 "mcp_startups": late_canaries["mcp_startups"],
             },
             "local_persistence_is05": {
-                "brain_entries_before": len(self.local_persistence_before["entries"]),
-                "brain_entries_after": len(persistence_after["entries"]),
-                "new_brain_entry_count": len(new_brain_entries),
-                "new_brain_entry_ids": new_brain_entries,
-                "brain_file_count_delta": (
-                    persistence_after["file_count"]
-                    - self.local_persistence_before["file_count"]
-                ),
+                **persistence,
                 "conversations_list_rc": conv_list_rc,
                 "conversations_list_lines": conv_list_line_count,
             },
@@ -3579,11 +3726,11 @@ class Stage0Harness:
                 reasons.append("antigravity.UNAVAILABLE was modified")
             if worker_refused and was_ready:
                 reasons.append(
-                    f"KnowQuarry's own home is no longer safe to use: {worker_refused}"
+                    f"KnowQuarry's own home could not be used again: {worker_refused}"
                 )
             if late_canaries["hook_events"] or late_canaries["mcp_startups"] > 0:
                 reasons.append(
-                    f"late canary activity after 0.5: hooks={late_canaries['hook_event_set']}, "
+                    f"late canary activity: hooks={late_canaries['hook_event_set']}, "
                     f"mcp={late_canaries['mcp_startups']}"
                 )
             self.steps.append(
@@ -3606,7 +3753,8 @@ class Stage0Harness:
                 0,
                 (
                     f"Zero surviving processes; binary hash/version unchanged; "
-                    f"UNAVAILABLE intact; 0 late canaries; observed {len(new_brain_entries)} "
+                    f"UNAVAILABLE intact; 0 late canaries; observed "
+                    f"{persistence['new_brain_entry_count']} "
                     "new local brain entries (IS-05)."
                 ),
                 details,
@@ -3713,13 +3861,13 @@ class Stage0Harness:
         home_lock_fd: int | None = None
 
         try:
-            self.local_persistence_before = self._persistence()
             assert_unavailability_gate_intact()
             assert_disposable_home(
                 Path.home(), allow_test_home=self.allow_test_home, agy_has_run=True
             )
             home_lock_fd = _acquire_canary_home_lock(Path.home(), operation="stage0b")
             self._owns_canary_home_lock = True
+            self.local_persistence_before = self._persistence()
             if self.canary is None:
                 raise SafetyInterlockError(
                     "Stage 0B requires a configured canary suite (`setup-canaries`)."
@@ -3893,6 +4041,7 @@ class Stage0Harness:
             "steps": [step.to_dict() for step in self.steps],
             "unverifiable_limitations": list(UNVERIFIABLE_LIMITATIONS),
         }
+        report = without_emails(report)
         json_bytes = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode(
             "utf-8"
         )
