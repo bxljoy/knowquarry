@@ -3103,7 +3103,7 @@ def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
     log.write_bytes(b'{"event": "Stop"}\n' + line)  # Replaced by a longer one.
     assert harness._canaries("d2")["hook_events"] == ["Stop", "SessionStart", gone]
     log.write_bytes(b'{"event": "Stop"}\n' + line + line[:9])
-    assert harness._canaries("e", final=True)["hook_events"] == ["malformed"]
+    assert harness._canaries("e", final=True)["hook_events"] == ["malformed", gone]
     log.write_bytes(b"")
     assert harness._canaries("f")["hook_events"] == [gone]
 
@@ -3132,7 +3132,7 @@ def test_new_conversations_with_real_ids_are_counted_one_by_one(stage0_env):
     assert found["new_brain_entry_ids"] == ["[ID]"] * 3
 
 
-@pytest.mark.parametrize("linked", ["brain", "antigravity-cli"])
+@pytest.mark.parametrize("linked", ["brain", "antigravity-cli", "circle"])
 def test_a_linked_conversation_folder_in_the_ordinary_home_is_not_followed(
     stage0_env, tmp_path, linked
 ):
@@ -3141,9 +3141,10 @@ def test_a_linked_conversation_folder_in_the_ordinary_home_is_not_followed(
     (outside / "brain" / "private-before").mkdir(parents=True)
     harness = _run(stage0_env)
     cli = home / ".gemini" / "antigravity-cli"
-    if linked == "brain":
+    if linked in ("brain", "circle"):
         cli.mkdir(parents=True, exist_ok=True)
-        (cli / "brain").symlink_to(outside / "brain")
+        target = outside if linked == "brain" else cli
+        (cli / "brain").symlink_to(target / "brain")
     else:
         if cli.exists():
             cli.rename(tmp_path / "moved")
@@ -3160,6 +3161,7 @@ def test_a_linked_conversation_folder_in_the_ordinary_home_is_not_followed(
     assert "private-" not in json.dumps(report)
     assert found["homes_compared"] == ["worker"]
     assert found["ordinary_home_listed_before"] is False
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]
 
 
 @pytest.mark.parametrize("step", ["0.2b", "0.5"])
@@ -3302,3 +3304,25 @@ def test_ordinary_canaries_of_an_early_stop_are_not_called_late(stage0_env):
     assert first["outcome"] == "FAIL" and "Unsupported" in first["summary"]
     assert "SessionStart" in first["details"]["hook_events_until_stop"]
     assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+@pytest.mark.parametrize("when", ["0.2a_after", "0.2b_before", "0.2b_after"])
+def test_a_log_emptied_during_the_control_still_fails_step_03(
+    stage0_env, monkeypatch, when
+):
+    canary_cfg = stage0_env[2]
+    harness = _run(stage0_env)
+    check = harness._check_binary_unchanged
+
+    def and_empty_it(label, *args, **kwargs):
+        found = check(label, *args, **kwargs)
+        if label == when:
+            assert canary_cfg.hooks_log.read_bytes()
+            canary_cfg.hooks_log.write_bytes(b"")
+        return found
+
+    monkeypatch.setattr(harness, "_check_binary_unchanged", and_empty_it)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "0.3")["outcome"] == "FAIL"
+    assert "log emptied or replaced" in _step(report, "0.3")["summary"]

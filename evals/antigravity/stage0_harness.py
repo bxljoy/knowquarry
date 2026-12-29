@@ -1522,9 +1522,9 @@ def snapshot_local_persistence(home_dir: Path) -> dict[str, Any] | None:
     None if that folder is behind a link, which could lead anywhere. The names are not
     redacted, so that they can be compared. They must be before they reach a report.
     """
-    inside = Path(".gemini", "antigravity-cli", "brain")
-    brain_dir = home_dir / inside
-    if brain_dir.resolve() != home_dir.resolve() / inside:
+    brain_dir = home_dir / ".gemini" / "antigravity-cli" / "brain"
+    # Not resolved, because a link in a circle has no target.
+    if any(one.is_symlink() for one in (brain_dir, *brain_dir.parents[:2])):
         return None
     if not brain_dir.is_dir():
         return {"exists": False, "entries": [], "file_count": 0, "total_bytes": 0}
@@ -1956,6 +1956,7 @@ class Stage0Harness:
         # Taken by `run`, once it knows that this is a disposable home.
         self.local_persistence_before: dict[str, Any] | None = None
         self._canaries_read: dict[str, bytes] = {}  # What was read of each log.
+        self._log_replaced = False  # Stays set, once a log was emptied or replaced.
         self._home: Path | None = (
             None  # KnowQuarry's own `agy` home, once it is locked.
         )
@@ -2007,7 +2008,6 @@ class Stage0Harness:
         archive = self.report_dir / "canary-archives"
         archive.mkdir(parents=True, exist_ok=True)
         new: list[bytes] = []
-        log_replaced = False
         for name, path in (
             ("hooks", self.canary.hooks_log),
             ("mcp", self.canary.mcp_log),
@@ -2016,7 +2016,7 @@ class Stage0Harness:
             seen = self._canaries_read.get(name, b"")
             # Nothing in a run may empty or replace a log. If it happens, all of it is new.
             replaced = not data.startswith(seen)
-            log_replaced = log_replaced or replaced
+            self._log_replaced = self._log_replaced or replaced
             start = 0 if replaced else len(seen)
             # Leave a half-written line for the next call.
             end = len(data) if final else data.rfind(b"\n") + 1
@@ -2025,9 +2025,9 @@ class Stage0Harness:
             new.append(data[start:end])
             (archive / f"{label}-{name}.jsonl").write_bytes(new[-1])
         logs = parse_canary_logs(*new)
-        if (
-            log_replaced
-        ):  # Counted like a hook that ran, so that no isolated step passes.
+        # Counted like a hook that ran, so that no isolated step passes. Every later call
+        # says it again, because some callers only set earlier events apart.
+        if self._log_replaced:
             logs = with_later(
                 logs, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
             )
