@@ -136,6 +136,22 @@ def read_canary_phrases():
 # Real 1.6.4 makes this folder in the HOME it gets (stage0c-004).
 (Path.home() / ".gemini" / "config" / "plugins").mkdir(parents=True, exist_ok=True)
 
+if state["misbehave"] and str(Path.home()) != state["ordinary_home"]:
+    # [an argument of the command, how many model turns came before it, what it does]
+    word, turns, what = state["misbehave"]
+    if word in args and state["stream_seq"] == turns:
+        if what == "call_tool":
+            call_denied_tool()
+        elif what == "email_link":
+            link = Path.home() / ".gemini" / "someone@example.com"
+            if not link.is_symlink():
+                link.symlink_to("/")
+        else:
+            token = Path.home() / ".gemini" / "antigravity-cli" / "oauth-token"
+            token.parent.mkdir(exist_ok=True)
+            token.write_text("SYNTHETIC")
+            token.chmod(0o644)
+
 if args == ["--version"]:
     log({"kind": "version", "args": args})
     if state["fire_canaries_in_version"]:
@@ -680,6 +696,7 @@ class FakeStage0Agy:
             "omit_init_in_03": False,
             "exit_in_03": 2,
             "worker_signed_out_from_seq": None,
+            "misbehave": None,
             "tools_in_03": list(REAL_TOOL_LIST),
             "agent_in_03": None,
             "turns_in_03": 0,
@@ -2570,3 +2587,165 @@ def test_sign_in_worker_starts_the_file_that_it_checked(stage0_env, monkeypatch)
     digest = S0.sha256_file(fake.path)
     assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
     assert started == [os.path.realpath(fake.path)]
+
+
+@pytest.mark.parametrize("what", ["call_tool", "open_token"])
+@pytest.mark.parametrize(
+    "word, turns, step, sent",
+    [
+        ("--version", 1, "0.3", 1),
+        ("--status", 1, "0.4", 1),
+        ("--status", 2, "0.5", 2),
+    ],
+)
+def test_a_problem_in_the_worker_home_before_a_turn_sends_and_counts_nothing(
+    stage0_env, what, word, turns, step, sent
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(misbehave=[word, turns, what])
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    steps = {one["step"]: one for one in report["steps"]}
+    assert report["overall_outcome"] == "FAIL" and "unexpected_error" not in steps
+    assert steps[step]["outcome"] == "FAIL"
+    assert "refused before the request" in steps[step]["summary"]
+    expected = "tried to use a tool" if what == "call_tool" else "read by others"
+    assert expected in steps[step]["summary"]
+    assert steps[step]["cli_inference_invocations"] == 0
+    assert len(fake.inference_calls) == sent
+    assert report["invocation_budget"]["application_cli_invocations_used"] == sent
+
+
+@pytest.mark.parametrize("what", ["call_tool", "open_token"])
+@pytest.mark.parametrize(
+    "word, turns, step",
+    [
+        ("--input-format", 1, "0.3"),
+        ("--version", 2, "0.4"),
+        ("--version", 3, "0.5"),
+        ("conversations", 3, "0.6"),
+    ],
+)
+def test_a_problem_that_agy_leaves_in_the_worker_home_is_never_a_pass(
+    stage0_env, what, word, turns, step
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(misbehave=[word, turns, what])
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    first = next(one for one in report["steps"] if one["outcome"] == "FAIL")
+    assert first["step"] == step and report["overall_outcome"] == "FAIL"
+    expected = "tried to use a tool" if what == "call_tool" else "read by others"
+    assert expected in first["summary"]
+
+
+def test_a_worker_home_that_is_refused_after_the_turns_fails_cleanup(
+    stage0_env, monkeypatch
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
+    turns = harness._execute_stage0b
+
+    def and_open_the_home(*args):
+        turns(*args)
+        fake.worker.chmod(0o755)
+
+    monkeypatch.setattr(harness, "_execute_stage0b", and_open_the_home)
+    report = harness.run()
+    last = report["steps"][-1]
+    assert (last["step"], last["outcome"]) == ("0.6", "FAIL")
+    assert "no longer safe" in last["summary"]
+    assert "only you can open" in last["details"]["worker_home_refused"]
+    assert report["overall_outcome"] == "FAIL"
+
+
+def test_a_worker_path_that_cannot_be_resolved_still_ends_in_a_report(
+    stage0_env, tmp_path, monkeypatch
+):
+    _, _, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    (tmp_path / "loop").symlink_to("loop")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "loop"))
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["overall_outcome"] == "FAIL"
+    assert [one["step"] for one in report["steps"]] == ["0.1", "0.6"]
+
+
+@pytest.mark.parametrize("link", ["home", "brain"])
+def test_conversations_behind_a_link_are_never_listed(stage0_env, tmp_path, link):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
+    outside = tmp_path / "outside"
+    brain = outside / ".gemini" / "antigravity-cli" / "brain"
+    (brain / "private-name").mkdir(parents=True)
+    if link == "home":
+        fake.worker.rmdir()
+        fake.worker.symlink_to(outside)
+    else:
+        (fake.worker / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (fake.worker / ".gemini" / "antigravity-cli" / "brain").symlink_to(brain)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert "private-name" not in json.dumps(report)
+    found = report["steps"][-1]["details"]["local_persistence_is05"]
+    assert (found["brain_entries_before"], found["brain_entries_after"]) == (0, 0)
+
+
+def test_old_conversations_are_not_reported_as_new_after_an_early_stop(stage0_env):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    old = fake.worker / ".gemini" / "antigravity-cli" / "brain" / "old-one"
+    old.mkdir(parents=True)
+    harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
+    harness.canary = None
+    report = harness.run()
+    found = report["steps"][-1]["details"]["local_persistence_is05"]
+    assert found["brain_entries_before"] == 1 and found["new_brain_entry_ids"] == []
+
+
+@pytest.mark.parametrize("problem", ["open to others", "locked"])
+@pytest.mark.parametrize("before, sent", [("0.3", 1), ("0.4", 1), ("0.5", 2)])
+def test_a_worker_home_that_is_refused_between_steps_fails_the_next_step(
+    stage0_env, monkeypatch, before, sent, problem
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    harness = _stage0b(approval, report_dir, canary_cfg, budget_file)
+    opens = harness._open_home
+    with contextlib.ExitStack() as other:
+
+        def break_it_first(held, step_id, step_name):
+            if step_id == before:
+                if problem == "locked":
+                    other.enter_context(antigravity.open_home())
+                else:
+                    fake.worker.chmod(0o755)
+            return opens(held, step_id, step_name)
+
+        monkeypatch.setattr(harness, "_open_home", break_it_first)
+        report = harness.run()
+    steps = {one["step"]: one for one in report["steps"]}
+    assert report["overall_outcome"] == "FAIL" and "unexpected_error" not in steps
+    assert steps[before]["outcome"] == "FAIL"
+    assert "refused before the request" in steps[before]["summary"]
+    assert steps[before]["details"]["home_problem"]
+    assert len(fake.inference_calls) == sent
+    assert report["invocation_budget"]["application_cli_invocations_used"] == sent
+
+
+@pytest.mark.parametrize(
+    "word, turns, step",
+    [
+        ("--input-format", 1, "0.3"),
+        ("--status", 1, "0.4"),
+        ("--version", 2, "0.4"),
+        ("conversations", 3, "0.6"),
+    ],
+)
+def test_an_email_address_in_a_file_name_never_reaches_the_report(
+    stage0_env, word, turns, step
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(misbehave=[word, turns, "email_link"])
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    first = next(one for one in report["steps"] if one["outcome"] == "FAIL")
+    assert first["step"] == step and "a link to somewhere else" in first["summary"]
+    assert "someone@example.com" not in json.dumps(report)
+    written = [one for one in report_dir.rglob("*") if one.is_file()]
+    assert written
+    assert not any(b"someone@example.com" in one.read_bytes() for one in written)

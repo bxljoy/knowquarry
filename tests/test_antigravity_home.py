@@ -651,8 +651,37 @@ def test_a_tool_call_or_change_during_the_checks_sends_nothing(fake, monkeypatch
 
     monkeypatch.setattr(antigravity, "check_login", and_touch_the_hook)
     code = ErrorCode.TOOL_USE_DETECTED if what == "call" else ErrorCode.PROVIDER_ERROR
-    refused(code, "Nothing was sent")
+    refused(code, "during the checks. Nothing was sent.")
     assert fake.sent == []
+
+
+def test_the_message_before_sending_says_one_thing(fake, monkeypatch):
+    found = antigravity.failure(ErrorCode.TOOL_USE_DETECTED, "result rejected")
+    monkeypatch.setattr(antigravity, "hook_failure", lambda home: found)
+    with pytest.raises(RuntimeFailure) as caught:
+        ask()
+    text = str(caught.value)
+    assert text.count("tool_use_detected") == 1 and "rejected" not in text
+
+
+@pytest.mark.parametrize("kind", ["shared", "open to others"])
+def test_credit_settings_that_are_already_off_are_made_private(fake, tmp_path, kind):
+    name, keys = antigravity.CREDIT_SETTINGS[0]
+    value = False
+    for key in reversed(keys):
+        value = {key: value}
+    outside = put(tmp_path, "mine", json.dumps(value), mode=0o644)
+    path = fake.home / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if kind == "shared":
+        outside.chmod(0o600)
+        path.hardlink_to(outside)
+    else:
+        outside.rename(path)
+    with antigravity.open_home():
+        found = path.lstat()
+        assert (found.st_nlink, found.st_mode & 0o777) == (1, 0o600)
+        assert json.loads(path.read_text()) == value
 
 
 def test_a_run_waits_while_setup_checks_the_sign_in(fake, monkeypatch):

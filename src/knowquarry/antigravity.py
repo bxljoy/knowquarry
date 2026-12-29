@@ -963,7 +963,11 @@ def _turn_credits_off(home: Path) -> None:
             inner = settings
             for key in keys[:-1]:
                 inner = inner.setdefault(key, {})
-            unchanged = inner.get(keys[-1]) is False
+            unchanged = (
+                inner.get(keys[-1]) is False
+                and _is_private(path, stat.S_ISREG)
+                and path.lstat().st_nlink == 1
+            )
             inner[keys[-1]] = False
             if not unchanged:
                 _replace_private(path, encode(settings))
@@ -2478,7 +2482,12 @@ def run_task(
             raise _home_failure(problem)
         # Not even the checks above may have called a tool or changed the hook.
         if problem := hook_failure(home):
-            raise failure(problem.code, f"{problem} Nothing was sent.")
+            what = (
+                "Antigravity tried to use a tool"
+                if problem.code is ErrorCode.TOOL_USE_DETECTED
+                else "The hook that blocks tools changed"
+            )
+            raise failure(problem.code, f"{what} during the checks. Nothing was sent.")
         try:
             raw = run_process(
                 LABEL,
