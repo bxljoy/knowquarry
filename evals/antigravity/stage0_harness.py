@@ -1978,12 +1978,12 @@ class Stage0Harness:
 
     def _enter_home(self, held: contextlib.ExitStack, *, cancel=None) -> Path:
         # As the adapter does, wait for a short check by another KnowQuarry window. Once
-        # step 0.1 has passed, also look for a late tool call from an earlier step.
+        # step 0.1 has passed, also look for what an earlier step left behind late.
         return held.enter_context(
             antigravity.open_home(
                 wait=antigravity.HOME_WAIT,
                 cancel=cancel,
-                check_hook=self.worker_was_ready,
+                recheck=self.worker_was_ready,
             )
         )
 

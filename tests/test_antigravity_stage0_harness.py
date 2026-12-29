@@ -2806,14 +2806,23 @@ def test_a_problem_during_the_first_worker_sign_in_check_stops_the_run(
     assert fake.inference_calls == []
 
 
+@pytest.mark.parametrize("what", ["call_tool", "credits_on", "broken_credits"])
 @pytest.mark.parametrize("before", ["0.3", "0.4", "0.5", "0.6"])
-def test_a_late_tool_call_between_steps_is_not_erased(stage0_env, monkeypatch, before):
+def test_a_late_problem_between_steps_is_not_erased(
+    stage0_env, monkeypatch, before, what
+):
     fake = stage0_env[1]
     harness = _run(stage0_env)
     opens, turns = harness._open_home, harness._execute_stage0b
 
     def call_late():
-        (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+        config = fake.worker / ".gemini" / "config" / "config.json"
+        if what == "call_tool":
+            (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+        elif what == "credits_on":
+            config.write_text(json.dumps({"userSettings": {"useAiCredits": True}}))
+        else:
+            config.write_text("not json")
 
     def opens_later(held, step_id, step_name):
         if step_id == before:
@@ -2830,7 +2839,7 @@ def test_a_late_tool_call_between_steps_is_not_erased(stage0_env, monkeypatch, b
     report = harness.run()
     assert report["overall_outcome"] == "FAIL"
     assert _step(report, before)["outcome"] == "FAIL"
-    assert "tried to use a tool" in _step(report, before)["summary"]
+    assert PROBLEMS[what] in json.dumps(_step(report, before))
 
 
 def test_canary_events_before_a_turn_are_in_its_details(stage0_env):

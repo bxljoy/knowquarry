@@ -81,7 +81,7 @@ A **problem in KnowQuarry's own home** is any of these. If it is found before a 
 
 - The home is refused by the adapter's own check, or stays in use by another KnowQuarry window for more than 10 seconds.
 - The deny hook was called or changed, also between two steps.
-- `agy` turned paid credits on or left their settings unreadable. Loose permissions on that file alone are repaired, not a `FAIL`.
+- `agy` turned paid credits on or left their settings unreadable, also between two steps. Loose permissions on that file alone are repaired, not a `FAIL`.
 - A hook or the MCP server of the ordinary home ran during any command in KnowQuarry's own home, not only during a request.
 
 A changed `agy` file never gets a request. The file is checked before and after every `--version`, before the sign-in checks of steps 0.4 and 0.5, and at the end of cleanup. Between two checks, commands that send no request (`login --status`, `usage --json` and `models`) can already have run the new file. The next check then fails the step. If a cancellation is seen in the check right before a call is counted, the call is neither counted nor sent. One that arrives later can still count a call that was never sent: counting too many is safer than too few.
