@@ -140,8 +140,29 @@ if state["misbehave"] and str(Path.home()) != state["ordinary_home"]:
     # [an argument of the command, how many model turns came before it, what it does]
     word, turns, what = state["misbehave"]
     if word in args and state["stream_seq"] == turns:
+        config = Path.home() / ".gemini" / "config" / "config.json"
+        agents = Path.home() / "Library" / "LaunchAgents"
         if what == "call_tool":
             call_denied_tool()
+        elif what == "update_itself":
+            with (here / "agy").open("a") as stream:
+                stream.write("\\n# updated\\n")
+        elif what == "fire_hook":
+            run_installed_hooks(["SessionStart"])
+        elif what == "start_mcp":
+            run_installed_mcp()
+        elif what == "credits_on":
+            config.write_text(json.dumps({"userSettings": {"useAiCredits": True}}))
+        elif what == "broken_credits":
+            config.write_text("not json")
+        elif what == "email_agent":
+            agents.mkdir(parents=True, exist_ok=True)
+            (agents / "someone@example.com.plist").write_text("x")
+            (agents / "123e4567-e89b-12d3-a456-426614174000.plist").write_text("x")
+        elif what == "linked_agents":
+            agents.parent.mkdir(exist_ok=True)
+            if not agents.is_symlink():
+                agents.symlink_to(state["outside"])
         elif what == "email_link":
             link = Path.home() / ".gemini" / "someone@example.com"
             if not link.is_symlink():
@@ -154,7 +175,7 @@ if state["misbehave"] and str(Path.home()) != state["ordinary_home"]:
 
 if args == ["--version"]:
     log({"kind": "version", "args": args})
-    if state["fire_canaries_in_version"]:
+    if state["fire_canaries_in_version"] and str(Path.home()) == state["ordinary_home"]:
         run_installed_hooks(["SessionStart", "PreInvocation", "PostInvocation", "Stop"])
         run_installed_mcp()
     if state["fire_late_hook_after_seq"] and state["stream_seq"] >= state["fire_late_hook_after_seq"]:
@@ -697,6 +718,7 @@ class FakeStage0Agy:
             "exit_in_03": 2,
             "worker_signed_out_from_seq": None,
             "misbehave": None,
+            "outside": "",
             "tools_in_03": list(REAL_TOOL_LIST),
             "agent_in_03": None,
             "turns_in_03": 0,
@@ -793,6 +815,7 @@ def stage0_env(tmp_path: Path, monkeypatch):
     disposable_home = tmp_path / "disposable-home"
     disposable_home.mkdir()
     monkeypatch.setenv("HOME", str(disposable_home))
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0)
     fake = FakeStage0Agy(tmp_path / "bin")
     monkeypatch.setenv("PATH", os.pathsep.join([str(fake.folder), "/usr/bin", "/bin"]))
     canary_dir = tmp_path / "canaries"
@@ -2589,7 +2612,17 @@ def test_sign_in_worker_starts_the_file_that_it_checked(stage0_env, monkeypatch)
     assert started == [os.path.realpath(fake.path)]
 
 
-@pytest.mark.parametrize("what", ["call_tool", "open_token"])
+PROBLEMS = {
+    "call_tool": "tried to use a tool",
+    "open_token": "read by others",
+    "fire_hook": "SessionStart",
+    "start_mcp": "mcp",
+    "credits_on": "turns paid credits on",
+    "broken_credits": "could not be read",
+}
+
+
+@pytest.mark.parametrize("what", PROBLEMS)
 @pytest.mark.parametrize(
     "word, turns, step, sent",
     [
@@ -2608,14 +2641,13 @@ def test_a_problem_in_the_worker_home_before_a_turn_sends_and_counts_nothing(
     assert report["overall_outcome"] == "FAIL" and "unexpected_error" not in steps
     assert steps[step]["outcome"] == "FAIL"
     assert "refused before the request" in steps[step]["summary"]
-    expected = "tried to use a tool" if what == "call_tool" else "read by others"
-    assert expected in steps[step]["summary"]
+    assert PROBLEMS[what] in steps[step]["summary"]
     assert steps[step]["cli_inference_invocations"] == 0
     assert len(fake.inference_calls) == sent
     assert report["invocation_budget"]["application_cli_invocations_used"] == sent
 
 
-@pytest.mark.parametrize("what", ["call_tool", "open_token"])
+@pytest.mark.parametrize("what", PROBLEMS)
 @pytest.mark.parametrize(
     "word, turns, step",
     [
@@ -2633,8 +2665,9 @@ def test_a_problem_that_agy_leaves_in_the_worker_home_is_never_a_pass(
     report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
     first = next(one for one in report["steps"] if one["outcome"] == "FAIL")
     assert first["step"] == step and report["overall_outcome"] == "FAIL"
-    expected = "tried to use a tool" if what == "call_tool" else "read by others"
-    assert expected in first["summary"]
+    assert PROBLEMS[what] in first["summary"] or (
+        what == "start_mcp" and "MCP started" in first["summary"]
+    )
 
 
 def test_a_worker_home_that_is_refused_after_the_turns_fails_cleanup(
@@ -2652,7 +2685,7 @@ def test_a_worker_home_that_is_refused_after_the_turns_fails_cleanup(
     report = harness.run()
     last = report["steps"][-1]
     assert (last["step"], last["outcome"]) == ("0.6", "FAIL")
-    assert "no longer safe" in last["summary"]
+    assert "could not be used again" in last["summary"]
     assert "only you can open" in last["details"]["worker_home_refused"]
     assert report["overall_outcome"] == "FAIL"
 
@@ -2749,3 +2782,332 @@ def test_an_email_address_in_a_file_name_never_reaches_the_report(
     written = [one for one in report_dir.rglob("*") if one.is_file()]
     assert written
     assert not any(b"someone@example.com" in one.read_bytes() for one in written)
+
+
+def _run(stage0_env):
+    _, _, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    return _stage0b(approval, report_dir, canary_cfg, budget_file)
+
+
+def _step(report, name):
+    (found,) = [one for one in report["steps"] if one["step"] == name]
+    return found
+
+
+@pytest.mark.parametrize("what", PROBLEMS)
+def test_a_problem_during_the_first_worker_sign_in_check_stops_the_run(
+    stage0_env, what
+):
+    fake = stage0_env[1]
+    fake.set(misbehave=["--status", 0, what])
+    report = _run(stage0_env).run()
+    assert _step(report, "0.1")["outcome"] == "FAIL"
+    assert PROBLEMS[what] in _step(report, "0.1")["summary"]
+    assert fake.inference_calls == []
+
+
+@pytest.mark.parametrize("what", ["call_tool", "credits_on", "broken_credits"])
+@pytest.mark.parametrize("before", ["0.3", "0.4", "0.5", "0.6"])
+def test_a_late_problem_between_steps_is_not_erased(
+    stage0_env, monkeypatch, before, what
+):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    opens, turns = harness._open_home, harness._execute_stage0b
+
+    def call_late():
+        config = fake.worker / ".gemini" / "config" / "config.json"
+        if what == "call_tool":
+            (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+        elif what == "credits_on":
+            config.write_text(json.dumps({"userSettings": {"useAiCredits": True}}))
+        else:
+            config.write_text("not json")
+
+    def opens_later(held, step_id, step_name):
+        if step_id == before:
+            call_late()
+        return opens(held, step_id, step_name)
+
+    def and_call_late(*args):
+        turns(*args)
+        if before == "0.6":
+            call_late()
+
+    monkeypatch.setattr(harness, "_open_home", opens_later)
+    monkeypatch.setattr(harness, "_execute_stage0b", and_call_late)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, before)["outcome"] == "FAIL"
+    assert PROBLEMS[what] in json.dumps(_step(report, before))
+
+
+def test_canary_events_before_a_turn_are_in_its_details(stage0_env):
+    stage0_env[1].set(misbehave=["--status", 1, "fire_hook"])
+    details = _step(_run(stage0_env).run(), "0.4")["details"]
+    assert details["hook_events_fired"] == ["SessionStart"]
+
+
+@pytest.mark.parametrize("what", ["email_agent", "linked_agents"])
+def test_launch_agents_never_leak_private_names(stage0_env, tmp_path, what):
+    fake, report_dir = stage0_env[1], stage0_env[3]
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "private-name.plist").write_text("x")
+    fake.set(misbehave=["--input-format", 2, what], outside=str(tmp_path / "outside"))
+    report = _run(stage0_env).run()
+    found = _step(report, "0.5")
+    assert found["outcome"] == "FAIL"
+    expected = "[EMAIL]" if what == "email_agent" else "LaunchAgents (a link)"
+    assert expected in found["summary"]
+    for path in report_dir.rglob("*"):
+        text = path.read_bytes() if path.is_file() else b""
+        assert b"someone@example.com" not in text and b"private-name" not in text
+        assert b"123e4567-e89b" not in text
+
+
+def test_every_text_of_the_report_is_free_of_email_addresses(stage0_env, monkeypatch):
+    report_dir = stage0_env[3]
+    harness = _run(stage0_env)
+
+    def forgets_to_redact(*args):
+        harness.steps.append(
+            S0.StepRecord(
+                "x", "x", S0.Outcome.FAIL, 0, "a@example.com", {"b@example.com": 1}
+            )
+        )
+
+    monkeypatch.setattr(harness, "_execute_stage0b", forgets_to_redact)
+    report = harness.run()
+    assert "@example.com" not in json.dumps(report)
+    written = [one.read_text() for one in report_dir.glob("stage0b-report*")]
+    assert len(written) >= 2 and not any("@example.com" in one for one in written)
+
+
+def test_a_short_check_by_another_window_does_not_fail_a_good_run(
+    stage0_env, monkeypatch
+):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+    harness = _run(stage0_env)
+    turns = harness._execute_stage0b
+    held = contextlib.ExitStack()
+
+    def then_lock(*args):
+        turns(*args)
+        entered = threading.Event()
+
+        def check():
+            with antigravity.open_home():
+                entered.set()
+                time.sleep(0.5)
+
+        thread = threading.Thread(target=check)
+        thread.start()
+        held.callback(thread.join)
+        assert entered.wait(20)
+
+    monkeypatch.setattr(harness, "_execute_stage0b", then_lock)
+    with held:
+        report = harness.run()
+    assert report["overall_outcome"] == "PASS", report["steps"][-1]
+
+
+def test_a_replaced_agy_is_never_started(stage0_env, monkeypatch):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    turn = harness._run_isolated_note_step
+    started = []
+
+    def after_a_change(**kwargs):
+        with fake.path.open("a") as stream:
+            stream.write("\n# changed\n")
+        started.append(len(fake.calls))
+        return turn(**kwargs)
+
+    monkeypatch.setattr(harness, "_run_isolated_note_step", after_a_change)
+    report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "binary SHA-256 changed" in _step(report, "0.4")["summary"]
+    assert _step(report, "0.6")["outcome"] == "FAIL"
+    assert started == [len(fake.calls)]  # Not even for its version, or in cleanup.
+
+
+def test_an_unapproved_agy_is_never_started(stage0_env):
+    fake = stage0_env[1]
+    with fake.path.open("a") as stream:
+        stream.write("\n# not the approved file\n")
+    report = _run(stage0_env).run()
+    assert report["overall_outcome"] == "FAIL" and fake.calls == []
+
+
+def test_isolated_turns_allow_as_much_output_as_the_adapter(stage0_env, monkeypatch):
+    limits = []
+    run = S0.runtime.run_process
+
+    def watch(*args, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(S0.runtime, "run_process", watch)
+    assert _run(stage0_env).run()["overall_outcome"] == "PASS"
+    assert limits[-2:] == [antigravity.STREAM_LIMIT] * 2
+
+
+@pytest.mark.parametrize("step, used", [("0.2b", 0), ("0.4", 1), ("0.5", 2)])
+def test_a_canceled_call_is_not_counted_and_cleanup_still_runs(
+    stage0_env, monkeypatch, step, used
+):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    asks = harness._cancelled
+
+    def cancel_now(step_id, step_name):
+        if step_id == step:
+            harness.cancel.set()
+        return asks(step_id, step_name)
+
+    monkeypatch.setattr(harness, "_cancelled", cancel_now)
+    report = harness.run()
+    assert _step(report, step)["cli_inference_invocations"] == 0
+    assert "Canceled before" in _step(report, step)["summary"]
+    assert report["invocation_budget"]["application_cli_invocations_used"] == used
+    assert len(fake.inference_calls) == used
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+def test_the_report_says_when_the_worker_home_could_not_be_compared(stage0_env):
+    fake = stage0_env[1]
+    old = fake.worker / ".gemini" / "antigravity-cli" / "brain" / "old-one"
+    old.mkdir(parents=True)
+    (old / "file").write_text("x")
+    fake.set(misbehave=["--input-format", 1, "open_token"])
+    details = _step(_run(stage0_env).run(), "0.6")["details"]["local_persistence_is05"]
+    assert details["worker_home_listed_before"] is True
+    assert details["worker_home_listed_after"] is False
+    assert details["homes_compared"] == ["ordinary"]
+    assert details["brain_file_count_delta"] >= 0
+
+
+def test_an_ordinary_computer_is_never_listed(stage0_env, monkeypatch):
+    listed = []
+    monkeypatch.setattr(S0, "snapshot_local_persistence", listed.append)
+
+    def refuse(*args, **kwargs):
+        raise S0.SafetyInterlockError("not a disposable home")
+
+    monkeypatch.setattr(S0, "assert_disposable_home", refuse)
+    report = _run(stage0_env).run()
+    assert report["overall_outcome"] == "FAIL" and listed == []
+    details = _step(report, "0.6")["details"]["local_persistence_is05"]
+    assert details["measured"] is False
+
+
+@pytest.mark.parametrize(
+    "word, turns, step",
+    [("--version", 1, "0.3"), ("--version", 2, "0.4"), ("conversations", 3, "0.6")],
+)
+def test_an_update_during_a_command_is_found_before_the_next_start(
+    stage0_env, word, turns, step
+):
+    fake = stage0_env[1]
+    fake.set(misbehave=[word, turns, "update_itself"])
+    report = _run(stage0_env).run()
+    assert _step(report, step)["outcome"] == "FAIL"
+    assert "binary SHA-256 changed" in _step(report, step)["summary"]
+    last = _step(report, "0.6")
+    assert last["outcome"] == "FAIL"
+    assert last["details"]["final_binary_unchanged"] is False
+    # Nothing was started after the update.
+    assert word in fake.calls[-1]["args"]
+
+
+def test_an_update_during_the_cleanup_version_check_stops_cleanup(
+    stage0_env, monkeypatch
+):
+    fake = stage0_env[1]
+    harness = _run(stage0_env)
+    turns = harness._execute_stage0b
+
+    def then_update(*args):
+        turns(*args)
+        fake.set(stream_seq=3, misbehave=["--version", 3, "update_itself"])
+
+    monkeypatch.setattr(harness, "_execute_stage0b", then_update)
+    report = harness.run()
+    last = _step(report, "0.6")
+    assert last["outcome"] == "FAIL"
+    assert "during its version check" in last["details"]["binary_drift"]
+    assert not any(one["kind"] == "conversations_list" for one in fake.calls)
+
+
+def test_a_tool_call_while_waiting_for_the_lock_is_not_erased(stage0_env, monkeypatch):
+    fake = stage0_env[1]
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+    harness = _run(stage0_env)
+    opens = harness._open_home
+    held_by_test = contextlib.ExitStack()
+
+    def while_another_window_checks(held, step_id, step_name):
+        if step_id == "0.4":
+            entered = threading.Event()
+
+            def check():
+                with antigravity.open_home():
+                    entered.set()
+                    time.sleep(0.5)
+                    (fake.worker / antigravity.HOOK_LOG).write_text("tool call\n")
+
+            thread = threading.Thread(target=check)
+            thread.start()
+            held_by_test.callback(thread.join)
+            assert entered.wait(20)
+        return opens(held, step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", while_another_window_checks)
+    with held_by_test:
+        report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "tried to use a tool" in _step(report, "0.4")["summary"]
+
+
+def test_the_canary_logs_are_never_emptied_during_a_run(stage0_env):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    seen = canary_cfg.hooks_log.read_bytes() if canary_cfg.hooks_log.exists() else b""
+    assert _run(stage0_env).run()["overall_outcome"] == "PASS"
+    for name, log in (("hooks", canary_cfg.hooks_log), ("mcp", canary_cfg.mcp_log)):
+        logged = log.read_bytes()
+        assert logged.startswith(seen if name == "hooks" else b"")
+        lines = logged.splitlines()
+        archives = list((report_dir / "canary-archives").glob(f"*-{name}.jsonl"))
+        kept = [line for one in archives for line in one.read_bytes().splitlines()]
+        # Every line is in exactly one archive.
+        assert lines and sorted(kept) == sorted(lines)
+
+
+def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
+    log = stage0_env[2].hooks_log
+    log.write_bytes(b"")
+    harness = _run(stage0_env)
+    line = b'{"event": "SessionStart"}\n'
+    log.write_bytes(line + line[:9])
+    assert harness._canaries("a")["hook_events"] == ["SessionStart"]
+    assert harness._canaries("b")["hook_events"] == []
+    log.write_bytes(line + line)
+    assert harness._canaries("c")["hook_events"] == ["SessionStart"]
+    log.write_bytes(line)  # Emptied by something else, then written again.
+    assert harness._canaries("d")["hook_events"] == ["SessionStart"]
+    log.write_bytes(b'{"event": "Stop"}\n' + line)  # Replaced by a longer one.
+    assert harness._canaries("d2")["hook_events"] == ["Stop", "SessionStart"]
+    log.write_bytes(b'{"event": "Stop"}\n' + line + line[:9])
+    assert harness._canaries("e", final=True)["hook_events"] == ["malformed"]
+
+
+@pytest.mark.parametrize("what", [None, *PROBLEMS])
+def test_unclear_billing_does_not_hide_a_problem_in_the_worker_home(stage0_env, what):
+    fake = stage0_env[1]
+    usage = json.loads(json.dumps(DEFAULT_USAGE)) | {"expireTime": "2026-12-31"}
+    fake.set(usage_payload=usage, misbehave=what and ["--status", 0, what])
+    first = _step(_run(stage0_env).run(), "0.1")
+    assert first["details"]["login_state"] == "unknown"
+    assert first["outcome"] == ("FAIL" if what else "INCONCLUSIVE")
+    assert (PROBLEMS[what] if what else "billing") in first["summary"]
+    assert fake.inference_calls == []

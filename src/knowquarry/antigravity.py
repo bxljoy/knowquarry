@@ -935,12 +935,14 @@ def home_problem(home: Path) -> str:
         for folder, folders, files in os.walk(home, onerror=refuse):
             for name in (*folders, *files):
                 path = Path(folder, name)
-                sign_in = SIGN_IN_FILE.search(name)
+                # A file in a folder with such a name counts, too.
+                sign_in = SIGN_IN_FILE.search(str(path.relative_to(home)))
                 if path.is_symlink():
                     if sign_in:
                         return "a sign-in file or folder is a link."
                     if not path.resolve().is_relative_to(home):
-                        return f"{path.relative_to(home)} is a link to somewhere else."
+                        # Without its name, which could be private.
+                        return "it holds a link to somewhere else."
                 elif sign_in and name in files and not _is_private(path, stat.S_ISREG):
                     return "a sign-in file can be read by others."
     except FileNotFoundError:
@@ -948,6 +950,29 @@ def home_problem(home: Path) -> str:
         return "it changed while it was checked."
     except (OSError, RuntimeError):  # RuntimeError: links in a circle.
         return "it could not be checked."
+    return ""
+
+
+def credits_problem(home: Path) -> str:
+    """Whether `agy` turned credits on or broke their settings, or "". Changes nothing.
+
+    A missing setting or loose permissions are no problem: `open_home` repairs both, and
+    every request also turns credits off in its own settings.
+    """
+    for name, keys in CREDIT_SETTINGS:
+        path = home / name
+        try:
+            if not os.path.lexists(path):
+                continue
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return f"{name} is not a regular file."
+            inner = _loads_strict(path.read_bytes())
+            for key in keys[:-1]:
+                inner = inner.get(key, {})
+            if inner.get(keys[-1], False) is not False:
+                return f"{name} turns paid credits on."
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+            return f"{name} could not be read."
     return ""
 
 
@@ -993,10 +1018,14 @@ def _home_lock(folder: Path, wait: float, cancel) -> Iterator[None]:
 
 
 @contextmanager
-def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator[Path]:
+def open_home(
+    *, create: bool = False, wait: float = 0, cancel=None, recheck: bool = False
+) -> Iterator[Path]:
     """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
 
     The lock must cover writing the hook, running `agy` and reading the hook's log.
+    `recheck` refuses a home if, since it was last opened, its hook was called or changed,
+    or paid credits were turned on.
     """
     home = worker_home()
     if not create and not os.path.lexists(home):
@@ -1013,6 +1042,12 @@ def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator
                 home.mkdir(mode=0o700)
             if problem := home_problem(home):
                 raise _home_failure(problem)
+            # Under the lock and before the lines below, which reset what this looks at.
+            if recheck:
+                if tried_tool := hook_failure(home):
+                    raise tried_tool
+                if problem := credits_problem(home):
+                    raise _home_failure(problem)
             _turn_credits_off(home)
             # Also replaces any hooks file that was there, before `agy` can load it.
             install_hook(home)
@@ -2478,7 +2513,7 @@ def run_task(
                 "Antigravity CLI executable changed during preflight. Nothing was sent.",
             )
         # The checks above ran `agy` too, so look again right before anything is sent.
-        if problem := home_problem(home):
+        if problem := home_problem(home) or credits_problem(home):
             raise _home_failure(problem)
         # Not even the checks above may have called a tool or changed the hook.
         if problem := hook_failure(home):
@@ -2524,5 +2559,13 @@ def run_task(
             raise failure(
                 ErrorCode.PROVIDER_ERROR,
                 "Antigravity CLI version or executable changed during execution; result rejected.",
+            )
+        # The version check started `agy` once more.
+        if problem := hook_failure(home):
+            raise problem
+        if problem := home_problem(home) or credits_problem(home):
+            raise failure(
+                ErrorCode.PROVIDER_ERROR,
+                f"Antigravity left its separate folder unsafe: {problem} Result rejected.",
             )
     return parsed

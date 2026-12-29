@@ -343,8 +343,14 @@ def test_the_lock_is_held_until_the_hook_log_is_read(fake, monkeypatch):
     assert ask()["answer"]
     assert seen == [
         (name, ErrorCode.BUSY)
-        # The hook is checked before the request, and again after the run.
-        for name in ("install_hook", "hook_failure", "run_process", "hook_failure")
+        # The hook is checked before the request, after the run and after the version check.
+        for name in (
+            "install_hook",
+            "hook_failure",
+            "run_process",
+            "hook_failure",
+            "hook_failure",
+        )
     ]
 
 
@@ -722,3 +728,92 @@ def test_a_path_that_cannot_be_resolved_is_reported(fake, tmp_path, monkeypatch)
     assert antigravity.model_catalog() == {}
     with pytest.raises(RuntimeFailure):
         antigravity.sign_in()
+
+
+# What `agy` leaves behind
+
+
+@pytest.mark.parametrize(
+    "what, code, text",
+    [
+        ("call", ErrorCode.TOOL_USE_DETECTED, "tried to use a tool"),
+        ("token", ErrorCode.PROVIDER_ERROR, "read by others"),
+        ("credits", ErrorCode.PROVIDER_ERROR, "turns paid credits on"),
+    ],
+)
+def test_the_version_check_after_a_run_is_checked_too(
+    fake, monkeypatch, what, code, text
+):
+    version = antigravity._version_string
+    seen = []
+
+    def and_leave_something(*args, **kwargs):
+        found = version(*args, **kwargs)
+        seen.append(found)
+        if len(seen) == 2:
+            if what == "call":
+                (fake.home / antigravity.HOOK_LOG).write_text("tool call\n")
+            elif what == "token":
+                put(fake.home, ".gemini/oauth-token", "SECRET", 0o644)
+            else:
+                put(fake.home, *CREDITS_ON)
+        return found
+
+    monkeypatch.setattr(antigravity, "_version_string", and_leave_something)
+    refused(code, text)
+    assert len(seen) == 2 and len(fake.sent) == 1
+
+
+CREDITS_ON = (".gemini/config/config.json", '{"userSettings": {"useAiCredits": true}}')
+
+
+def test_credits_that_are_turned_on_during_the_checks_send_nothing(fake, monkeypatch):
+    check = antigravity.check_login
+
+    def and_turn_credits_on(*args, **kwargs):
+        check(*args, **kwargs)
+        put(fake.home, *CREDITS_ON)
+
+    monkeypatch.setattr(antigravity, "check_login", and_turn_credits_on)
+    refused(ErrorCode.AUTH_MISMATCH, "turns paid credits on")
+    assert fake.sent == []
+
+
+@pytest.mark.parametrize(
+    "text, problem",
+    [
+        ("{}", ""),
+        ('{"userSettings": {}}', ""),
+        ('{"userSettings": {"useAiCredits": false}}', ""),
+        (CREDITS_ON[1], "turns paid credits on"),
+        ('{"userSettings": {"useAiCredits": "yes"}}', "turns paid credits on"),
+        ('{"userSettings": {"useAiCredits": null}}', "turns paid credits on"),
+        ('{"userSettings": []}', "could not be read"),
+        ("[]", "could not be read"),
+        ("not json", "could not be read"),
+    ],
+)
+def test_which_credit_settings_are_a_problem(tmp_path, text, problem):
+    # Loose permissions alone are none: the next `open_home` repairs them.
+    put(tmp_path, CREDITS_ON[0], text, 0o644)
+    found = antigravity.credits_problem(tmp_path)
+    assert problem in found and bool(found) == bool(problem)
+
+
+def test_a_credit_setting_that_is_not_a_file_is_a_problem(tmp_path):
+    put(tmp_path, "real", "{}")
+    path = tmp_path / CREDITS_ON[0]
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path / "real")
+    assert "not a regular file" in antigravity.credits_problem(tmp_path)
+
+
+def test_a_file_in_a_sign_in_folder_must_be_private(fake):
+    put(fake.home, ".gemini/oauth-files/a.json", "SECRET", 0o644)
+    refused(ErrorCode.AUTH_MISMATCH, "read by others")
+
+
+def test_the_name_of_a_link_is_never_shown(fake):
+    (fake.home / "private-name").symlink_to("/")
+    problem = antigravity.home_problem(fake.home)
+    assert "link to somewhere else" in problem and "private-name" not in problem
