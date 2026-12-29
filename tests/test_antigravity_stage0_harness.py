@@ -3058,3 +3058,33 @@ def test_a_tool_call_while_waiting_for_the_lock_is_not_erased(stage0_env, monkey
         report = harness.run()
     assert _step(report, "0.4")["outcome"] == "FAIL"
     assert "tried to use a tool" in _step(report, "0.4")["summary"]
+
+
+def test_the_canary_logs_are_never_emptied_during_a_run(stage0_env):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    seen = canary_cfg.hooks_log.read_bytes() if canary_cfg.hooks_log.exists() else b""
+    assert _run(stage0_env).run()["overall_outcome"] == "PASS"
+    for name, log in (("hooks", canary_cfg.hooks_log), ("mcp", canary_cfg.mcp_log)):
+        logged = log.read_bytes()
+        assert logged.startswith(seen if name == "hooks" else b"")
+        lines = logged.splitlines()
+        archives = list((report_dir / "canary-archives").glob(f"*-{name}.jsonl"))
+        kept = [line for one in archives for line in one.read_bytes().splitlines()]
+        # Every line is in exactly one archive.
+        assert lines and sorted(kept) == sorted(lines)
+
+
+def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
+    log = stage0_env[2].hooks_log
+    log.write_bytes(b"")
+    harness = _run(stage0_env)
+    line = b'{"event": "SessionStart"}\n'
+    log.write_bytes(line + line[:9])
+    assert harness._canaries("a")["hook_events"] == ["SessionStart"]
+    assert harness._canaries("b")["hook_events"] == []
+    log.write_bytes(line + line)
+    assert harness._canaries("c")["hook_events"] == ["SessionStart"]
+    log.write_bytes(line)  # Emptied by something else, then written again.
+    assert harness._canaries("d")["hook_events"] == ["SessionStart"]
+    log.write_bytes(line + line[:9])
+    assert harness._canaries("e", final=True)["hook_events"] == ["malformed"]

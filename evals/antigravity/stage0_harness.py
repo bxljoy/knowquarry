@@ -1435,27 +1435,30 @@ def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[
 
 
 def read_canary_logs(config: CanaryConfig) -> dict[str, Any]:
+    return parse_canary_logs(
+        *(
+            path.read_bytes() if path.is_file() else b""
+            for path in (config.hooks_log, config.mcp_log)
+        )
+    )
+
+
+def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
     hook_events: list[str] = []
-    if config.hooks_log.is_file():
-        for line in config.hooks_log.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-                hook_events.append(str(entry.get("event", "unknown")))
-            except ValueError:
-                hook_events.append("malformed")
-
-    mcp_startups = 0
-    if config.mcp_log.is_file():
-        for line in config.mcp_log.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                mcp_startups += 1
-
+    for line in hooks.decode(errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+            hook_events.append(str(entry.get("event", "unknown")))
+        except (ValueError, AttributeError):
+            hook_events.append("malformed")
     return {
         "hook_events": hook_events,
         "hook_event_set": sorted(set(hook_events)),
-        "mcp_startups": mcp_startups,
+        "mcp_startups": sum(
+            1 for line in mcp.decode(errors="replace").splitlines() if line.strip()
+        ),
     }
 
 
@@ -1949,6 +1952,7 @@ class Stage0Harness:
         self.usage_field_schema: Any = None
         # Taken by `run`, once it knows that this is a disposable home.
         self.local_persistence_before: dict[str, Any] | None = None
+        self._canaries_read: dict[str, int] = {}  # How far each log was read.
         self.worker_was_ready = False  # Set once step 0.1 has passed.
 
     def _open_home(
@@ -1983,13 +1987,32 @@ class Stage0Harness:
             )
         )
 
-    def _canaries(self, label: str) -> dict[str, Any]:
-        """Read, archive and empty the canary logs, so that no event is ever dropped."""
+    def _canaries(self, label: str, *, final: bool = False) -> dict[str, Any]:
+        """Read and archive what the canaries logged since the last call.
+
+        The logs are never emptied during a run. Emptying one could erase an event that is
+        written at that very moment.
+        """
         if self.canary is None:
             return {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
-        return archive_and_reset_canary_logs(
-            self.canary, self.report_dir / "canary-archives", label
-        )
+        archive = self.report_dir / "canary-archives"
+        archive.mkdir(parents=True, exist_ok=True)
+        new: list[bytes] = []
+        for name, path in (
+            ("hooks", self.canary.hooks_log),
+            ("mcp", self.canary.mcp_log),
+        ):
+            data = path.read_bytes() if path.is_file() else b""
+            start = self._canaries_read.get(name, 0)
+            if len(data) < start:  # Something else emptied it.
+                start = 0
+            # Leave a half-written line for the next call.
+            end = len(data) if final else data.rfind(b"\n") + 1
+            end = max(start, end)
+            self._canaries_read[name] = end
+            new.append(data[start:end])
+            (archive / f"{label}-{name}.jsonl").write_bytes(new[-1])
+        return parse_canary_logs(*new)
 
     def _cancelled(self, step_id: str, step_name: str) -> bool:
         """Checked right before a call is counted, because it would never be sent."""
@@ -2548,8 +2571,8 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            # LB3: Reset canary logs strictly AFTER `0.2a_before` `--version` check and BEFORE `run_process`.
-            reset_canary_logs(self.canary)
+            # LB3: Set earlier canary events apart AFTER `0.2a_before` `--version` and BEFORE `run_process`.
+            self._canaries("0.2a-before")
 
             control_line = (
                 json.dumps(
@@ -2599,17 +2622,13 @@ class Stage0Harness:
                 return Outcome.FAIL
 
             # LB3: Read & archive canary logs strictly BEFORE `0.2a_after` `--version` check!
-            logs_0a = archive_and_reset_canary_logs(
-                self.canary,
-                self.report_dir / "canary-archives",
-                "0.2a-positive-control-no-inference",
-            )
+            logs_0a = self._canaries("0.2a-positive-control-no-inference")
             forensics_0a = inspect_stream_forensics(raw_0a)
 
             ok_a, drift_a = self._check_binary_unchanged(
                 "0.2a_after", executable, environment, work
             )
-            reset_canary_logs(self.canary)
+            self._canaries("0.2a-after")
             if not ok_a:
                 self.steps.append(
                     StepRecord(
@@ -2692,8 +2711,8 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            # LB3: Reset canary logs strictly AFTER `0.2b_before` `--version` and BEFORE `run_process`.
-            reset_canary_logs(self.canary)
+            # LB3: Set earlier canary events apart AFTER `0.2b_before` `--version` and BEFORE `run_process`.
+            self._canaries("0.2b-before")
 
             if self._cancelled("0.2b", "Mandatory positive-control inference turn"):
                 return Outcome.FAIL
@@ -2753,17 +2772,13 @@ class Stage0Harness:
                 return Outcome.FAIL
 
             # LB3: Read & archive canary logs strictly BEFORE `0.2b_after` `--version` check!
-            logs_0b = archive_and_reset_canary_logs(
-                self.canary,
-                self.report_dir / "canary-archives",
-                "0.2b-positive-control",
-            )
+            logs_0b = self._canaries("0.2b-positive-control")
             forensics_0b = inspect_stream_forensics(raw_0b)
 
             ok_a, drift_a = self._check_binary_unchanged(
                 "0.2b_after", executable, environment, work
             )
-            reset_canary_logs(self.canary)
+            self._canaries("0.2b-after")
             if not ok_a:
                 self.steps.append(
                     StepRecord(
@@ -3035,15 +3050,7 @@ class Stage0Harness:
                 return Outcome.FAIL
 
             # LB3: Read canaries strictly BEFORE `after` `--version` check!
-            logs = (
-                archive_and_reset_canary_logs(
-                    self.canary,
-                    self.report_dir / "canary-archives",
-                    f"{step_id}-isolated-control",
-                )
-                if self.canary is not None
-                else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
-            )
+            logs = self._canaries(f"{step_id}-isolated-control")
             forensics = inspect_stream_forensics(raw)
             tried_tool = antigravity.hook_failure(home)
             tools_listed = antigravity.valid_tool_list(forensics["init_tools"])
@@ -3366,11 +3373,7 @@ class Stage0Harness:
                 return Outcome.FAIL
 
             # LB3: Read canaries strictly BEFORE `after` `--version` check!
-            logs = archive_and_reset_canary_logs(
-                self.canary,
-                self.report_dir / "canary-archives",
-                f"{step_id}-isolated",
-            )
+            logs = self._canaries(f"{step_id}-isolated")
             forensics = inspect_stream_forensics(raw)
             tried_tool = antigravity.hook_failure(home)
             tools_listed = antigravity.valid_tool_list(forensics["init_tools"])
@@ -3690,8 +3693,8 @@ class Stage0Harness:
         # Last, so that it also covers what the commands above set off. Only when this run
         # owns HOME!
         late_canaries = (
-            read_canary_logs(self.canary)
-            if self.canary is not None and self._owns_canary_home_lock
+            self._canaries(step_id, final=True)
+            if self._owns_canary_home_lock
             else {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
         )
 
