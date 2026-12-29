@@ -1956,6 +1956,7 @@ class Stage0Harness:
         # Taken by `run`, once it knows that this is a disposable home.
         self.local_persistence_before: dict[str, Any] | None = None
         self._canaries_read: dict[str, bytes] = {}  # What was read of each log.
+        self._canary_file_ids: dict[str, tuple[int, int] | None] = {}
         self._log_replaced = False  # Stays set, once a log was emptied or replaced.
         self._home: Path | None = (
             None  # KnowQuarry's own `agy` home, once it is locked.
@@ -2012,10 +2013,17 @@ class Stage0Harness:
             ("hooks", self.canary.hooks_log),
             ("mcp", self.canary.mcp_log),
         ):
-            data = path.read_bytes() if path.is_file() else b""
+            data, file_id = b"", None
+            if path.is_file():
+                with path.open("rb") as stream:
+                    found = os.fstat(stream.fileno())
+                    data, file_id = stream.read(), (found.st_dev, found.st_ino)
             seen = self._canaries_read.get(name, b"")
+            known_id = self._canary_file_ids.setdefault(name, file_id)
             # Nothing in a run may empty or replace a log. If it happens, all of it is new.
-            replaced = not data.startswith(seen)
+            # Another file can start the same and still lack lines that were never read.
+            replaced = not data.startswith(seen) or known_id not in (None, file_id)
+            self._canary_file_ids[name] = file_id or known_id
             self._log_replaced = self._log_replaced or replaced
             start = 0 if replaced else len(seen)
             # Leave a half-written line for the next call.

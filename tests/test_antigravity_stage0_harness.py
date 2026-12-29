@@ -3326,3 +3326,43 @@ def test_a_log_emptied_during_the_control_still_fails_step_03(
     assert report["overall_outcome"] == "FAIL"
     assert _step(report, "0.3")["outcome"] == "FAIL"
     assert "log emptied or replaced" in _step(report, "0.3")["summary"]
+
+
+@pytest.mark.parametrize("how", ["swapped", "deleted"])
+def test_a_swapped_log_with_the_same_start_is_noticed(stage0_env, monkeypatch, how):
+    log = stage0_env[2].hooks_log
+    harness = _run(stage0_env)
+    opens = harness._open_home
+
+    def swap_it_first(step_id, step_name):
+        if step_id == "0.4":
+            seen = log.read_bytes()
+            with log.open("ab") as stream:
+                stream.write(b'{"event": "SessionStart"}\n')
+            other = log.with_name("other")
+            other.write_bytes(seen)
+            if how == "swapped":
+                other.replace(log)
+            else:
+                log.unlink()
+                other.unlink()
+        return opens(step_id, step_name)
+
+    monkeypatch.setattr(harness, "_open_home", swap_it_first)
+    report = harness.run()
+    assert _step(report, "0.4")["outcome"] == "FAIL"
+    assert "log emptied or replaced" in _step(report, "0.4")["summary"]
+
+
+def test_a_log_that_appears_later_is_not_a_replaced_one(stage0_env):
+    log = stage0_env[2].hooks_log
+    log.unlink(missing_ok=True)
+    harness = _run(stage0_env)
+    assert harness._canaries("a")["hook_events"] == []
+    log.write_bytes(b'{"event": "Stop"}\n')
+    assert harness._canaries("b")["hook_events"] == ["Stop"]
+    assert harness._canaries("c")["hook_events"] == []
+    other = log.with_name("other")
+    other.write_bytes(log.read_bytes())
+    other.replace(log)  # From then on, it is.
+    assert "log emptied or replaced" in harness._canaries("d")["hook_events"]
