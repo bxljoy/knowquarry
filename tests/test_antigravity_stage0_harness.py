@@ -3086,5 +3086,19 @@ def test_canary_events_are_read_once_and_in_whole_lines(stage0_env):
     assert harness._canaries("c")["hook_events"] == ["SessionStart"]
     log.write_bytes(line)  # Emptied by something else, then written again.
     assert harness._canaries("d")["hook_events"] == ["SessionStart"]
-    log.write_bytes(line + line[:9])
+    log.write_bytes(b'{"event": "Stop"}\n' + line)  # Replaced by a longer one.
+    assert harness._canaries("d2")["hook_events"] == ["Stop", "SessionStart"]
+    log.write_bytes(b'{"event": "Stop"}\n' + line + line[:9])
     assert harness._canaries("e", final=True)["hook_events"] == ["malformed"]
+
+
+@pytest.mark.parametrize("what", [None, *PROBLEMS])
+def test_unclear_billing_does_not_hide_a_problem_in_the_worker_home(stage0_env, what):
+    fake = stage0_env[1]
+    usage = json.loads(json.dumps(DEFAULT_USAGE)) | {"expireTime": "2026-12-31"}
+    fake.set(usage_payload=usage, misbehave=what and ["--status", 0, what])
+    first = _step(_run(stage0_env).run(), "0.1")
+    assert first["details"]["login_state"] == "unknown"
+    assert first["outcome"] == ("FAIL" if what else "INCONCLUSIVE")
+    assert (PROBLEMS[what] if what else "billing") in first["summary"]
+    assert fake.inference_calls == []

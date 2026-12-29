@@ -1952,7 +1952,7 @@ class Stage0Harness:
         self.usage_field_schema: Any = None
         # Taken by `run`, once it knows that this is a disposable home.
         self.local_persistence_before: dict[str, Any] | None = None
-        self._canaries_read: dict[str, int] = {}  # How far each log was read.
+        self._canaries_read: dict[str, bytes] = {}  # What was read of each log.
         self.worker_was_ready = False  # Set once step 0.1 has passed.
 
     def _open_home(
@@ -2003,13 +2003,13 @@ class Stage0Harness:
             ("mcp", self.canary.mcp_log),
         ):
             data = path.read_bytes() if path.is_file() else b""
-            start = self._canaries_read.get(name, 0)
-            if len(data) < start:  # Something else emptied it.
-                start = 0
+            seen = self._canaries_read.get(name, b"")
+            # If something else replaced the log, all of it is new.
+            start = len(seen) if data.startswith(seen) else 0
             # Leave a half-written line for the next call.
             end = len(data) if final else data.rfind(b"\n") + 1
             end = max(start, end)
-            self._canaries_read[name] = end
+            self._canaries_read[name] = data[:end]
             new.append(data[start:end])
             (archive / f"{label}-{name}.jsonl").write_bytes(new[-1])
         return parse_canary_logs(*new)
@@ -2457,6 +2457,22 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL, None
 
+            # A problem in KnowQuarry's own home is a FAIL, even if the billing is unclear.
+            if worker_problem:
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        "Non-inference preflight & binary pin",
+                        Outcome.FAIL,
+                        0,
+                        "KnowQuarry's own Antigravity home is not ready "
+                        f"({worker_problem}). If it isn't signed in, "
+                        "run `sign-in-worker` first.",
+                        details,
+                    )
+                )
+                return Outcome.FAIL, None
+
             # Stage 0A / 0B billing-safety rule (Scope #6 + XIA-120 L4):
             # Never bypass billing safety; record INCONCLUSIVE when consumer buckets are present
             # but adapter returns `unknown` (missing personal-plan discriminator) or `other_plan`
@@ -2508,7 +2524,7 @@ class Stage0Harness:
                         Outcome.FAIL,
                         0,
                         "KnowQuarry's own Antigravity home is not ready "
-                        f"({worker_problem or worker_login}). If it isn't signed in, "
+                        f"({worker_login}). If it isn't signed in, "
                         "run `sign-in-worker` first.",
                         details,
                     )
