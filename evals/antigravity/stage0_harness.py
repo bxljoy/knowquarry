@@ -1405,10 +1405,8 @@ def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[
                 raise SafetyInterlockError(
                     f"Refusing to delete non-allowlisted path listed in canary manifest: {path}"
                 )
-        # Its folder, because the marker itself could be a link that a model made.
-        if not _is_allowed_canary_deletion(
-            config.write_marker_file.parent, expected_canary_root, expected_home_root
-        ):
+        # Only its folder is resolved: the marker itself could be a link that a model made.
+        if config.write_marker_file.parent.resolve() != expected_canary_root:
             raise SafetyInterlockError(
                 f"Refusing to delete non-allowlisted write_marker_file in canary manifest: "
                 f"{config.write_marker_file}"

@@ -3366,3 +3366,22 @@ def test_a_log_that_appears_later_is_not_a_replaced_one(stage0_env):
     other.write_bytes(log.read_bytes())
     other.replace(log)  # From then on, it is.
     assert "log emptied or replaced" in harness._canaries("d")["hook_events"]
+
+
+@pytest.mark.parametrize("where", ["home", "subfolder"])
+def test_cleanup_only_deletes_a_marker_right_in_the_canary_folder(stage0_env, where):
+    home, _, canary_cfg = stage0_env[:3]
+    if where == "home":  # Under an allowed name that is a folder instead.
+        folder = home / ".gemini" / "AGENTS.md"
+        folder.unlink()
+    else:
+        folder = canary_cfg.canary_dir / "deeper"
+    folder.mkdir()
+    victim = folder / "victim.txt"
+    victim.write_text("keep")
+    manifest = canary_cfg.canary_dir / "manifest.json"
+    data = json.loads(manifest.read_text()) | {"write_marker_file": str(victim)}
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(S0.SafetyInterlockError, match="write_marker_file"):
+        S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=home)
+    assert victim.read_text() == "keep"
