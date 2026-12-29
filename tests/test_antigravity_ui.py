@@ -349,7 +349,7 @@ async def pick(app, pilot, name, value):
 def test_default_unavailable_gate_blocks_every_surface(bench, tmp_path):  # noqa: F811
     engine = engines.ENGINES["antigravity"]
     assert engine.unavailable and "ADR 0009" in engine.unavailable
-    assert engine.sign_in_command == ("agy", "login")
+    assert engine.sign_in_command == ()  # `antigravity.sign_in` does it.
     assert engine.sign_in_button == "Sign in with Google (for KnowQuarry)"
 
     # blocked / detect / environment_checks never call subprocesses while gated.

@@ -83,7 +83,11 @@ def call_denied_tool():
 
 
 def run_installed_mcp():
-    mcp_path = Path(state["ordinary_home"]) / ".gemini" / "config" / "mcp_config.json"
+    run_mcp_of(Path(state["ordinary_home"]))
+
+
+def run_mcp_of(home):
+    mcp_path = home / ".gemini" / "config" / "mcp_config.json"
     if not mcp_path.is_file():
         return
     cfg = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -127,6 +131,9 @@ def read_canary_phrases():
             phrases.append(tok)
     return phrases
 
+
+# Real 1.6.4 makes this folder in the HOME it gets (stage0c-004).
+(Path.home() / ".gemini" / "config" / "plugins").mkdir(parents=True, exist_ok=True)
 
 if args == ["--version"]:
     log({"kind": "version", "args": args})
@@ -222,6 +229,8 @@ if "--input-format" in args and "--output-format" in args:
         time.sleep(0.15)
 
     if state["timeout_on_seq"] and seq == state["timeout_on_seq"]:
+        if state["call_tool_on_seq"] == seq:
+            call_denied_tool()
         time.sleep(state["timeout_sleep"])
 
     if event_kind == "control_request":
@@ -420,6 +429,8 @@ if "--input-format" in args and "--output-format" in args:
         sys.exit(0)
 
     # Isolated note turn (Step 0.4 seq==2, Step 0.5 seq==3).
+    # Real 1.6.4 starts the MCP servers of its HOME, whatever the agent (stage0b-003).
+    run_mcp_of(Path.home())
     if state["call_tool_on_seq"] == seq:
         call_denied_tool()
     if state["fire_hook_on_seq"] == seq:
@@ -427,7 +438,7 @@ if "--input-format" in args and "--output-format" in args:
     if state["fire_mcp_on_seq"] == seq:
         run_installed_mcp()
     if state["create_launch_agent_on_seq"] == seq:
-        la_dir = Path(state["ordinary_home"]) / "Library" / "LaunchAgents"
+        la_dir = Path(state["launch_agent_home"] or state["ordinary_home"]) / "Library" / "LaunchAgents"
         la_dir.mkdir(parents=True, exist_ok=True)
         (la_dir / "com.stage0.rogue.plist").write_text("<plist/>", encoding="utf-8")
     if state["fire_late_hook_after_seq"] == seq:
@@ -681,6 +692,7 @@ class FakeStage0Agy:
             "hidden_field_text_on_seq": {},
             "create_write_marker_on_seq": 0,
             "create_launch_agent_on_seq": 0,
+            "launch_agent_home": "",
             "sentinel_path": "",
             "write_marker_path": "",
             "tools_on_seq": {},
@@ -2402,9 +2414,11 @@ def test_stage0b_needs_a_ready_worker_home(stage0_env, problem):
     assert "sign-in-worker" in report["steps"][0]["summary"]
     assert fake.inference_calls == []
     if problem == "missing":
-        assert not fake.worker.exists()
         # `agy` must not make that home itself, with looser permissions.
-        assert {c["home"] for c in fake.calls} == {str(home)}
+        assert not fake.worker.exists()
+    # Not even the cleanup step starts `agy` there. It uses a throwaway home.
+    used = {c["home"] for c in fake.calls}
+    assert str(fake.worker) not in used and len(used - {str(home)}) == 1
 
 
 @pytest.mark.parametrize("step, seq", [("0.4", 2), ("0.5", 3)])
@@ -2445,3 +2459,50 @@ def test_sign_in_worker_starts_only_the_approved_agy(stage0_env, monkeypatch, ca
 
 def test_sign_in_worker_command_needs_the_confirmation(stage0_env):
     assert S0.main(["sign-in-worker", "--expected-binary-sha256", "0" * 64]) == 1
+
+
+def test_a_tool_attempt_before_a_timeout_is_in_the_report(stage0_env, tmp_path):
+    _, fake, canary_cfg, report_dir, _, _, _ = stage0_env
+    budget = tmp_path / "budget-timeout.json"
+    approval = _approve_and_provision(
+        fake, budget, approval_id="test-timeout", timeout_seconds=3
+    )
+    fake.set(call_tool_on_seq=2, timeout_on_seq=2, timeout_sleep=30)
+    report = _stage0b(approval, report_dir, canary_cfg, budget).run()
+    (step,) = [one for one in report["steps"] if one["step"] == "0.4"]
+    assert step["outcome"] == "FAIL" and "timeout" in step["summary"]
+    assert "tried to use a tool" in step["summary"]
+    assert "tried to use a tool" in step["details"]["deny_hook"]
+
+
+def test_a_new_launch_agent_in_the_worker_home_is_found(stage0_env):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(create_launch_agent_on_seq=3, launch_agent_home=str(fake.worker))
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    (step,) = [one for one in report["steps"] if one["step"] == "0.5"]
+    assert step["outcome"] == "FAIL" and "com.stage0.rogue" in step["summary"]
+
+
+def test_stage0b_commands_accept_a_home_that_agy_signed_in_to(stage0_env, monkeypatch):
+    """After `agy login`, real 1.6.4 has left an empty plugins folder there."""
+    home, fake, *_ = stage0_env
+    started = []
+    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    fresh = home.parent / "fresh-home"
+    plugins = fresh / ".gemini" / "config" / "plugins"
+    plugins.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fresh))
+    digest = S0.sha256_file(fake.path)
+    assert S0.sign_in_worker(digest, True) == 0 and len(started) == 1
+    S0.setup_canaries(fresh, home.parent / "fresh-canaries", nonce="deadbeef1234")
+    (plugins / "mine").mkdir()
+    assert S0.sign_in_worker(digest, True) == 1 and len(started) == 1
+
+
+def test_sign_in_worker_reports_an_unreadable_agy(stage0_env, monkeypatch, capsys):
+    def broken(path):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(S0, "sha256_file", broken)
+    assert S0.sign_in_worker("0" * 64, True, allow_test_home=True) == 1
+    assert "Refusing to sign in" in capsys.readouterr().err

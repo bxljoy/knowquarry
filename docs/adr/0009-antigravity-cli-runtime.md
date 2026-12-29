@@ -107,7 +107,7 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 **Decisions:**
 
 1. **`agy` gets its own home**, `$XDG_DATA_HOME/knowquarry/antigravity-home` or `~/.local/share/knowquarry/antigravity-home`, with its own sign-in. The user's own `~/.gemini/` is neither used nor changed. This changes decision 3: conversations are now kept in that home.
-2. **The sign-in may be a private file** (accepted by the maintainer on 2026-12-28), on three conditions, all implemented. KnowQuarry checks before every run and after sign-in that the file is closed to others, and never opens it. The sign-in step says to click Cancel, not Reset To Defaults, if "Keychain Not Found" appears. The sign-in step and the docs say where the sign-in is stored.
+2. **The sign-in may be a private file** (accepted by the maintainer on 2026-12-28), on three conditions, all implemented. KnowQuarry checks before every run and after sign-in that files with a sign-in-like name are closed to others, and never opens them. The sign-in step says to click Cancel, not Reset To Defaults, if "Keychain Not Found" appears. The sign-in step and the docs say where the sign-in is stored.
 3. **One lock** covers checking the home, writing the hook, clearing its log, running `agy` and checking the hook afterwards.
 4. **A hook denies every tool.** Any entry in its log rejects the result as tool use. If the hook can't be written, nothing is sent. If it changed during the run, the result is rejected.
 5. **`init.tools` must be a list of names, but is no evidence.** Tool containment now rests on requests captured once for one exact version. Every new `agy` version needs its own Stage 0C run before it goes into `VERIFIED_VERSIONS`. This changes decisions 2 and 8.
@@ -117,7 +117,7 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 - No run proves by itself that it had no tools. The hook fails open, and an empty log doesn't prove that it worked.
 - The production hook script has only run offline. Stage 0C used the same format, but its script also saved the input.
 - Tools that Google may run on its own servers stay invisible.
-- Stage 0C used no real model. Whether a real one returns valid JSON, and whether requests look the same after a Google sign-in, is for Stage 0B.
+- Stage 0C used no real model. Whether a real one returns valid JSON is for Stage 0B. Whether `agy` offers the same tools after a Google sign-in can't be seen: those requests go to Google encrypted, and Stage 0B doesn't capture them.
 
 **Gate remains active:** `UNAVAILABLE` stays active. Stage 0B now runs its isolated steps in the separate home with the hook. It needs a new manifest, an independent review and separate maintainer approval.
 

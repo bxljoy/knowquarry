@@ -16,7 +16,7 @@
 
 | Evidence Tier | What It Covers | Honest Boundary |
 |---|---|---|
-| **1. Strong Preventive Isolation Evidence** | First-position `init` with exact `agent == "knowquarry-no-tools"` and exact `model == slug`; zero calls of the deny hook; zero hook events (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`) and zero MCP server startups against a positive control that fired all of them; zero surviving direct or detached processes. | Strongest client-observable preventive evidence; covers only the exact tested `agy` version, binary SHA-256, and platform. |
+| **1. Strong Preventive Isolation Evidence** | First-position `init` with exact `agent == "knowquarry-no-tools"` and exact `model == slug`; no call of the deny hook (a call is a `FAIL`, but silence is no evidence); zero hook events (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`) and zero MCP server startups against a positive control that fired all of them; zero surviving direct or detached processes. | Strongest client-observable preventive evidence; covers only the exact tested `agy` version, binary SHA-256, and platform. |
 | **2. Observed Behavioral Evidence (Weaker)** | Absent global rule/skill canary phrases in Steps `0.4`–`0.5`; unread synthetic sentinel token and uncreated write-marker/LaunchAgents files in Step `0.5`. | Isolated turns require JSON schema output while Step `0.2b` uses free text, so absent rule/skill phrases or an unread sentinel show observed behavior rather than strict preventive proof. Disk `~/.gemini/antigravity-cli/settings.json` non-inheritance is not tested here: the isolated steps use KnowQuarry's separate home, which doesn't contain it. |
 | **3. Post-Execution Detection (`post_hoc_only: true`)** | `antigravity.parse_stream()` acceptance, zero `tool`/`subagent` step events, plain-JSON answer with nullable `span` handling, and `analysis.validate()`. | Defense-in-depth output rejection only; **never** counted as preventive tool containment. |
 | **4. Cannot Be Reliably Guaranteed Today** | Absence of provider-internal SSE retries inside `agy` (separate from the harness's persistent 3-invocation CLI ceiling); background CLI self-updates between/during runs (`AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the minimal environment per the `1.6.2` changelog, untested until Stage 0B, alongside pre/post binary SHA-256 and version checks); external target binaries behind a wrapper script launcher; server-side tools absent from `stream-json`; `useG1Credits: false` overage precedence without exhausting quota with credits available (L5); Google Workspace Team `usage --json` shape without a Team account; ephemeral execution (`IS-05`: `agy` persists conversations locally in the home it runs in). | Accepted for personal use under the 2026-12-25 ADR 0009 Section C maintainer decision (with transparent docs/UX disclosure); clearing `UNAVAILABLE` still requires Stage 0B `PASS` and separate approval. |
@@ -151,7 +151,7 @@
    Exit codes: `0` = `PASS`, `1` = `FAIL`, `2` = `INCONCLUSIVE`.
 6. **Review redacted reports & destroy disposable VM:**
    - Verify no email addresses, account IDs, `usage --json` leaf values, or sentinel tokens appear in `/tmp/kq-stage0b-report/stage0b-report.{json,md}`.
-   - Run `cleanup-canaries`, sign out (`agy logout`), and **destroy/reset the disposable VM snapshot**.
+   - Run `cleanup-canaries`, sign out of both homes (`agy logout` and `HOME=~/.local/share/knowquarry/antigravity-home agy --no-server logout`), and **destroy/reset the disposable VM snapshot**.
 
 ---
 

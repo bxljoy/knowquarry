@@ -209,6 +209,9 @@ def log(entry):
     with (here / "calls.jsonl").open("a") as stream:
         stream.write(json.dumps(entry) + "\\n")
 
+# Real 1.6.4 makes this folder in the HOME it gets (`stage0c-004`).
+(Path(os.environ["HOME"]) / ".gemini/config/plugins").mkdir(parents=True, exist_ok=True)
+
 def call_tools(times):
     # Run the installed PreToolUse hooks as real `agy` does, with a large input.
     hooks = Path(os.environ["HOME"]) / ".gemini" / "config" / "hooks.json"

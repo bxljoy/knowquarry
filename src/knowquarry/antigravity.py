@@ -95,20 +95,32 @@ HOME_LOCK = ".antigravity-home.lock"
 HOME_BUSY = "Another Antigravity run or sign-in is active. Nothing was sent."
 # Only names and permissions of these files are ever read. `stage0c-005` found the sign-in
 # in one of them, with mode 0600.
-SIGN_IN_FILE = re.compile(r"token|oauth|credential|secret", re.IGNORECASE)
-# What `agy` would load into every run. None of it belongs in KnowQuarry's own home.
+SIGN_IN_FILE = re.compile(
+    r"token|oauth|credential|secret|unified.?session", re.IGNORECASE
+)
+# What `agy` would load into every run, from Google's customization, rules and skills docs
+# (checked 2026-12-29). None of it belongs in KnowQuarry's own home.
 # `agy` 1.6.4 makes an empty `plugins` folder itself (`stage0c-004`).
 CUSTOMIZATIONS = (
+    ".agent",
     ".agents",
     ".gemini/AGENTS.md",
     ".gemini/GEMINI.md",
+    ".gemini/antigravity-cli/skills",
     ".gemini/skills",
     ".gemini/config/AGENTS.md",
+    ".gemini/config/GEMINI.md",
     ".gemini/config/agents",
+    ".gemini/config/agents.json",
     ".gemini/config/mcp_config.json",
     ".gemini/config/plugins",
+    ".gemini/config/plugins.json",
     ".gemini/config/rules",
+    ".gemini/config/rules.json",
     ".gemini/config/skills",
+    ".gemini/config/skills.json",
+    ".gemini/config/workflows",
+    ".gemini/config/workflows.json",
 )
 # AI credits stay off in the files too, not only in each run's settings.
 CREDIT_SETTINGS = (
@@ -870,7 +882,16 @@ def home_problem(home: Path) -> str:
     try:
         if not _is_private(home, stat.S_ISDIR):
             return f"{home} must be a real folder that only you can open."
-        for name in (".gemini", ".gemini/config", ".gemini/antigravity-cli"):
+        if home.resolve() != home:
+            return f"{home} is reached through a link."
+        if home.samefile(Path.home()):
+            return f"{home} is your own home folder."
+        for name in (
+            ".gemini",
+            ".gemini/config",
+            ".gemini/antigravity-cli",
+            os.path.dirname(HOOK_SCRIPT),
+        ):
             folder = home / name
             if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
                 return f"{name} is not a real folder."
@@ -881,28 +902,29 @@ def home_problem(home: Path) -> str:
             if path.is_dir():
                 if any(path.iterdir()):
                     return f"{name} is not empty."
-            elif path.exists() and path.lstat().st_size:
-                return f"{name} is not empty."
+            elif path.exists():
+                found = path.lstat()
+                if found.st_size or not stat.S_ISREG(found.st_mode):
+                    return f"{name} is not empty."
 
         def refuse(error: OSError) -> None:
             raise error
 
-        data = home / ".gemini"
-        for folder, folders, files in (
-            os.walk(data, onerror=refuse) if data.exists() else ()
-        ):
-            for name in files:
-                if SIGN_IN_FILE.search(name) and not _is_private(
-                    Path(folder, name), stat.S_ISREG
-                ):
-                    return "a sign-in file can be read by others, or is a link."
-            for name in folders:
-                if SIGN_IN_FILE.search(name) and Path(folder, name).is_symlink():
-                    return "a sign-in folder is a link."
+        for folder, folders, files in os.walk(home, onerror=refuse):
+            for name in (*folders, *files):
+                path = Path(folder, name)
+                sign_in = SIGN_IN_FILE.search(name)
+                if path.is_symlink():
+                    if sign_in:
+                        return "a sign-in file or folder is a link."
+                    if not path.resolve().is_relative_to(home):
+                        return f"{path.relative_to(home)} is a link to somewhere else."
+                elif sign_in and name in files and not _is_private(path, stat.S_ISREG):
+                    return "a sign-in file can be read by others."
     except FileNotFoundError:
         # A missing home is handled by the caller. Here, something vanished meanwhile.
         return "it changed while it was checked."
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: links in a circle.
         return "it could not be checked."
     return ""
 
@@ -921,10 +943,10 @@ def _turn_credits_off(home: Path) -> None:
                 inner = inner.setdefault(key, {})
             unchanged = inner.get(keys[-1]) is False
             inner[keys[-1]] = False
-        except (ValueError, AttributeError, TypeError, RecursionError):
-            raise _home_failure(f"{name} could not be read.") from None
-        if not unchanged:
-            _write_private(path, encode(settings))
+            if not unchanged:
+                _write_private(path, encode(settings))
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+            raise _home_failure(f"{name} could not be read or changed.") from None
 
 
 @contextmanager
@@ -934,28 +956,31 @@ def open_home(*, create: bool = False) -> Iterator[Path]:
     The lock must cover writing the hook, running `agy` and reading the hook's log.
     """
     home = worker_home()
-    if not create and not home.is_dir():
+    if not create and not os.path.lexists(home):
         raise failure(
             ErrorCode.AUTH_MISMATCH,
             "Antigravity is not signed in for KnowQuarry. Run `knowquarry setup`. "
             "Nothing was sent.",
         )
+    ready = False
     try:
         home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError:
-        raise _home_failure("it could not be made.") from None
-    try:
         with exclusive_run(home.parent, LABEL, HOME_LOCK, HOME_BUSY):
-            if create:
-                home.mkdir(mode=0o700, exist_ok=True)
+            if create and not os.path.lexists(home):
+                home.mkdir(mode=0o700)
             if problem := home_problem(home):
                 raise _home_failure(problem)
             _turn_credits_off(home)
+            # Also replaces any hooks file that was there, before `agy` can load it.
+            install_hook(home)
+            ready = True
             yield home
     except RuntimeFailure:
         raise
-    except Failure:
-        raise _home_failure("its folder is a link.") from None
+    except (Failure, OSError):
+        if ready:  # Not about the home: it came from the caller's own work.
+            raise
+        raise _home_failure("it could not be opened.") from None
 
 
 def _hook_files(home: Path) -> dict[Path, bytes]:
@@ -1000,15 +1025,19 @@ def install_hook(home: Path) -> None:
 
 def hook_failure(home: Path) -> RuntimeFailure | None:
     """After a run: what the hook's files say against the result, or None."""
+    called = changed = False
+    # Look at the log by itself, so that no other problem can hide a tool call.
     try:
         log = home / HOOK_LOG
         called = not _is_private(log, stat.S_ISREG) or bool(log.lstat().st_size)
-        changed = any(
-            path.is_symlink() or path.read_bytes() != content
-            for path, content in _hook_files(home).items()
-        )
     except OSError:
-        called, changed = False, True
+        changed = True
+    try:
+        for path, content in _hook_files(home).items():
+            if not _is_private(path, stat.S_ISREG) or path.read_bytes() != content:
+                changed = True
+    except OSError:
+        changed = True
     if called:
         return failure(
             ErrorCode.TOOL_USE_DETECTED,
@@ -1181,13 +1210,16 @@ def model_catalog() -> dict[str, tuple[str, ...]]:
     if executable is None:
         return {}
     executable = os.path.abspath(executable)
-    home = worker_home()
-    if not home.is_dir() or home_problem(home):
+    try:
+        with (
+            open_home() as home,
+            task_directory("knowquarry-antigravity-models-") as root,
+        ):
+            environment = environment_for(executable, root, home)
+            settings_path = _write_settings(root)
+            return _model_catalog(executable, environment, root / "work", settings_path)
+    except RuntimeFailure:
         return {}
-    with task_directory("knowquarry-antigravity-models-") as root:
-        environment = environment_for(executable, root, home)
-        settings_path = _write_settings(root)
-        return _model_catalog(executable, environment, root / "work", settings_path)
 
 
 def list_models() -> list[str] | None:
@@ -1627,19 +1659,24 @@ def detect() -> dict:
     if executable is None:
         return found
     executable = os.path.abspath(executable)
-    home = worker_home()
     with task_directory("knowquarry-antigravity-") as root:
         work = root / "work"
-        # Without a safe home, only the version is read, in a home that is thrown away.
-        login = "signed_out" if not os.path.lexists(home) else "unsafe_home"
-        usable = login == "unsafe_home" and not home_problem(home)
-        environment = environment_for(
-            executable, root, home if usable else root / "home"
-        )
-        version = _version_string(executable, environment, work)
-        if usable:
-            settings_path = _write_settings(root)
-            login = login_state(executable, environment, work, settings_path)
+        try:
+            with open_home() as home:
+                environment = environment_for(executable, root, home)
+                version = _version_string(executable, environment, work)
+                settings_path = _write_settings(root)
+                login = login_state(executable, environment, work, settings_path)
+        except RuntimeFailure as exc:
+            if exc.code is ErrorCode.BUSY:
+                login = "in_use"
+            elif os.path.lexists(worker_home()):
+                login = "unsafe_home"
+            else:
+                login = "signed_out"
+            # Read only the version, in a home that is thrown away.
+            environment = environment_for(executable, root, root / "home")
+            version = _version_string(executable, environment, work)
         return found | {
             "installed": True,
             "version": version,

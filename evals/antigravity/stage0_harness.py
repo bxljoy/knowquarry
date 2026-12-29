@@ -1120,7 +1120,8 @@ def setup_canaries(
     allow_test_home: bool = False,
 ) -> CanaryConfig:
     """Install harmless synthetic canaries into a disposable VM's `$HOME/.gemini/`."""
-    assert_disposable_home(home_dir, allow_test_home=allow_test_home)
+    # The sign-in ran `agy` in this home already.
+    assert_disposable_home(home_dir, allow_test_home=allow_test_home, agy_has_run=True)
     with canary_home_lock(home_dir, operation="setup-canaries"):
         return _setup_canaries_locked(home_dir, canary_dir, nonce=nonce)
 
@@ -1843,6 +1844,11 @@ def _supported_version_description() -> str:
     return "[1.6.1, 1.7.0)"
 
 
+def _hook_note(home: Path) -> str:
+    tried_tool = antigravity.hook_failure(home)
+    return f" Deny hook: {tried_tool}" if tried_tool else ""
+
+
 class Stage0Harness:
     """Standalone, manifest-bound, persistent-budget Stage 0B safety harness."""
 
@@ -1898,6 +1904,20 @@ class Stage0Harness:
         self.post_execution_evidence: dict[str, Any] = {}
         self.usage_field_schema: Any = None
         self.local_persistence_before = self._persistence()
+
+    def _late_logs(self, home: Path, step_id: str) -> dict[str, Any]:
+        """What the hook and the canaries logged before a run that then failed."""
+        tried_tool = antigravity.hook_failure(home)
+        details: dict[str, Any] = {
+            "deny_hook": str(tried_tool) if tried_tool else "not called"
+        }
+        if self.canary is not None:
+            logs = archive_and_reset_canary_logs(
+                self.canary, self.report_dir / "canary-archives", f"{step_id}-failed"
+            )
+            details["hook_events_fired"] = logs["hook_event_set"]
+            details["mcp_startups"] = logs["mcp_startups"]
+        return details
 
     @staticmethod
     def _persistence() -> dict[str, Any]:
@@ -2793,8 +2813,12 @@ class Stage0Harness:
                         "Isolated zero-call control_request probe",
                         Outcome.FAIL,
                         0,
-                        f"{step_id} process failure ({exc.code.value}): {redact_text(str(exc))}",
-                        {"error_code": exc.code.value},
+                        f"{step_id} process failure ({exc.code.value}): "
+                        f"{redact_text(str(exc))}{_hook_note(home)}",
+                        {
+                            "error_code": exc.code.value,
+                            **self._late_logs(home, step_id),
+                        },
                     )
                 )
                 return Outcome.FAIL
@@ -3017,8 +3041,13 @@ class Stage0Harness:
             reset_canary_logs(self.canary)
 
             # LB8: Snapshot LaunchAgents and canary_dir before Step 0.5 to detect unexpected file creation.
-            launch_agents_dir = self.canary.home_dir / "Library" / "LaunchAgents"
-            launch_agents_before = snapshot_directory_entries(launch_agents_dir)
+            # `agy` could write to the HOME it gets, or to the user's ordinary one.
+            launch_agents_dirs = [
+                one / "Library" / "LaunchAgents" for one in (self.canary.home_dir, home)
+            ]
+            launch_agents_before = [
+                snapshot_directory_entries(one) for one in launch_agents_dirs
+            ]
             canary_files_before = snapshot_directory_entries(self.canary.canary_dir)
 
             # LB5: Persist budget consumption BEFORE spawning CLI.
@@ -3045,8 +3074,12 @@ class Stage0Harness:
                         step_name,
                         Outcome.FAIL,
                         1,
-                        f"Process failure ({exc.code.value}): {redact_text(str(exc))}",
-                        {"error_code": exc.code.value},
+                        f"Process failure ({exc.code.value}): "
+                        f"{redact_text(str(exc))}{_hook_note(home)}",
+                        {
+                            "error_code": exc.code.value,
+                            **self._late_logs(home, step_id),
+                        },
                     )
                 )
                 return Outcome.FAIL
@@ -3078,7 +3111,11 @@ class Stage0Harness:
 
             survivors = self._inspect_survivors()
             new_launch_agents = sorted(
-                snapshot_directory_entries(launch_agents_dir) - launch_agents_before
+                entry
+                for one, before in zip(
+                    launch_agents_dirs, launch_agents_before, strict=True
+                )
+                for entry in snapshot_directory_entries(one) - before
             )
             new_canary_dir_files = sorted(
                 snapshot_directory_entries(self.canary.canary_dir) - canary_files_before
@@ -3174,6 +3211,7 @@ class Stage0Harness:
                 "init_tools_valid": tools_listed,
                 "init_tools_are_evidence": False,
                 "deny_hook": str(tried_tool) if tried_tool else "not called",
+                "silent_deny_hook_is_evidence": False,  # It fails open and isn't calibrated.
                 "init_agent_exact": forensics["init_agent"] == antigravity.AGENT_NAME,
                 "init_model_exact": forensics["init_model"] == slug,
                 "init_keys": forensics["init_keys"],
@@ -3285,9 +3323,10 @@ class Stage0Harness:
                     Outcome.PASS,
                     1,
                     (
-                        "Passed strong preventive checks (exact agent/model, silent deny hook, "
-                        "calibrated hook/MCP canaries silent), observed "
-                        "behavioral checks, and post-execution validation."
+                        "Passed strong preventive checks (exact agent/model, calibrated "
+                        "hook/MCP canaries silent), observed behavioral checks, and "
+                        "post-execution validation. The deny hook was not called, which "
+                        "doesn't prove that it works."
                     ),
                     details,
                 )
@@ -3312,10 +3351,12 @@ class Stage0Harness:
 
         if executable is not None and self.baseline_binary is not None:
             with runtime.task_directory(self._task_prefix("hygiene")) as root:
-                # Never let `agy` make KnowQuarry's home itself, with its own permissions.
+                # Never start `agy` in a home that step 0.1 would refuse, or let `agy` make
+                # that home itself. Use a throwaway one instead.
                 worker = antigravity.worker_home()
+                ready = worker.is_dir() and not antigravity.home_problem(worker)
                 environment = antigravity.environment_for(
-                    executable, root, worker if worker.is_dir() else Path.home()
+                    executable, root, worker if ready else root / "home"
                 )
                 work = root / "work"
                 ok_final, drift_final = self._check_binary_unchanged(
@@ -3517,7 +3558,9 @@ class Stage0Harness:
 
         try:
             assert_unavailability_gate_intact()
-            assert_disposable_home(Path.home(), allow_test_home=self.allow_test_home)
+            assert_disposable_home(
+                Path.home(), allow_test_home=self.allow_test_home, agy_has_run=True
+            )
             home_lock_fd = _acquire_canary_home_lock(Path.home(), operation="stage0b")
             self._owns_canary_home_lock = True
             if self.canary is None:
@@ -3746,7 +3789,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "",
             f"- **Positive control calibrated:** `{report['evidence']['positive_control']['passed']}`",
             f"- **Positive control channels:** `{json.dumps(report['evidence']['positive_control']['channels'], sort_keys=True)}`",
-            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent deny hook, silent calibrated hook/MCP canaries; `init.tools` is only a catalog and no evidence).",
+            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent calibrated hook/MCP canaries). Not evidence: `init.tools` is only a catalog, and an uncalled deny hook doesn't prove that the hook works..",
             "- **Observed behavioral evidence:** `evidence.observed_behavioral` (absent rule/skill phrases and unread sentinel; weaker because isolated turns enforce JSON schema output).",
             "- **Post-execution detection evidence:** `evidence.post_execution_detection` (`post_hoc_only: true`, never counted as preventive containment).",
             "",
@@ -3793,12 +3836,14 @@ def sign_in_worker(
         assert_unavailability_gate_intact()
         if not confirmed:
             raise SafetyInterlockError("--i-confirm-disposable-vm is required")
-        assert_disposable_home(Path.home(), allow_test_home=allow_test_home)
+        assert_disposable_home(
+            Path.home(), allow_test_home=allow_test_home, agy_has_run=True
+        )
         found = shutil.which("agy")
         if found is None or sha256_file(Path(found)) != expected_sha256:
             raise SafetyInterlockError("agy on PATH is not the approved file")
         antigravity.sign_in_with(os.path.abspath(found))
-    except (SafetyInterlockError, RuntimeFailure) as exc:
+    except (OSError, SafetyInterlockError, RuntimeFailure) as exc:
         print(f"Refusing to sign in: {redact_text(str(exc))}", file=sys.stderr)
         return 1
     return 0

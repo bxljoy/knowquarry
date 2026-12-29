@@ -124,7 +124,7 @@ ENGINES = {
             "be a private file there."
         ),
         sign_in_button="Sign in with Google (for KnowQuarry)",
-        sign_in_command=("agy", "login"),
+        # No `sign_in_command`: `antigravity.sign_in` uses KnowQuarry's own home.
         explicit_effort=True,
     ),
     "claude-code": Engine(  # The removed API-key mode.
@@ -209,6 +209,11 @@ ANTIGRAVITY = {
         False,
         "Antigravity isn't signed in with an eligible personal Google AI plan.",
         "Sign in with your personal Google Account through `knowquarry setup`.",
+    ),
+    "in_use": Readiness(
+        False,
+        "Antigravity is busy with another run or sign-in.",
+        "Wait for it to finish, then check again.",
     ),
     "unsafe_home": Readiness(
         False,
