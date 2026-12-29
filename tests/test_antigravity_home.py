@@ -7,6 +7,8 @@ import json
 import os
 import stat
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ def fake(tmp_path, monkeypatch):
     agy.set(answer={"answer": "A ranking function."})
     monkeypatch.setenv("PATH", on_path(agy))
     monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0)
     return agy
 
 
@@ -91,6 +94,7 @@ def test_every_agy_start_of_a_run_uses_it(fake):
         ".gemini/config/GEMINI.md",
         ".gemini/config/agents",
         ".gemini/config/agents.json",
+        ".gemini/config/global_workflows",
         ".gemini/config/mcp_config.json",
         ".gemini/config/plugins",
         ".gemini/config/plugins.json",
@@ -209,14 +213,14 @@ def test_unreadable_credit_settings_block_the_run(fake, text):
     assert fake.calls == [] and path.read_text() == text
 
 
-@pytest.mark.parametrize("kind", ["folder", "unreadable", "read-only"])
+@pytest.mark.parametrize("kind", ["folder", "unreadable"])
 def test_credit_settings_that_cannot_be_changed_block_the_run(fake, kind):
     path = fake.home / ".gemini/config/config.json"
     if kind == "folder":
         path.mkdir(parents=True)
     else:
         put(fake.home, ".gemini/config/config.json", "{}")
-        path.chmod(0o400 if kind == "read-only" else 0)
+        path.chmod(0)
     refused(ErrorCode.AUTH_MISMATCH, "could not be read or changed")
     assert fake.calls == []
 
@@ -339,8 +343,8 @@ def test_the_lock_is_held_until_the_hook_log_is_read(fake, monkeypatch):
     assert ask()["answer"]
     assert seen == [
         (name, ErrorCode.BUSY)
-        # First before any `agy` start, and again to empty the log before the request.
-        for name in ("install_hook", "install_hook", "run_process", "hook_failure")
+        # The hook is checked before the request, and again after the run.
+        for name in ("install_hook", "hook_failure", "run_process", "hook_failure")
     ]
 
 
@@ -576,3 +580,116 @@ def test_a_folder_linked_within_the_home_is_a_problem(fake, name):
     (fake.home / name).parent.mkdir(exist_ok=True)
     (fake.home / name).symlink_to(fake.home / "other")
     assert "not a real folder" in antigravity.home_problem(fake.home)
+
+
+# Replacing files that are already there
+
+
+@pytest.mark.parametrize(
+    "name", [antigravity.HOOKS_FILE, antigravity.HOOK_SCRIPT, antigravity.HOOK_LOG]
+)
+def test_a_file_that_shares_its_content_with_another_one_is_left_alone(
+    fake, tmp_path, name
+):
+    outside = put(tmp_path, "mine", "keep this")
+    path = fake.home / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.hardlink_to(outside)
+    assert ask()["answer"]
+    assert outside.read_text() == "keep this"
+    assert not list(fake.home.rglob(".knowquarry-*"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        antigravity.HOOKS_FILE,
+        antigravity.HOOK_SCRIPT,
+        antigravity.HOOK_LOG,
+        ".gemini/config/config.json",
+    ],
+)
+def test_a_pipe_never_blocks_the_check(fake, name):
+    path = fake.home / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.mkfifo(path)
+    # Without the check this would hang, so do it in a process that can be stopped.
+    code = "from knowquarry import antigravity as a\nwith a.open_home(): pass"
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert done.returncode == 1 and "Nothing was sent" in done.stderr
+
+
+def test_a_failed_replacement_leaves_the_old_file(tmp_path, monkeypatch):
+    path = put(tmp_path, "file", "old")
+
+    def fail(*_):
+        raise OSError("disk")
+
+    monkeypatch.setattr(antigravity.os, "replace", fail)
+    with pytest.raises(OSError, match="disk"):
+        antigravity._replace_private(path, b"new")
+    assert [one.read_text() for one in tmp_path.iterdir()] == ["old"]
+
+
+# What happens before the request
+
+
+@pytest.mark.parametrize("what", ["call", "change"])
+def test_a_tool_call_or_change_during_the_checks_sends_nothing(fake, monkeypatch, what):
+    check = antigravity.check_login
+
+    def and_touch_the_hook(*args, **kwargs):
+        check(*args, **kwargs)
+        name = antigravity.HOOK_LOG if what == "call" else antigravity.HOOK_SCRIPT
+        (fake.home / name).write_text("tool call\n")
+
+    monkeypatch.setattr(antigravity, "check_login", and_touch_the_hook)
+    code = ErrorCode.TOOL_USE_DETECTED if what == "call" else ErrorCode.PROVIDER_ERROR
+    refused(code, "Nothing was sent")
+    assert fake.sent == []
+
+
+def test_a_run_waits_while_setup_checks_the_sign_in(fake, monkeypatch):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+    entered, leave = threading.Event(), threading.Event()
+
+    def setup():
+        with antigravity.open_home():
+            entered.set()
+            leave.wait(20)
+
+    thread = threading.Thread(target=setup)
+    thread.start()
+    assert entered.wait(20)
+    timer = threading.Timer(0.5, leave.set)
+    timer.start()
+    try:
+        assert ask()["answer"]
+    finally:
+        leave.set()
+        thread.join()
+
+
+def test_waiting_for_setup_can_be_canceled(fake, monkeypatch):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 60)
+    cancel = threading.Event()
+    cancel.set()
+    with antigravity.open_home(), pytest.raises(RuntimeFailure) as caught:
+        antigravity.call(OPTIONS, TASK, 20, RunDiagnostics(cancel=cancel))
+    assert caught.value.code is ErrorCode.CANCELLED and fake.calls == []
+
+
+def test_a_path_that_cannot_be_resolved_is_reported(fake, tmp_path, monkeypatch):
+    (tmp_path / "loop").symlink_to("loop")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "loop"))
+    refused(ErrorCode.AUTH_MISMATCH, "Nothing was sent")
+    assert antigravity.detect()["login"] in {"unsafe_home", "signed_out"}
+    assert antigravity.model_catalog() == {}
+    with pytest.raises(RuntimeFailure):
+        antigravity.sign_in()

@@ -60,6 +60,7 @@ changed, and your own `agy` never gets KnowQuarry's hook.
 - **One at a time.** One lock covers the checks, the hook, the run and the checks after it.
   A second run or sign-in, from any workspace, stops with `busy`. Setup and Settings use the
   same lock while they check the sign-in, and show that Antigravity is busy during a run.
+  A run waits up to 10 seconds for the lock, so such a check doesn't stop it.
 - **AI credits** are also turned off in this folder's own settings files.
 - **To sign out:**
 
@@ -199,8 +200,9 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
   the model was really offered. So no run proves by itself that it had no tools. That rests
   on the requests captured in Stage 0C, for one exact version. Every new `agy` version needs
   its own Stage 0C run before it goes into `VERIFIED_VERSIONS`.
-- **A hook denies every tool:** right before each run, KnowQuarry writes a `PreToolUse` hook
-  with matcher `"*"` into the separate home. It reads and discards its whole input, adds one
+- **A hook denies every tool:** before each `agy` start, KnowQuarry writes a `PreToolUse` hook
+  with matcher `"*"` into the separate home. Right before the request it checks that the hook
+  is unchanged and wasn't called. It reads and discards its whole input, adds one
   fixed line to a log and denies the call. After the run, any log entry rejects the result as
   `tool_use_detected`, even if the run also failed in another way. Changed hook files reject
   it too. The hook fails open: if `agy` can't run it, the tool may still run. An empty log

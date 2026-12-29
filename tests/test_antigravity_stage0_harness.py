@@ -6,6 +6,7 @@ and `antigravity.UNAVAILABLE` remains active throughout every test.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -149,6 +150,10 @@ if args == ["--version"]:
 
 if "login" in args and "--status" in args:
     log({"kind": "login_status", "args": args, "has_settings": "--settings" in args})
+    start = state["worker_signed_out_from_seq"]
+    if start is not None and state["stream_seq"] >= start and str(Path.home()) != state["ordinary_home"]:
+        print("Not signed in.")
+        sys.exit(1)
     print(state["login_status_text"])
     sys.exit(state["login_status_rc"])
 
@@ -307,7 +312,7 @@ if "--input-format" in args and "--output-format" in args:
                 }
             )
         )
-        sys.exit(0)
+        sys.exit(state["exit_in_03"])  # Documented as 2.
 
     # Persist a synthetic brain directory entry for IS-05 observation.
     conv_id = f"conv-stage0-{seq:02d}"
@@ -673,6 +678,8 @@ class FakeStage0Agy:
             "raw_02b_stdout": None,
             "extra_result_in_02b": False,
             "omit_init_in_03": False,
+            "exit_in_03": 2,
+            "worker_signed_out_from_seq": None,
             "tools_in_03": list(REAL_TOOL_LIST),
             "agent_in_03": None,
             "turns_in_03": 0,
@@ -2454,7 +2461,7 @@ def test_sign_in_worker_starts_only_the_approved_agy(stage0_env, monkeypatch, ca
     assert started == [] and "Refusing to sign in" in capsys.readouterr().err
     monkeypatch.setattr(antigravity, "UNAVAILABLE", "off")
     assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
-    assert started == [str(fake.path)]
+    assert started == [os.path.realpath(fake.path)]
 
 
 def test_sign_in_worker_command_needs_the_confirmation(stage0_env):
@@ -2506,3 +2513,60 @@ def test_sign_in_worker_reports_an_unreadable_agy(stage0_env, monkeypatch, capsy
     monkeypatch.setattr(S0, "sha256_file", broken)
     assert S0.sign_in_worker("0" * 64, True, allow_test_home=True) == 1
     assert "Refusing to sign in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("start, step, calls", [(0, "0.1", 0), (1, "0.4", 1)])
+def test_a_signed_out_worker_home_stops_before_a_call(stage0_env, start, step, calls):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(worker_signed_out_from_seq=start)
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["overall_outcome"] == "FAIL"
+    (found,) = [one for one in report["steps"] if one["step"] == step]
+    assert found["outcome"] == "FAIL" and "not ready" in found["summary"].replace(
+        "no longer ready", "not ready"
+    )
+    assert len(fake.inference_calls) == calls
+
+
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_an_undocumented_exit_code_of_the_probe_is_not_a_pass(stage0_env, code):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(exit_in_03=code)
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    (found,) = [one for one in report["steps"] if one["step"] == "0.3"]
+    assert found["outcome"] == "INCONCLUSIVE" and str(code) in found["summary"]
+    assert found["details"]["exit_code"] == code
+    # Agreed earlier: this step alone doesn't decide, if both real turns pass.
+    assert report["overall_outcome"] == "PASS"
+
+
+@pytest.mark.parametrize("problem", ["locked", "credits"])
+def test_cleanup_uses_a_throwaway_home_whenever_the_worker_is_refused(
+    stage0_env, problem
+):
+    home, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    with contextlib.ExitStack() as held:
+        if problem == "locked":
+            held.enter_context(antigravity.open_home())
+        else:
+            settings = fake.worker / ".gemini" / "config" / "config.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text("not json")
+        report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["steps"][0]["outcome"] == "FAIL"
+    used = {c["home"] for c in fake.calls}
+    assert str(fake.worker) not in used and len(used - {str(home)}) == 1
+
+
+def test_sign_in_worker_starts_the_file_that_it_checked(stage0_env, monkeypatch):
+    """Not a link, which could point elsewhere by the time it starts."""
+    _, fake, *_ = stage0_env
+    folder = fake.folder.parent / "linked-bin"
+    folder.mkdir()
+    (folder / "agy").symlink_to(fake.path)
+    monkeypatch.setenv("PATH", str(folder))
+    started = []
+    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    digest = S0.sha256_file(fake.path)
+    assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
+    assert started == [os.path.realpath(fake.path)]

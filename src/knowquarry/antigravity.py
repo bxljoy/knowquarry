@@ -47,12 +47,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 from .archive import Failure, encode
 from .runtime import (
@@ -92,6 +93,8 @@ MODELS_TIMEOUT = 30
 MESSAGE_LIMIT = 500
 HOME_NAME = "antigravity-home"
 HOME_LOCK = ".antigravity-home.lock"
+# Setup holds the lock for a moment while it checks the sign-in. A run waits for that.
+HOME_WAIT = 10
 HOME_BUSY = "Another Antigravity run or sign-in is active. Nothing was sent."
 # Only names and permissions of these files are ever read. `stage0c-005` found the sign-in
 # in one of them, with mode 0600.
@@ -112,6 +115,7 @@ CUSTOMIZATIONS = (
     ".gemini/config/GEMINI.md",
     ".gemini/config/agents",
     ".gemini/config/agents.json",
+    ".gemini/config/global_workflows",
     ".gemini/config/mcp_config.json",
     ".gemini/config/plugins",
     ".gemini/config/plugins.json",
@@ -845,6 +849,21 @@ def _write_private(path: Path, data: bytes) -> Path:
     return path
 
 
+def _replace_private(path: Path, data: bytes) -> None:
+    """Swap in a whole new file. An old one is never opened, so nothing linked to it
+    changes, and a pipe in its place can't block."""
+    if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError(f"Not a regular file: {path.name}")
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".knowquarry-")  # Mode 0600.
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
 def worker_home() -> Path:
     """The home folder that `agy` gets from KnowQuarry. It may not exist yet.
 
@@ -856,7 +875,10 @@ def worker_home() -> Path:
         if base and Path(base).is_absolute()
         else Path.home() / ".local" / "share"
     )
-    return root.resolve() / "knowquarry" / HOME_NAME
+    try:
+        return root.resolve() / "knowquarry" / HOME_NAME
+    except (OSError, RuntimeError):  # RuntimeError: links in a circle.
+        raise _home_failure("its path could not be resolved.") from None
 
 
 def _home_failure(problem: str) -> RuntimeFailure:
@@ -935,8 +957,8 @@ def _turn_credits_off(home: Path) -> None:
         for parent in reversed(path.relative_to(home).parents[:-1]):
             (home / parent).mkdir(mode=0o700, exist_ok=True)
         try:
-            if path.is_symlink():
-                raise ValueError("a link")
+            if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError("not a regular file")
             settings = _loads_strict(path.read_bytes()) if path.exists() else {}
             inner = settings
             for key in keys[:-1]:
@@ -944,13 +966,30 @@ def _turn_credits_off(home: Path) -> None:
             unchanged = inner.get(keys[-1]) is False
             inner[keys[-1]] = False
             if not unchanged:
-                _write_private(path, encode(settings))
+                _replace_private(path, encode(settings))
         except (OSError, ValueError, AttributeError, TypeError, RecursionError):
             raise _home_failure(f"{name} could not be read or changed.") from None
 
 
 @contextmanager
-def open_home(*, create: bool = False) -> Iterator[Path]:
+def _home_lock(folder: Path, wait: float, cancel) -> Iterator[None]:
+    deadline = monotonic() + wait
+    with ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(exclusive_run(folder, LABEL, HOME_LOCK, HOME_BUSY))
+                break
+            except RuntimeFailure:
+                if monotonic() >= deadline:
+                    raise
+            if cancel is not None and cancel.is_set():
+                raise failure(ErrorCode.CANCELLED, "Canceled.")
+            sleep(CANCEL_POLL)
+        yield
+
+
+@contextmanager
+def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator[Path]:
     """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
 
     The lock must cover writing the hook, running `agy` and reading the hook's log.
@@ -965,7 +1004,7 @@ def open_home(*, create: bool = False) -> Iterator[Path]:
     ready = False
     try:
         home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with exclusive_run(home.parent, LABEL, HOME_LOCK, HOME_BUSY):
+        with _home_lock(home.parent, wait, cancel):
             if create and not os.path.lexists(home):
                 home.mkdir(mode=0o700)
             if problem := home_problem(home):
@@ -1015,8 +1054,8 @@ def install_hook(home: Path) -> None:
     try:
         (home / HOOK_SCRIPT).parent.mkdir(mode=0o700, exist_ok=True)
         for path, content in _hook_files(home).items():
-            _write_private(path, content)
-        _write_private(home / HOOK_LOG, b"")
+            _replace_private(path, content)
+        _replace_private(home / HOOK_LOG, b"")
     except OSError:
         raise _home_failure(
             "the hook that blocks tools could not be written."
@@ -1646,6 +1685,14 @@ def login_state(
     return _classify_usage(usage_rc, usage_out, usage_err)
 
 
+def _home_exists() -> bool:
+    """Whether anything is there. A path that can't be resolved counts, as a problem."""
+    try:
+        return os.path.lexists(worker_home())
+    except RuntimeFailure:
+        return True
+
+
 def detect() -> dict:
     """Read-only facts for setup. Makes no model call, and never makes the home."""
     found = {
@@ -1670,10 +1717,8 @@ def detect() -> dict:
         except RuntimeFailure as exc:
             if exc.code is ErrorCode.BUSY:
                 login = "in_use"
-            elif os.path.lexists(worker_home()):
-                login = "unsafe_home"
             else:
-                login = "signed_out"
+                login = "unsafe_home" if _home_exists() else "signed_out"
             # Read only the version, in a home that is thrown away.
             environment = environment_for(executable, root, root / "home")
             version = _version_string(executable, environment, work)
@@ -2397,7 +2442,10 @@ def run_task(
             "Install the official Antigravity CLI (`agy`) on PATH.",
         )
     stdin_bytes = _stream_input(prompt, payload)
-    with open_home() as home, task_directory("knowquarry-antigravity-") as root:
+    with (
+        open_home(wait=HOME_WAIT, cancel=record.cancel) as home,
+        task_directory("knowquarry-antigravity-") as root,
+    ):
         environment = environment_for(executable, root, home)
         work = root / "work"
         write_no_tool_agent(work)
@@ -2428,7 +2476,9 @@ def run_task(
         # The checks above ran `agy` too, so look again right before anything is sent.
         if problem := home_problem(home):
             raise _home_failure(problem)
-        install_hook(home)
+        # Not even the checks above may have called a tool or changed the hook.
+        if problem := hook_failure(home):
+            raise failure(problem.code, f"{problem} Nothing was sent.")
         try:
             raw = run_process(
                 LABEL,

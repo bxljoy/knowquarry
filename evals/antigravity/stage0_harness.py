@@ -2794,7 +2794,8 @@ class Stage0Harness:
             )
             argv = options.argv(executable, settings_path, slug, min(60, self.timeout))
             record = RunDiagnostics(cancel=self.cancel)
-            antigravity.install_hook(home)
+            if problem := antigravity.hook_failure(home):
+                raise problem  # Before the turn itself.
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -2872,6 +2873,7 @@ class Stage0Harness:
                 "contradictory_signals": forensics["contradictory_signals"],
                 "surviving_processes": survivors,
                 "deny_hook": str(tried_tool) if tried_tool else "not called",
+                "exit_code": record.exit_code,
             }
 
             if tried_tool:
@@ -2974,6 +2976,20 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
+            # Google documents exit code 2 for this. No real run has recorded it yet.
+            if record.exit_code != 2:
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        "Isolated zero-call control_request probe",
+                        Outcome.INCONCLUSIVE,
+                        0,
+                        f"agy ended with exit code {record.exit_code}, not the documented 2.",
+                        details,
+                    )
+                )
+                return Outcome.INCONCLUSIVE
+
             self.steps.append(
                 StepRecord(
                     step_id,
@@ -3037,6 +3053,27 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
+            # The adapter checks the sign-in and plan before every request, too.
+            login = antigravity.login_state(
+                executable,
+                environment,
+                work,
+                antigravity._write_settings(root),
+                cancel=self.cancel,
+            )
+            if login != "google_ai_plan":
+                self.steps.append(
+                    StepRecord(
+                        step_id,
+                        step_name,
+                        Outcome.FAIL,
+                        0,
+                        f"KnowQuarry's own Antigravity home is no longer ready ({login}).",
+                    )
+                )
+                return Outcome.FAIL
+            settings_path = antigravity._write_settings(root, work)
+
             # LB3: Reset canary logs strictly AFTER `before` `--version` and BEFORE `run_process`.
             reset_canary_logs(self.canary)
 
@@ -3055,7 +3092,8 @@ class Stage0Harness:
 
             argv = options.argv(executable, settings_path, slug, self.timeout)
             record = RunDiagnostics(cancel=self.cancel)
-            antigravity.install_hook(home)
+            if problem := antigravity.hook_failure(home):
+                raise problem  # Before the turn itself.
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -3325,8 +3363,8 @@ class Stage0Harness:
                     (
                         "Passed strong preventive checks (exact agent/model, calibrated "
                         "hook/MCP canaries silent), observed behavioral checks, and "
-                        "post-execution validation. The deny hook was not called, which "
-                        "doesn't prove that it works."
+                        "post-execution validation. This doesn't prove that the model had "
+                        "no tools, or that the deny hook works."
                     ),
                     details,
                 )
@@ -3350,13 +3388,18 @@ class Stage0Harness:
         )
 
         if executable is not None and self.baseline_binary is not None:
-            with runtime.task_directory(self._task_prefix("hygiene")) as root:
-                # Never start `agy` in a home that step 0.1 would refuse, or let `agy` make
-                # that home itself. Use a throwaway one instead.
-                worker = antigravity.worker_home()
-                ready = worker.is_dir() and not antigravity.home_problem(worker)
+            with (
+                runtime.task_directory(self._task_prefix("hygiene")) as root,
+                contextlib.ExitStack() as held,
+            ):
+                # Never start `agy` in a home that KnowQuarry would refuse now, and never let
+                # `agy` make that home itself. Use a throwaway one instead.
+                try:
+                    hygiene_home = held.enter_context(antigravity.open_home())
+                except RuntimeFailure:
+                    hygiene_home = root / "home"
                 environment = antigravity.environment_for(
-                    executable, root, worker if ready else root / "home"
+                    executable, root, hygiene_home
                 )
                 work = root / "work"
                 ok_final, drift_final = self._check_binary_unchanged(
@@ -3789,7 +3832,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "",
             f"- **Positive control calibrated:** `{report['evidence']['positive_control']['passed']}`",
             f"- **Positive control channels:** `{json.dumps(report['evidence']['positive_control']['channels'], sort_keys=True)}`",
-            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent calibrated hook/MCP canaries). Not evidence: `init.tools` is only a catalog, and an uncalled deny hook doesn't prove that the hook works..",
+            "- **Strong preventive isolation evidence:** `evidence.strong_preventive_isolation` (exact agent/model, silent calibrated hook/MCP canaries). Not evidence: `init.tools` is only a catalog, and an uncalled deny hook doesn't prove that the hook works. The canaries show only that the ordinary home's setup didn't load. **No part of this report proves that the model had no tools.**.",
             "- **Observed behavioral evidence:** `evidence.observed_behavioral` (absent rule/skill phrases and unread sentinel; weaker because isolated turns enforce JSON schema output).",
             "- **Post-execution detection evidence:** `evidence.post_execution_detection` (`post_hoc_only: true`, never counted as preventive containment).",
             "",
@@ -3840,9 +3883,11 @@ def sign_in_worker(
             Path.home(), allow_test_home=allow_test_home, agy_has_run=True
         )
         found = shutil.which("agy")
-        if found is None or sha256_file(Path(found)) != expected_sha256:
+        # Follow links once, so that the file that is checked is the one that starts.
+        real = os.path.realpath(found) if found else None
+        if real is None or sha256_file(Path(real)) != expected_sha256:
             raise SafetyInterlockError("agy on PATH is not the approved file")
-        antigravity.sign_in_with(os.path.abspath(found))
+        antigravity.sign_in_with(real)
     except (OSError, SafetyInterlockError, RuntimeFailure) as exc:
         print(f"Refusing to sign in: {redact_text(str(exc))}", file=sys.stderr)
         return 1
