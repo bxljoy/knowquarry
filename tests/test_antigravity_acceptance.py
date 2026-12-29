@@ -284,7 +284,7 @@ class EngineHarness:
                     ]
                 )
             elif mode == "init_tools":
-                self.fake.set(init_event={"tools": ["search_web"]})
+                self.fake.set(tool_calls=1)
             elif mode == "non_object":
                 self.fake.set(answer=["not", "an", "object"])
             elif mode == "no_output":

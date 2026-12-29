@@ -81,12 +81,18 @@ RELEASED = {
 # and step values of the wrong type are dropped early. Neither changes a request or an
 # accepted answer, so the identity stays. The fingerprint now also covers the lists of
 # allowed events, steps and fields. Previous fingerprint: 8bd87f82…8e600b.
+# 2026-12-29, XIA-120 separate home and tool hook: `agy` runs in a home that only
+# KnowQuarry uses, a hook denies every tool, and the names in `init.tools` no longer count
+# as evidence (`stage0c-005`). The identity stays: still unreleased behind `UNAVAILABLE`,
+# and no live note was ever made with it. The fingerprint now also covers the home and the
+# hook. The other identities and fingerprints are unchanged. Previous fingerprint:
+# 9c12ab7d…a4fdf66.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "9c12ab7d8b0729a20d69d158ff5b6efcc25075e9a8ae9e028c6ac6758a4fdf66",
+    "antigravity/1": "6550854cc526d3b8c18fcae9798e7f76a3b7f257499e3ed78d9e80e2de466377",
 }
 
 
@@ -121,6 +127,18 @@ def contract(adapter):
             adapter.transient_settings(Path("WORK")),
             inspect.getsource(adapter.write_no_tool_agent),
             inspect.getsource(adapter.environment_for),
+            inspect.getsource(adapter.worker_home),
+            inspect.getsource(adapter.home_problem),
+            adapter.CUSTOMIZATIONS,
+            inspect.getsource(adapter._turn_credits_off),
+            adapter.CREDIT_SETTINGS,
+            inspect.getsource(adapter.open_home),
+            inspect.getsource(adapter._hook_files),
+            [adapter.HOOKS_FILE, adapter.HOOK_SCRIPT, adapter.HOOK_LOG],
+            adapter.HOOK_REPLY,
+            inspect.getsource(adapter.install_hook),
+            inspect.getsource(adapter.hook_failure),
+            inspect.getsource(adapter.valid_tool_list),
             inspect.getsource(adapter.analyze),
             inspect.getsource(adapter._stream_input),
             inspect.getsource(adapter.prepare),

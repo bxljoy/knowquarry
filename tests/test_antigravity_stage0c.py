@@ -681,7 +681,8 @@ def test_the_old_schema_flag_would_be_noticed(lab, monkeypatch):
 def test_a4_checks_the_request_that_knowquarry_sends(lab):
     step = one(lab, "a4").steps[-1]
     assert step.outcome.value == "PASS", step
-    assert step.details["init_tools_emptied"] == 60
+    # The adapter accepts the full catalog that the fake, like real `agy`, reports.
+    assert "emptied" not in step.summary
     assert step.details["answer_updates"] == SERVER.TEXT_PIECES
     saved = json.loads((lab.reports / "exchanges" / "A4.json").read_text())
     (request,) = saved["requests"]

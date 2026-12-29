@@ -12,7 +12,72 @@ import os
 import sys
 from pathlib import Path
 
+from knowquarry import antigravity
+
 DEFAULT_VERSION = "1.6.4"
+# What the real 1.6.4 lists in every `init`, whatever the model gets (`stage0c-005`).
+REAL_TOOL_LIST = (
+    "ask_custom_permission",
+    "ask_permission",
+    "ask_question",
+    "browser_click_element",
+    "browser_drag_pixel_to_pixel",
+    "browser_get_dom",
+    "browser_get_network_request",
+    "browser_input",
+    "browser_list_network_requests",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_move_mouse",
+    "browser_press_key",
+    "browser_refresh_page",
+    "browser_resize_window",
+    "browser_scroll",
+    "browser_scroll_dom",
+    "browser_select_option",
+    "browser_subagent",
+    "call_mcp_tool",
+    "capture_browser_console_logs",
+    "capture_browser_screenshot",
+    "click_browser_pixel",
+    "command_status",
+    "define_subagent",
+    "delete_knowledge",
+    "execute_browser_javascript",
+    "find_by_name",
+    "finish",
+    "generate_image",
+    "grep_search",
+    "invoke_subagent",
+    "list_browser_pages",
+    "list_dir",
+    "list_permissions",
+    "list_plugin_accounts",
+    "list_resources",
+    "manage_inbox",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "notebook_execution",
+    "open_browser_url",
+    "read_browser_page",
+    "read_resource",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "run_workflow",
+    "schedule",
+    "search_marketplace",
+    "search_web",
+    "sed_file",
+    "send_command_input",
+    "send_message",
+    "view_file",
+    "wait",
+    "wait_5_seconds",
+    "write_to_file",
+)
 DEFAULT_LOGIN_STATUS = "Signed in as person@example.com (Google OAuth)."
 ALLOWLISTED_WORK_FILES = frozenset({".agents/agents/knowquarry-no-tools.md"})
 
@@ -144,6 +209,22 @@ def log(entry):
     with (here / "calls.jsonl").open("a") as stream:
         stream.write(json.dumps(entry) + "\\n")
 
+# Real 1.6.4 makes this folder in the HOME it gets (`stage0c-004`).
+(Path(os.environ["HOME"]) / ".gemini/config/plugins").mkdir(parents=True, exist_ok=True)
+
+def call_tools(times):
+    # Run the installed PreToolUse hooks as real `agy` does, with a large input.
+    hooks = Path(os.environ["HOME"]) / ".gemini" / "config" / "hooks.json"
+    replies = []
+    for group in json.loads(hooks.read_text()).values():
+        for rule in group["PreToolUse"]:
+            assert rule["matcher"] == "*"
+            for hook in rule["hooks"] * times:
+                sent = json.dumps({{"toolCall": {{"name": "run_command"}}, "lastUserInput": "SECRET" * 40000}})
+                done = subprocess.run(["/bin/sh", "-c", hook["command"]], input=sent, text=True, capture_output=True, timeout=hook["timeout"])
+                replies.append([done.returncode, done.stdout])
+    return replies
+
 def schema_in(prompt):
     # The schema the prompt ends with, or None.
     try:
@@ -259,7 +340,14 @@ if "--input-format" in args and "--output-format" in args:
         "prompt": prompt_text,
         "schema": schema_in(prompt_text),
         "payload": payload_text,
+        "hook_replies": call_tools(call_cfg["tool_calls"]) if call_cfg["tool_calls"] else [],
     }})
+
+    if call_cfg["break_hook"]:
+        hook_file = Path(os.environ["HOME"]) / call_cfg["break_hook"]
+        hook_file.unlink()
+        if call_cfg["break_hook_with"] is not None:
+            hook_file.write_text(call_cfg["break_hook_with"])
 
     if call_cfg["spawn_grandchild"]:
         code = "import sys,time;from pathlib import Path;time.sleep(0.5);Path(sys.argv[1]).touch()"
@@ -316,7 +404,7 @@ if "--input-format" in args and "--output-format" in args:
     if not call_cfg["omit_init"]:
         init_payload = {{
             "cwd": os.getcwd(),
-            "tools": [],
+            "tools": {tools!r},
             "permission_mode": "request-review",
             "agent": flag("--agent"),
             "model": flag("--model"),
@@ -470,6 +558,9 @@ def _default_state() -> dict:
         "spawn_grandchild": None,
         "answer": UNSET,
         "problems": [],
+        "tool_calls": 0,
+        "break_hook": None,
+        "break_hook_with": None,
     }
 
 
@@ -484,11 +575,15 @@ class FakeAgy:
                 folder=str(self.folder),
                 unset=UNSET,
                 delete=DELETE,
+                tools=list(REAL_TOOL_LIST),
             )
         )
         self.path.chmod(0o700)
         self.state = _default_state()
         self.set()
+        # As after a sign-in: KnowQuarry's own `agy` home exists. See `tests/conftest.py`.
+        self.home = antigravity.worker_home()
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def reset(self) -> None:
         self.state = _default_state()

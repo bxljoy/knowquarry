@@ -1957,7 +1957,7 @@ class Stage0ARunner:
             consume_single_use_approval(self.approval_ledger, self.manifest.approval_id)
 
             with runtime.task_directory(f"knowquarry-stage0a-{self.run_tag}-") as root:
-                environment = antigravity.environment_for(executable, root)
+                environment = antigravity.environment_for(executable, root, Path.home())
                 work = root / "work"
                 settings_path = _write_private_file(
                     root / "settings.json", raw_settings, mode=0o600

@@ -107,7 +107,8 @@ ENGINES = {
             "after the plan limit. KnowQuarry never retries or switches engines automatically, "
             "though the Antigravity CLI may retry transient requests internally and update "
             "itself in the background. Antigravity saves each run locally in its CLI "
-            "conversation history (not ephemeral)."
+            "conversation history (not ephemeral), in a separate folder that only "
+            "KnowQuarry uses. Its Google sign-in may be a private file there."
         ),
         models=(),
         default_model="",
@@ -119,10 +120,11 @@ ENGINES = {
             "apply, AI credit overages may apply if enabled in your account, KnowQuarry never "
             "retries automatically (though the Antigravity CLI may retry internally and "
             "self-update), and Antigravity saves each run locally in its CLI conversation "
-            "history."
+            "history, in a separate folder that only KnowQuarry uses. Its Google sign-in may "
+            "be a private file there."
         ),
-        sign_in_button="Sign in with Google (agy login)",
-        sign_in_command=("agy", "login"),
+        sign_in_button="Sign in with Google (for KnowQuarry)",
+        # No `sign_in_command`: `antigravity.sign_in` uses KnowQuarry's own home.
         explicit_effort=True,
     ),
     "claude-code": Engine(  # The removed API-key mode.
@@ -192,20 +194,32 @@ ANTIGRAVITY = {
     ),
     "signed_out": Readiness(
         False,
-        "Antigravity isn't signed in.",
-        "Sign in with your Google Account through `agy login`.",
+        "Antigravity isn't signed in for KnowQuarry.",
+        "Sign in with your Google Account through `knowquarry setup`. Your own `agy login` "
+        "is separate and isn't used.",
     ),
     "api_or_cloud": Readiness(
         False,
         "Antigravity is configured for an API key, Google Cloud project, or ADC rather "
         "than a personal Google AI plan.",
-        "Check `agy login --status`, `agy usage`, and your Antigravity CLI settings. "
+        "Sign in again with your Google Account through `knowquarry setup`. "
         "KnowQuarry never uses API or cloud billing here.",
     ),
     "other_plan": Readiness(
         False,
         "Antigravity isn't signed in with an eligible personal Google AI plan.",
-        "Check `agy usage` and sign in with your personal Google Account via `agy login`.",
+        "Sign in with your personal Google Account through `knowquarry setup`.",
+    ),
+    "in_use": Readiness(
+        False,
+        "Antigravity is busy with another run or sign-in.",
+        "Wait for it to finish, then check again.",
+    ),
+    "unsafe_home": Readiness(
+        False,
+        "KnowQuarry's own Antigravity folder isn't safe to use.",
+        "It must be private and hold no rules, skills, plugins or MCP servers. "
+        "See docs/ANTIGRAVITY_ADAPTER.md.",
     ),
 }
 
@@ -257,7 +271,8 @@ def _antigravity(facts):
             False,
             "Antigravity CLI isn't installed.",
             "Install the official Antigravity CLI "
-            "(https://antigravity.google/docs/install/?tab=cli), then sign in with `agy login`.",
+            "(https://antigravity.google/docs/install/?tab=cli), then sign in through "
+            "`knowquarry setup`.",
         )
     if not facts.get("supported"):
         verified = ", ".join(antigravity.VERIFIED_VERSIONS) or "none"
@@ -269,7 +284,7 @@ def _antigravity(facts):
     unknown = Readiness(
         False,
         "Couldn't confirm Antigravity's sign-in and plan quota.",
-        "Run `agy login --status` and `agy usage` to see why.",
+        "Check again, or sign in again, through `knowquarry setup`.",
     )
     state = ANTIGRAVITY.get(facts.get("login"), unknown)
     if state.ready and facts.get("unused_key"):

@@ -37,6 +37,7 @@ from textual.widgets import (
 )
 
 from . import (
+    antigravity,
     batch,
     config,
     engines,
@@ -86,6 +87,13 @@ class Plain(Static):
 
 def sign_in(app, key):
     """Hand the terminal to the official CLI's sign-in. KnowQuarry never sees credentials."""
+    if key == "antigravity":  # It signs in to a home folder that only KnowQuarry uses.
+        try:
+            with app.suspend():
+                antigravity.sign_in()
+        except Failure as exc:
+            app.notify(str(exc), severity="error", markup=False)
+        return
     name, *arguments = engines.ENGINES[key].sign_in_command
     executable = shutil.which(name)
     if executable is None:
