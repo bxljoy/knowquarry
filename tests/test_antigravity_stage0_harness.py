@@ -142,6 +142,10 @@ if state["misbehave"] and str(Path.home()) != state["ordinary_home"]:
     if word in args and state["stream_seq"] == turns:
         if what == "call_tool":
             call_denied_tool()
+        elif what == "email_link":
+            link = Path.home() / ".gemini" / "someone@example.com"
+            if not link.is_symlink():
+                link.symlink_to("/")
         else:
             token = Path.home() / ".gemini" / "antigravity-cli" / "oauth-token"
             token.parent.mkdir(exist_ok=True)
@@ -2722,3 +2726,26 @@ def test_a_worker_home_that_is_refused_between_steps_fails_the_next_step(
     assert steps[before]["details"]["home_problem"]
     assert len(fake.inference_calls) == sent
     assert report["invocation_budget"]["application_cli_invocations_used"] == sent
+
+
+@pytest.mark.parametrize(
+    "word, turns, step",
+    [
+        ("--input-format", 1, "0.3"),
+        ("--status", 1, "0.4"),
+        ("--version", 2, "0.4"),
+        ("conversations", 3, "0.6"),
+    ],
+)
+def test_an_email_address_in_a_file_name_never_reaches_the_report(
+    stage0_env, word, turns, step
+):
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    fake.set(misbehave=[word, turns, "email_link"])
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    first = next(one for one in report["steps"] if one["outcome"] == "FAIL")
+    assert first["step"] == step and "a link to somewhere else" in first["summary"]
+    assert "someone@example.com" not in json.dumps(report)
+    written = [one for one in report_dir.rglob("*") if one.is_file()]
+    assert written
+    assert not any(b"someone@example.com" in one.read_bytes() for one in written)

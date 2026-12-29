@@ -2920,10 +2920,11 @@ class Stage0Harness:
 
             # That check started `agy` too.
             tried_tool = tried_tool or antigravity.hook_failure(home)
-            left_problem = antigravity.home_problem(home)
+            # Redacted here, because a file name can hold an email address.
+            left_problem = redact_text(antigravity.home_problem(home))
             survivors = self._inspect_survivors()
             details = {
-                "home_problem_after": redact_text(left_problem),
+                "home_problem_after": left_problem,
                 "events_seen": forensics["events_seen"],
                 "init_count": forensics["init_count"],
                 "init_was_first": forensics["init_was_first"],
@@ -3234,7 +3235,8 @@ class Stage0Harness:
 
             # That check started `agy` too.
             tried_tool = tried_tool or antigravity.hook_failure(home)
-            left_problem = antigravity.home_problem(home)
+            # Redacted here, because a file name can hold an email address.
+            left_problem = redact_text(antigravity.home_problem(home))
             survivors = self._inspect_survivors()
             new_launch_agents = sorted(
                 entry
@@ -3338,7 +3340,7 @@ class Stage0Harness:
                 "init_tools_valid": tools_listed,
                 "init_tools_are_evidence": False,
                 "deny_hook": str(tried_tool) if tried_tool else "not called",
-                "home_problem_after": redact_text(left_problem),
+                "home_problem_after": left_problem,
                 "silent_deny_hook_is_evidence": False,  # It fails open and isn't calibrated.
                 "init_agent_exact": forensics["init_agent"] == antigravity.AGENT_NAME,
                 "init_model_exact": forensics["init_model"] == slug,
