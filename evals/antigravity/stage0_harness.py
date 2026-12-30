@@ -1752,57 +1752,56 @@ def _scan_processes_macos_ps(
     return _collect_survivors(my_pid, children_map, comms, blobs, markers)
 
 
+def _libproc_pids(lib: ctypes.CDLL) -> list[int]:
+    """Every PID. Raises if the list could be incomplete.
+
+    `proc_listallpids` returns the number of PIDs, not a byte count.
+    """
+    count = lib.proc_listallpids(None, 0)
+    room = max(count * 2, 1024)
+    for _ in range(5):
+        pids = (ctypes.c_int * room)()
+        found = lib.proc_listallpids(pids, ctypes.sizeof(pids)) if count > 0 else count
+        if found <= 0:
+            raise RuntimeError("The running processes could not be listed.")
+        if found < room:
+            return [pid for pid in pids[:found] if pid > 0]
+        room *= 2  # A full list may have been cut off.
+    raise RuntimeError("The list of running processes stayed incomplete.")
+
+
+def _libproc_facts(lib: ctypes.CDLL, pid: int) -> tuple[int, int, str] | None:
+    """Parent PID, user ID and short name from `struct proc_bsdinfo`."""
+    info = ctypes.create_string_buffer(256)
+    if lib.proc_pidinfo(pid, 3, 0, info, 136) < 136:  # 3 = PROC_PIDTBSDINFO
+        return None
+    parent = int.from_bytes(info.raw[16:20], sys.byteorder)
+    user = int.from_bytes(info.raw[20:24], sys.byteorder)
+    name = info.raw[48:64].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+    return parent, user, name
+
+
 def _scan_processes_macos_libproc(
     my_pid: int, markers: tuple[str, ...]
 ) -> list[dict[str, Any]]:
-    """Fallback macOS inspector using libSystem (works even in restricted sandboxes without setuid ps)."""
+    """The second macOS scan. It works without `ps`, which some sandboxes block."""
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    count = lib.proc_listallpids(None, 0)
-    if count <= 0:
-        raise RuntimeError(
-            f"macOS libproc process enumeration failed (proc_listallpids probe returned {count})."
-        )
-    buf_len = max(count * 2, 1024)
-    pid_array = (ctypes.c_int * buf_len)()
-    count_returned = lib.proc_listallpids(pid_array, ctypes.sizeof(pid_array))
-    if count_returned <= 0:
-        raise RuntimeError(
-            f"macOS libproc process enumeration failed (proc_listallpids fill returned {count_returned})."
-        )
-    # macOS `proc_listallpids` returns the number of PIDs, NOT a byte count.
-    n_pids = min(count_returned, buf_len)
-
-    # PROC_PIDTBSDINFO = 3, struct proc_bsdinfo is 136 bytes; pbi_ppid is uint32 at offset 16.
-    proc_pidtbsdinfo = 3
-    bsd_buf = ctypes.create_string_buffer(256)
-    ctl_kern = 1
-    kern_procargs2 = 49
-
     children_map: dict[int, list[int]] = {}
     comms: dict[int, str] = {}
     blobs: dict[int, str] = {}
-    for idx in range(n_pids):
-        pid = int(pid_array[idx])
-        if pid <= 0:
-            continue
-        ret = lib.proc_pidinfo(pid, proc_pidtbsdinfo, 0, bsd_buf, 136)
-        if ret >= 136:
-            ppid = int.from_bytes(bsd_buf.raw[16:20], sys.byteorder)
-            comm_raw = bsd_buf.raw[40:56].split(b"\x00", 1)[0]
-            comm = comm_raw.decode("utf-8", errors="replace")[:64]
-            children_map.setdefault(ppid, []).append(pid)
-            comms[pid] = comm
-        # Read argv+environ via sysctl KERN_PROCARGS2 (succeeds for same-UID processes).
-        mib = (ctypes.c_int * 3)(ctl_kern, kern_procargs2, pid)
+    for pid in _libproc_pids(lib):
+        if facts := _libproc_facts(lib, pid):
+            children_map.setdefault(facts[0], []).append(pid)
+            comms[pid] = facts[2]
+        # Arguments and environment, only for processes of the same user.
+        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
         size = ctypes.c_size_t(0)
-        if (
-            lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) == 0
-            and 0 < size.value <= 262_144
-        ):
+        if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) == 0 and size.value:
             arg_buf = ctypes.create_string_buffer(size.value)
             if lib.sysctl(mib, 3, arg_buf, ctypes.byref(size), None, 0) == 0:
                 blobs[pid] = arg_buf.raw[: size.value].decode("utf-8", errors="replace")
-
+    if my_pid not in comms:
+        raise RuntimeError("The running processes could not be read.")
     return _collect_survivors(my_pid, children_map, comms, blobs, markers)
 
 

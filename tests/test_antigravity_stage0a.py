@@ -1022,7 +1022,7 @@ def test_stage0a_script_launcher_requires_exact_target_sha256(
     assert len(fake.calls) == 5
 
 
-def test_stage0a_process_survivors_excludes_ancestors_and_libproc_uses_full_pid_count():
+def test_stage0a_process_survivors_excludes_ancestors():
     # Ancestor / launcher holding our marker in its argv must NEVER be flagged as a survivor.
     marker = "knowquarry-stage0a-deadbeef-"
     children_map = {1: [10], 10: [20], 20: [30], 30: []}
@@ -1045,12 +1045,6 @@ def test_stage0a_process_survivors_excludes_ancestors_and_libproc_uses_full_pid_
         mp.setattr(S0A.subprocess, "run", slow)
         mp.setattr(S0A, "_scan_processes_macos_libproc", lambda *_a: [{"pid": 7}])
         assert S0A.default_process_inspector("tag") == [{"pid": 7}]
-
-    # On macOS, verify `_scan_processes_macos_libproc` does not divide PID count by 4.
-    if sys.platform == "darwin":
-        source = Path(S0A.__file__).read_text(encoding="utf-8")
-        assert "filled_bytes // ctypes.sizeof" not in source
-        assert "min(count_returned, buf_len)" in source
 
 
 @pytest.mark.parametrize(
