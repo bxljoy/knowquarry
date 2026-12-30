@@ -1553,7 +1553,7 @@ def _take_canary_logs(
             except FileNotFoundError:
                 pass
             except OSError:
-                replaced = True
+                fd, replaced = None, True  # What couldn't be read isn't emptied.
             taken.append((fd, data))
         if archive_dir is not None:
             for name, (_, data) in zip(("hooks", "mcp"), taken, strict=True):

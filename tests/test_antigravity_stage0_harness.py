@@ -3462,6 +3462,19 @@ def test_logs_are_only_emptied_once_their_copies_exist(stage0_env):
     assert not any(log.read_bytes() for log in logs)
 
 
+def test_a_log_that_could_not_be_read_is_kept(stage0_env, monkeypatch):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
+
+    def fail(fd):
+        raise OSError("input/output error")
+
+    monkeypatch.setattr(S0, "_read_all", fail)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+    assert b"Stop" in canary_cfg.hooks_log.read_bytes()
+
+
 def test_a_line_written_while_a_log_is_saved_is_noticed(stage0_env, monkeypatch):
     canary_cfg, report_dir = stage0_env[2], stage0_env[3]
     save = S0._write_archive
