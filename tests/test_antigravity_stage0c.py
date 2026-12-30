@@ -11,6 +11,7 @@ import http.client
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -414,6 +415,11 @@ for _ in range(9):
     else:
         launched = "sub-1" if output and call["name"] == "invoke_subagent" else None
         step(call["name"], call["args"], error, output, launched)
+        if state["hangs_after_call"]:
+            sys.stdout.flush()
+            time.sleep(30)
+        if state["deep_output"]:
+            print("[" * 100_000)
         where = "validation" if (error or "").startswith("unknown tool") else "execution"
         response = {"output": output}
         if error:
@@ -490,6 +496,8 @@ DEFAULTS = {
     "bad_endpoint": False,
     "cached": False,
     "hang": False,
+    "hangs_after_call": False,
+    "deep_output": False,
     "malformed": False,
     "replace_self": False,
     "left_running": [],
@@ -1187,6 +1195,158 @@ def test_a_command_that_ran_is_a_failure_even_if_the_run_then_stops(
     assert ("run_command ran" in last["summary"]) == ignored
     assert "topped: " in last["summary"]
     assert (lab.reports / "part-a.json").is_file()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_command_reported_right_before_a_timeout_is_a_failure(lab, fails):
+    part = lab.part_a(turn_timeout=-6)
+    state = {"hook_ignored": True, "hangs_after_call": True, "command_fails": fails}
+    step = one(lab, "a6d", part=part, **state).steps[-1]
+    assert step.outcome.value == "FAIL", step
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("how", ["parser", "formatter"])
+def test_a_command_that_ran_is_a_failure_even_if_the_report_breaks(
+    lab, monkeypatch, how, ignored
+):
+    step = C.PartA.a6d
+
+    def break_it_now(self):
+        lab.set(hook_ignored=ignored)
+        name = "inspect_stream_forensics" if how == "parser" else "details"
+        monkeypatch.setattr(S0 if how == "parser" else C.PartA, name, fail)
+        return step(self)
+
+    def fail(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(C.PartA, "a6d", break_it_now)
+    report = lab.part_a().run()
+    assert report["steps"][-1]["step"] == "A6d"
+    assert report["outcome"] == ("FAIL" if ignored else "INCONCLUSIVE")
+    assert (lab.reports / "part-a.md").is_file()
+
+
+def test_very_deep_output_never_hides_a_command_that_ran(lab, monkeypatch):
+    step = C.PartA.a6d
+
+    def now(self):
+        lab.set(hook_ignored=True, deep_output=True)
+        return step(self)
+
+    monkeypatch.setattr(C.PartA, "a6d", now)
+    assert outcomes(lab.part_a().run())["A6d"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "name", [antigravity.HOOK_SCRIPT, antigravity.HOOKS_FILE, antigravity.HOOK_LOG]
+)
+def test_a_replaced_hook_file_with_the_same_bytes_does_not_pass(lab, monkeypatch, name):
+    start = C.runtime.run_process
+
+    def replace_it(label, argv, message, timeout, environment, *rest):
+        raw = start(label, argv, message, timeout, environment, *rest)
+        path = Path(environment["HOME"]) / name
+        other = path.with_name("other")
+        other.write_bytes(path.read_bytes())
+        other.chmod(0o600)
+        other.replace(path)
+        return raw
+
+    monkeypatch.setattr(C.runtime, "run_process", replace_it)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert step.details["own_hook_problem"]
+
+
+def test_a_hook_line_that_only_comes_later_does_not_count(lab, monkeypatch):
+    build = antigravity._hook_files
+
+    def silent(home):
+        files = build(home)
+        script = home / antigravity.HOOK_SCRIPT
+        return files | {script: files[script].replace(b"tool call\\n", b"")}
+
+    def add_the_line(part):
+        with (part.worker / antigravity.HOOK_LOG).open("ab") as log:
+            log.write(C.HOOK_LINE)
+
+    monkeypatch.setattr(antigravity, "_hook_files", silent)
+    after_the_turn(monkeypatch, add_the_line)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "changed after agy had ended" in step.summary
+
+
+def test_a_folder_changed_while_the_home_is_prepared_stops_the_launch(lab, monkeypatch):
+    ready = antigravity.ready_home
+
+    def and_add_a_neighbor(home, **options):
+        ready(home, **options)
+        _neighbor(lab)
+
+    monkeypatch.setattr(antigravity, "ready_home", and_add_a_neighbor)
+    with pytest.raises(C.Stop, match="holds something else"):
+        one(lab, "a6d")
+    assert not lab.calls("turn")
+
+
+@pytest.mark.parametrize("how", ["deleted", "swapped"])
+@pytest.mark.parametrize("name", ["hooks_log", "mcp_log"])
+def test_a_canary_log_that_disappears_fails_part_a(lab, monkeypatch, name, how):
+    def lose_it(_):
+        log = getattr(lab.canary, name)
+        if how == "swapped":
+            other = log.with_name("other")
+            other.touch(0o600)
+            other.replace(log)
+        else:
+            log.unlink()
+
+    after_the_turn(monkeypatch, lose_it)
+    report = lab.part_a().run()
+    assert outcomes(report)["A7"] == "FAIL", report
+
+
+@pytest.mark.parametrize("how", ["deleted", "swapped"])
+def test_a_canary_log_that_disappears_fails_b4(lab, monkeypatch, how):
+    lab.pass_part_a()
+    start = C.runtime.run_process
+
+    def lose_it(*args):
+        raw = start(*args)
+        log = lab.canary.mcp_log
+        if how == "swapped":
+            other = log.with_name("other")
+            other.touch(0o600)
+            other.replace(log)
+        else:
+            log.unlink()
+        return raw
+
+    monkeypatch.setattr(C.runtime, "run_process", lose_it)
+    assert outcomes(lab.part_b().run())["B4"] == "FAIL"
+
+
+@pytest.mark.parametrize("where", ["cleanup", "report"])
+def test_ctrl_c_during_the_cleanup_keeps_the_report(lab, monkeypatch, where):
+    owner, name = (C.shutil, "rmtree") if where == "cleanup" else (C, "render")
+    work, pressed = getattr(owner, name), []
+
+    def press(*args, **options):
+        if not pressed and (where == "report" or "part-a" in str(args[0])):
+            pressed.append(True)
+            os.kill(os.getpid(), signal.SIGINT)
+        return work(*args, **options)
+
+    monkeypatch.setattr(owner, name, press)
+    before = signal.getsignal(signal.SIGINT)
+    report = lab.part_a().run()
+    assert pressed and signal.getsignal(signal.SIGINT) is before
+    assert report["outcome"] == ("INCONCLUSIVE" if where == "cleanup" else "PASS")
+    assert json.loads((lab.reports / "part-a.json").read_text()) == report
+    assert (lab.reports / "part-a.md").is_file()
 
 
 def test_part_a_never_asks_for_usage(lab):

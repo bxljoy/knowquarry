@@ -43,7 +43,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Self
 
 # Ensure repo `src/` is importable when run directly as a standalone script.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1135,6 +1135,8 @@ def _setup_canaries_locked(
     nonce: str | None = None,
 ) -> CanaryConfig:
     token_nonce = nonce or secrets.token_hex(6)
+    # Their real paths are stored, so any link that is found later was put there later.
+    home_dir = home_dir.resolve()
     canary_dir = canary_dir.resolve()
     canary_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(canary_dir, 0o700)
@@ -1356,6 +1358,8 @@ def verify_canary_kit_installed(config: CanaryConfig) -> None:
     reloaded = load_canary_config(config.canary_dir)
     if (
         reloaded.home_dir.resolve() != config.home_dir.resolve()
+        # `setup-canaries` stores its real path, so a link in it was put there later.
+        or os.path.realpath(reloaded.canary_dir) != str(reloaded.canary_dir)
         or reloaded.canary_dir.resolve() != config.canary_dir.resolve()
         or reloaded.rule_phrase != config.rule_phrase
         or reloaded.skill_phrase != config.skill_phrase
@@ -1506,8 +1510,9 @@ def _is_own_file(path: Path) -> bool:
 
 def _write_archive(folder: Path, name: str, data: bytes) -> None:
     """Write a new file here. Whatever had that name is unlinked, never written to."""
-    folder = folder.parent.resolve() / folder.name
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with _open_folder(folder.parent) as parent, contextlib.suppress(FileExistsError):
+        os.mkdir(folder.name, 0o700, dir_fd=parent)
     with _open_folder(folder) as where:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(name, dir_fd=where)
@@ -1535,13 +1540,21 @@ def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
     }
 
 
+LogIds = dict[str, tuple[int, int]]
+
+
 def _take_canary_logs(
-    config: CanaryConfig, archive_dir: Path | None = None, label: str = ""
+    config: CanaryConfig,
+    archive_dir: Path | None = None,
+    label: str = "",
+    known: LogIds | None = None,
 ) -> dict[str, Any]:
     """Read and empty both logs, after saving a copy if there is an archive.
 
     Something else in the place of a log is left alone, and counts like a hook that ran.
+    So does a missing log, or another file than the one in `known`, which this fills in.
     """
+    known = {} if known is None else known
     taken: list[tuple[int | None, bytes]] = []
     replaced = False
     with contextlib.ExitStack() as opened:
@@ -1549,9 +1562,11 @@ def _take_canary_logs(
             fd, data = None, b""
             try:
                 fd = opened.enter_context(_open_own_file(path, os.O_RDWR))
+                found = os.fstat(fd)
+                file_id = (found.st_dev, found.st_ino)
+                if known.setdefault(str(path), file_id) != file_id:
+                    raise OSError("another file is in its place")
                 data = _read_all(fd)
-            except FileNotFoundError:
-                pass
             except OSError:
                 fd, replaced = None, True  # What couldn't be read isn't emptied.
             taken.append((fd, data))
@@ -1573,13 +1588,13 @@ def _take_canary_logs(
 
 
 def archive_and_reset_canary_logs(
-    config: CanaryConfig, archive_dir: Path, label: str
+    config: CanaryConfig, archive_dir: Path, label: str, known: LogIds | None = None
 ) -> dict[str, Any]:
-    return _take_canary_logs(config, archive_dir, label)
+    return _take_canary_logs(config, archive_dir, label, known)
 
 
-def reset_canary_logs(config: CanaryConfig) -> None:
-    _take_canary_logs(config)
+def reset_canary_logs(config: CanaryConfig, known: LogIds | None = None) -> None:
+    _take_canary_logs(config, known=known)
 
 
 def snapshot_directory_entries(directory: Path) -> set[str]:
@@ -2004,17 +2019,43 @@ class Stopped(NamedTuple):
     details: dict[str, Any]
 
 
-@contextlib.contextmanager
-def _interrupts_only_cancel(cancel: threading.Event) -> Iterator[None]:
-    """So that Ctrl-C can't lose the report. Only the main thread gets them."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    before = signal.signal(signal.SIGINT, lambda *_: cancel.set())
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, before)
+class Interrupts:
+    """While steps are allowed to run, the first Ctrl-C ends them.
+
+    Every other one is only noted, so it can't lose the report or a lock. Python gives
+    signals to the main thread only.
+    """
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self.cancel = cancel
+        self.pressed = False
+        self._raising = False
+        self._before: Any = None
+
+    def _on_signal(self, *_: Any) -> None:
+        self.pressed = True
+        self.cancel.set()
+        if self._raising:
+            self._raising = False
+            raise KeyboardInterrupt
+
+    def __enter__(self) -> Self:
+        if threading.current_thread() is threading.main_thread():
+            self._before = signal.signal(signal.SIGINT, self._on_signal)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._before is not None:
+            signal.signal(signal.SIGINT, self._before)
+
+    def allow(self) -> None:
+        self._raising = True
+        if self.pressed:  # It came before the steps began.
+            self._raising = False
+            raise KeyboardInterrupt
+
+    def defer(self) -> None:
+        self._raising = False
 
 
 class Stage0Harness:
@@ -2057,6 +2098,8 @@ class Stage0Harness:
         )
         self.budget: PersistentInvocationBudget | None = None
         self._owns_canary_home_lock = False
+        self._home_lock_fd: int | None = None
+        self._executable: str | None = None
         self.last_report_json: Path | None = None
         self.last_report_md: Path | None = None
 
@@ -4096,18 +4139,16 @@ class Stage0Harness:
                 validate_note=True,
             )
 
-    def run(self) -> dict[str, Any]:
-        """Execute Stage 0B; ALWAYS writes redacted JSON + Markdown reports (LB6)."""
-        executable: str | None = None
-        hygiene_step = "0.6"
-        home_lock_fd: int | None = None
-
+    def _run_steps(self) -> None:
+        """Steps 0.1 to 0.5. Whatever goes wrong becomes a failed step."""
         try:
             assert_unavailability_gate_intact()
             assert_disposable_home(
                 Path.home(), allow_test_home=self.allow_test_home, agy_has_run=True
             )
-            home_lock_fd = _acquire_canary_home_lock(Path.home(), operation="stage0b")
+            self._home_lock_fd = _acquire_canary_home_lock(
+                Path.home(), operation="stage0b"
+            )
             self._owns_canary_home_lock = True
             self.local_persistence_before = self._persistence()
             if self.canary is None:
@@ -4146,7 +4187,7 @@ class Stage0Harness:
                     )
                 )
             else:
-                executable = os.path.abspath(found)
+                self._executable = executable = os.path.abspath(found)
                 options = antigravity.Options(self.model, self.effort)
                 self._execute_stage0b(executable, options)
         except BudgetExceededError as exc:
@@ -4182,16 +4223,7 @@ class Stage0Harness:
                 )
             )
         except KeyboardInterrupt:
-            self.cancel.set()
-            self.steps.append(
-                StepRecord(
-                    "cancelled",
-                    "Operator cancellation / interrupt",
-                    Outcome.FAIL,
-                    0,
-                    "Interrupted by operator (KeyboardInterrupt); zero retries performed.",
-                )
-            )
+            self._note_interrupt()
         except Exception as exc:  # noqa: BLE001  # LB6: always persist fail-closed report.
             self.steps.append(
                 StepRecord(
@@ -4202,9 +4234,33 @@ class Stage0Harness:
                     f"{type(exc).__name__}: {redact_text(str(exc))}",
                 )
             )
-        finally:
+
+    def _note_interrupt(self) -> None:
+        self.cancel.set()
+        self.steps.append(
+            StepRecord(
+                "cancelled",
+                "Operator cancellation / interrupt",
+                Outcome.FAIL,
+                0,
+                "Interrupted by operator (KeyboardInterrupt); zero retries performed.",
+            )
+        )
+
+    def run(self) -> dict[str, Any]:
+        """Execute Stage 0B; ALWAYS writes redacted JSON + Markdown reports (LB6)."""
+        hygiene_step = "0.6"
+        with Interrupts(self.cancel) as interrupts:
             try:
-                self._step_hygiene_and_persistence(hygiene_step, executable)
+                try:
+                    interrupts.allow()
+                    self._run_steps()
+                finally:
+                    interrupts.defer()
+            except KeyboardInterrupt:  # Just outside the steps' own handler.
+                self._note_interrupt()
+            try:
+                self._step_hygiene_and_persistence(hygiene_step, self._executable)
             except KeyboardInterrupt:
                 self.cancel.set()
                 self.steps.append(
@@ -4228,18 +4284,18 @@ class Stage0Harness:
                     )
                 )
             try:
-                with _interrupts_only_cancel(self.cancel):
-                    alias = self._owns_canary_home_lock
+                alias = self._owns_canary_home_lock
+                report = self._finalize_report(update_latest_alias=alias)
+                if self.cancel.is_set() and report["overall_outcome"] != "FAIL":
+                    # Canceled while it was written, so write it again as a failure.
                     report = self._finalize_report(update_latest_alias=alias)
-                    if self.cancel.is_set() and report["overall_outcome"] != "FAIL":
-                        # Canceled while it was written, so write it again as a failure.
-                        report = self._finalize_report(update_latest_alias=alias)
             finally:
                 self._home_lock.close()
-                if home_lock_fd is not None:
+                if self._home_lock_fd is not None:
                     self._owns_canary_home_lock = False
-                    _release_canary_home_lock(home_lock_fd)
-        return report
+                    _release_canary_home_lock(self._home_lock_fd)
+                    self._home_lock_fd = None
+            return report
 
     def _finalize_report(self, *, update_latest_alias: bool = True) -> dict[str, Any]:
         gate_intact = bool(antigravity.UNAVAILABLE)

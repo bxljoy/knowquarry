@@ -3462,6 +3462,93 @@ def test_logs_are_only_emptied_once_their_copies_exist(stage0_env):
     assert not any(log.read_bytes() for log in logs)
 
 
+def test_a_replaced_report_folder_is_not_followed(stage0_env, tmp_path):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
+    (tmp_path / "elsewhere").mkdir()
+    if report_dir.exists():
+        report_dir.rename(tmp_path / "old")
+    report_dir.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert not list((tmp_path / "elsewhere").iterdir())
+    assert b"Stop" in canary_cfg.hooks_log.read_bytes()
+
+
+@pytest.mark.parametrize("how", ["relative", "linked"])
+def test_canaries_can_be_set_up_with_any_spelling_of_the_folders(
+    tmp_path, monkeypatch, how
+):
+    (tmp_path / "home").mkdir()
+    monkeypatch.chdir(tmp_path)
+    home, canary = Path("home"), Path("canary")
+    if how == "linked":
+        (tmp_path / "link").symlink_to(tmp_path)
+        home, canary = tmp_path / "link" / "home", tmp_path / "link" / "canary"
+    config = S0.setup_canaries(home, canary)
+    S0.verify_canary_kit_installed(config)
+    S0.verify_canary_kit_installed(S0.load_canary_config(canary))
+    assert S0.cleanup_canaries(canary, home_dir=home)
+
+
+def test_a_canary_folder_behind_a_link_is_refused(stage0_env, tmp_path):
+    canary_cfg = stage0_env[2]
+    canary_cfg.canary_dir.rename(tmp_path / "moved")
+    canary_cfg.canary_dir.symlink_to(tmp_path / "moved")
+    with pytest.raises(S0.SafetyInterlockError, match="changed or was replaced"):
+        S0.verify_canary_kit_installed(canary_cfg)
+
+
+def test_ctrl_c_twice_still_writes_the_report(stage0_env, monkeypatch):
+    harness = _run(stage0_env)
+    hygiene = harness._step_hygiene_and_persistence
+
+    def first(*args):
+        os.kill(os.getpid(), signal.SIGINT)
+        pytest.fail("Ctrl-C must end the steps")
+
+    def second(*args):
+        os.kill(os.getpid(), signal.SIGINT)
+        hygiene(*args)
+
+    monkeypatch.setattr(harness, "_execute_stage0b", first)
+    monkeypatch.setattr(harness, "_step_hygiene_and_persistence", second)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "cancelled") and harness.last_report_json.is_file()
+    with S0.canary_home_lock(stage0_env[0], operation="test"), antigravity.open_home():
+        pass
+
+
+def test_only_the_first_ctrl_c_interrupts():
+    cancel = threading.Event()
+    with S0.Interrupts(cancel) as interrupts:
+        interrupts.allow()
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(1)
+        # Such as while Stage 0C signs out after the first one.
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.05)
+        assert cancel.is_set()
+        with pytest.raises(KeyboardInterrupt):
+            interrupts.allow()  # No more steps may begin.
+
+
+def test_ctrl_c_right_before_the_final_checks_fails_the_run(stage0_env, monkeypatch):
+    harness = _run(stage0_env)
+    defer = S0.Interrupts.defer
+
+    def press_first(self):
+        defer(self)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(S0.Interrupts, "defer", press_first)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "0.6")["outcome"] == "FAIL"
+
+
 def test_a_log_that_could_not_be_read_is_kept(stage0_env, monkeypatch):
     canary_cfg, report_dir = stage0_env[2], stage0_env[3]
     canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
