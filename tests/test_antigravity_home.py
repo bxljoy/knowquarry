@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -314,6 +315,35 @@ def test_setup_shows_that_the_home_is_in_use(fake):
         assert str(fake.home) not in {call["env"]["HOME"] for call in fake.calls}
     state = engines.readiness("antigravity", found)
     assert not state.ready and "busy" in str(state)
+
+
+def test_checks_of_the_same_app_wait_for_each_other(fake):
+    """The review screens check the sign-in and list the models at the same time."""
+    fake.set(login_status_seconds=0.3)
+    together = threading.Barrier(4)
+
+    def start(check):
+        together.wait()
+        return check()
+
+    with ThreadPoolExecutor(4) as pool:
+        checks = [antigravity.detect, antigravity.model_catalog] * 2
+        first, models, second, more = pool.map(start, checks)
+    assert first["login"] == second["login"] == "google_ai_plan"
+    assert "gemini-4-neon" in models and models == more
+
+
+def test_a_failed_check_does_not_block_the_next_one(fake, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("broken")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(antigravity, "open_home", broken)
+        for check in (antigravity.detect, antigravity.model_catalog):
+            with pytest.raises(OSError):
+                check()
+    assert antigravity.detect()["login"] == "google_ai_plan"
+    assert antigravity.model_catalog()
 
 
 def test_a_second_run_or_sign_in_is_refused(fake):
