@@ -13,9 +13,11 @@ record the architecture, policy reading, frozen contract, and modified Option B 
 > `knowquarry analyze --provider antigravity`.
 >
 > `agy` 1.6.4 passed Stage 0B on 2026-12-29 (`stage0b-004`, 3 calls with synthetic text), and
-> KnowQuarry's own deny hook passed an offline test on 2026-12-30 (`stage0c-006`). KnowQuarry's
-> complete run path hasn't used the real `agy` yet. That is Stage 1 of the
-> [live protocol](../evals/antigravity/live-protocol.md), and every stage needs its own approval.
+> KnowQuarry's own deny hook passed an offline test on 2026-12-30 (`stage0c-006`). Stage 1
+> passed on 2026-12-30 (`stage1-001`, 4 calls with synthetic text through Setup, a single
+> analysis, a batch and Ask). Stage 2 of the
+> [live protocol](../evals/antigravity/live-protocol.md) is next, and every stage needs its
+> own approval.
 
 | Engine | Module | Identity | State |
 |---|---|---|---|

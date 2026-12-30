@@ -248,7 +248,7 @@ Record before requesting Stage 2 approval:
 
 ## Stage 2 — Representative Real-Library Sample & Cross-Engine Comparison (Requires Separate Maintainer Approval)
 
-**Prerequisite:** Stage 1 passed and maintainer explicitly approves Stage 2 with a concrete list of **3–5 real transcripts** from the personal library.
+**Prerequisite:** Stage 1 passed and maintainer explicitly approves Stage 2 with a concrete list of **3–5 real transcripts** from the personal library. Before the first real transcript is sent, a check with synthetic text on the real `agy` must show that KnowQuarry's own deletion leaves no request text in its `agy` home, that the sign-in still works, and that a following run succeeds. These calls need approval too.
 
 - **Non-destructive isolation:** Copy the 3–5 chosen archived sources (and read-only copies of any existing Codex/Claude notes that match the frozen profile/skill) into a dedicated scratch comparison workspace so the personal workspace stays untouched and existing notes are **never overwritten or deleted**.
 - **Sample diversity (3–5 transcripts):** Vary length (short ~5–10 min, medium ~20–40 min, long ~45–75 min within 512 KB), topic/domain (at least 2 domains), language (e.g., English + Chinese or other library language), and caption type (`manual` vs. `auto`).
