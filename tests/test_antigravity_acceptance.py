@@ -157,17 +157,20 @@ class EngineHarness:
             self.model = ANTIGRAVITY_MODEL
             self.effort = "medium"
             self.fake = FakeAgy(tmp_path / "agy-bin")
-            # Unlock only inside this fake-CLI harness; real UNAVAILABLE is verified separately.
-            monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
         else:
             raise AssertionError(f"Unsupported harness provider: {provider}")
         self.enable_on_path()
 
     def enable_on_path(self):
         self.monkeypatch.setenv("PATH", on_path(self.fake))
+        if self.provider == "antigravity":
+            self.fake.switch_on(self.monkeypatch)
 
     def remove_from_path(self):
         self.monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        self.monkeypatch.setattr(
+            antigravity, "CLI", str(self.tmp_path / "gone" / "agy")
+        )
 
     def settings(
         self,

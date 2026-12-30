@@ -1,7 +1,7 @@
 # Staged Live Verification Protocol for Antigravity Runtime (XIA-108 / XIA-118)
 
 > [!IMPORTANT]
-> **Zero live diagnostics or inference are authorized by this document.** `antigravity.UNAVAILABLE` remains active across every production dispatch surface. The **Stage 0A / Stage 0B split** is implemented: **Stage 0A** (`stage0a_diagnostics.py`, 4 reviewed non-inference diagnostics, `COLLECTED` / `INCOMPLETE` only — never `PASS`) reached **`COLLECTED`** on `agy 1.6.3` (`stage0a-002`) and `agy 1.6.4` (`stage0a-003`), PR #67 (Stage 0B harness) is merged at `52cf878`, and the **2026-12-25 ADR 0009 personal-use amendment (XIA-120)** lifted the Stage 0B hold for the maintainer's personal account. **Stage 0B** (`stage0_harness.py`) targets `agy 1.6.4`. Its first run (`stage0b-002`, 2026-12-26, 1 of 3 calls) ended in **`FAIL`** at Step `0.2b` because the control test contradicted itself, so the isolated turns never ran. The second (`stage0b-003`) ended in **`FAIL`** because a global MCP server started. Isolated steps now run in KnowQuarry's separate home, with a hook that denies every tool. Another run remains blocked until the corrected harness is merged and a new manifest and ledger pinned to that commit are separately reviewed and approved.
+> **Zero live diagnostics or inference are authorized by this document.** `antigravity.UNAVAILABLE` remains active across every production dispatch surface. The **Stage 0A / Stage 0B split** is implemented: **Stage 0A** (`stage0a_diagnostics.py`, 4 reviewed non-inference diagnostics, `COLLECTED` / `INCOMPLETE` only — never `PASS`) reached **`COLLECTED`** on `agy 1.6.3` (`stage0a-002`) and `agy 1.6.4` (`stage0a-003`), PR #67 (Stage 0B harness) is merged at `52cf878`, and the **2026-12-25 ADR 0009 personal-use amendment (XIA-120)** lifted the Stage 0B hold for the maintainer's personal account. **Stage 0B** (`stage0_harness.py`) targets `agy 1.6.4`. Its first run (`stage0b-002`, 2026-12-26, 1 of 3 calls) ended in **`FAIL`** at Step `0.2b` because the control test contradicted itself, so the isolated turns never ran. The second (`stage0b-003`) ended in **`FAIL`** because a global MCP server started. Isolated steps now run in KnowQuarry's separate home, with a hook that denies every tool. The third (`stage0b-004`, 2026-12-29, 3 calls) ended in **`PASS`**, and the production deny hook passed offline on 2026-12-30 (`stage0c-006`). **Stage 1 is next** and needs its own kit, review and approval. The Stage 0 tools refuse to run while `KNOWQUARRY_ANTIGRAVITY_CLI` is set.
 
 ---
 
@@ -162,7 +162,7 @@ A changed `agy` file never gets a request. The file is checked before and after 
    Exit codes: `0` = `PASS`, `1` = `FAIL`, `2` = `INCONCLUSIVE`.
 6. **Review redacted reports & destroy disposable VM:**
    - Verify no email addresses, account IDs, `usage --json` leaf values, or sentinel tokens appear in `/tmp/kq-stage0b-report/stage0b-report.{json,md}`.
-   - Run `cleanup-canaries`, sign out of both homes (`agy logout` and `HOME=~/.local/share/knowquarry/antigravity-home agy --no-server logout`), and **destroy/reset the disposable VM snapshot**.
+   - Run `cleanup-canaries`, sign out of both homes (`agy logout` and for KnowQuarry's own home the sign-out command in Stage 1), and **destroy/reset the disposable VM snapshot**.
 
 ---
 
@@ -179,13 +179,15 @@ Before generating or approving any live Stage 0B manifest:
 
 ## Stage 1 — Synthetic Live Smoke (Requires Separate Maintainer Approval After Stage 0B + XIA-120)
 
-**Goal:** Prove end-to-end live execution against the real official `agy` CLI using only self-authored synthetic transcripts in an isolated temporary scratch workspace (`mktemp -d`), never touching the personal workspace.
+**Goal:** Prove end-to-end live execution against the real official `agy` CLI using only self-authored synthetic transcripts in a fresh disposable VM, never touching the personal workspace.
 
-### Exact Disclosure Manifest (Confirm Values Against Installed `agy` Before Seeking Approval)
+**How `agy` is started:** the engine is off unless `KNOWQUARRY_ANTIGRAVITY_CLI` holds the full path of the tested file, alone in its own read-only folder ([The switch](../../docs/ANTIGRAVITY_ADAPTER.md#the-switch)). Set it only for each start of KnowQuarry: `KNOWQUARRY_ANTIGRAVITY_CLI=/full/path/to/agy knowquarry`. Every `agy` command typed by hand uses that same path and `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+
+### Exact Disclosure Manifest (Confirm Values Against the Tested `agy` File Before Seeking Approval)
 
 | Field | Value |
 |---|---|
-| **Workspace** | Fresh scratch directory only (`/tmp/knowquarry-agy-stage1-<date>`); zero access to personal workspace |
+| **Workspace** | New workspace in a fresh disposable VM without shared folders; zero access to personal workspace |
 | **Provider & Route** | Official unmodified `agy` CLI (exact Stage 0B–verified version, binary SHA-256, and platform) → Google Antigravity (`auth_mode = "google-plan"`, `billing = "google_ai_plan"`) |
 | **Model & Effort** | Pinned discovered first-party Gemini slug (`gemini-4-neon-medium` / `medium` effort); no silent fallback |
 | **Billing / Overage Setting** | Google consumer subscription quota (`agy usage --json` verified; Pro vs. Ultra not distinguished); transient `--settings` passes `useG1Credits: false` (runtime precedence vs. account overage toggle disclosed per XIA-110 / XIA-120); no API-key fallback, no automatic credit purchase |
@@ -198,8 +200,8 @@ Before generating or approving any live Stage 0B manifest:
 
 | Step | Operation | Synthetic Input | Expected CLI Calls | Acceptance Checks |
 |---|---|---|---:|---|
-| **1.1** | Setup & readiness check | `doctor` + engine status + explicit binary/platform check in scratch workspace *(after `UNAVAILABLE` is explicitly cleared for Stage 1; while `UNAVAILABLE` is active, use `stage0_harness.py`)* | **0** | Detects installed `agy`, confirms exact Stage 0B–tested version, binary SHA-256, and platform via the command below against the Stage 0B report, and checks Google OAuth + consumer quota readiness; makes zero provider requests |
-| **1.2** | Single note analysis | `short_manual_en.vtt` (1,141 B, 8 segs, profile `ai-engineering`, lang `source`) | **1** | Valid 9-section note passes `analysis.validate()`; `coverage == "complete"` (or explicitly labeled `partial`); all citations resolve inside Walkthrough spans; `original.vtt` untouched; `init.model` matches requested slug; `num_turns == 1`; zero tool events; `run.json` records `local_wall_ms`, `runtime_version`, and truthful usage (`cost_usd: null`, unavailable tokens `null` — never `0`) |
+| **1.1** | Setup & readiness check | `doctor` + engine status + explicit binary/platform check in scratch workspace with the switch set, and the sign-in through `knowquarry setup` | **0** | Accepts the tested `agy` file, confirms exact Stage 0B–tested version, binary SHA-256, and platform via the command below against the Stage 0B report, and checks Google OAuth + consumer quota readiness; makes zero provider requests |
+| **1.2** | Single note analysis in the app (`knowquarry analyze` has no option for the effort, which Antigravity requires) | `short_manual_en.vtt` (1,141 B, 8 segs, profile `ai-engineering`, lang `source`) | **1** | Valid 9-section note passes `analysis.validate()`; `coverage == "complete"` (or explicitly labeled `partial`); all citations resolve inside Walkthrough spans; `original.vtt` untouched; `init.model` matches requested slug; `num_turns == 1`; zero tool events; `run.json` records `local_wall_ms`, `runtime_version`, and truthful usage (`cost_usd: null`, unavailable tokens `null` — never `0`) |
 | **1.3** | Exact cache hit check | Re-run exact Step 1.2 analysis | **0** | Returns byte-identical bundle directory; no new `run-*` directory created |
 | **1.4** | Pre-seed existing note + oversized source | Import `alpha_distributed.vtt` (pre-seeded with local-candidate or prior-engine note), `beta_compilers.vtt` (unnoted), `gamma_evals.txt` (unnoted), and generated `oversized_en.txt` (557,600 B) | **0** | Local archive only |
 | **1.5** | Synthetic batch (`Policy.MISSING`) | Review & explicitly confirm batch of `[short_manual_en, alpha_distributed, beta_compilers, gamma_evals, oversized_en]` | **2** (`beta_compilers`, `gamma_evals` only) | Review classifies: `short_manual_en` → `cached`, `alpha_distributed` → `has_note` (skipped), `oversized_en` → `excluded (too_large)`, `beta_compilers` & `gamma_evals` → `send`. Sequential execution; `alpha_distributed` prior note untouched; both new notes validate cleanly |
@@ -208,11 +210,21 @@ Before generating or approving any live Stage 0B manifest:
 
 **Stage 1.1 explicit binary & platform verification command (run before Step 1.2, 0 model calls):**
 ```sh
-agy --version
-shasum -a 256 "$(realpath "$(command -v agy)")"
+AGY=/full/path/to/agy
+shasum -a 256 "$AGY"
+env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true "$AGY" --version
 uname -sm
 ```
-Confirm all three outputs match `binary_fingerprint.version`, `binary_fingerprint.binary_sha256`, and `provenance.platform` / `provenance.machine` recorded in the approved Stage 0B report before spending the first Stage 1 call.
+Start `--version` only if the hash is right. Confirm all three outputs match `binary_fingerprint.version`, `binary_fingerprint.binary_sha256`, and `provenance.platform` / `provenance.machine` recorded in the approved Stage 0B report before spending the first Stage 1 call.
+
+**After the last call and its checks, before signing out:** test how `agy`'s own cleanup deletes the saved conversations in KnowQuarry's `agy` home. Afterwards, no file there may still contain the synthetic text, KnowQuarry must still accept the home, and the ordinary home and the `agy` file must be unchanged. No real transcript is sent (Stage 2) before this result is documented.
+
+**To sign out of KnowQuarry's `agy` home:**
+```sh
+env -i HOME="${XDG_DATA_HOME:-$HOME/.local/share}/knowquarry/antigravity-home" \
+  USER="$USER" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true \
+  /full/path/to/agy --no-server logout
+```
 
 ### Stage 1 Hard Stop Rules
 

@@ -87,12 +87,16 @@ RELEASED = {
 # and no live note was ever made with it. The fingerprint now also covers the home and the
 # hook. The other identities and fingerprints are unchanged. Previous fingerprint:
 # 9c12ab7d…a4fdf66.
+# 2026-12-30, XIA-120 switch and pinned file: `run_task` uses the file named in the
+# maintainer's switch and checks it before every start. The request, the environment and
+# the answer checks stay the same, so the identity stays. The other identities and
+# fingerprints are unchanged. Previous fingerprint: 68f63027…89c9b7.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "68f63027584174121900d29a79f62f145608b4f4a53fcd35b4a6917f9b89c9b7",
+    "antigravity/1": "56b881f4916497b60bc3a916116378e50d8045ef5f9462216226560ae59aa78d",
 }
 
 

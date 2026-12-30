@@ -31,7 +31,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -1246,7 +1247,7 @@ def has_acl(path: Path) -> bool:
 def folder_problem(executable: str) -> str | None:
     """Why this isn't a real file named `agy`, alone in its own read-only folder.
 
-    KnowQuarry puts that folder on the PATH that `agy` sees, and will require the same.
+    KnowQuarry puts that folder on the PATH that `agy` sees, and requires the same.
     """
     path = Path(executable)
     try:
@@ -1506,6 +1507,18 @@ def is_probe(calls: list[tuple[str, Any]], name: str, sent: dict[str, Any]) -> b
 # --- Shared part logic --------------------------------------------------------
 
 
+@contextmanager
+def refusal_stops() -> Iterator[None]:
+    """The adapter's own check of the approved file, reported as a clear stop.
+
+    Without `cancel`, that refusal is the only failure these adapter calls raise.
+    """
+    try:
+        yield
+    except RuntimeFailure as exc:
+        raise Stop(s0.redact_text(str(exc))) from None
+
+
 class Part:
     part = ""
     planned: tuple[tuple[str, str], ...] = ()
@@ -1581,9 +1594,15 @@ class Part:
     def check_binary(self, label: str) -> None:
         """Stop unless `agy` is still the exact approved file and version."""
         executable = self.approved_executable()
-        with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-v-") as root:
+        with (
+            runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-v-") as root,
+            refusal_stops(),
+        ):
             version = antigravity._version_string(
-                executable, self.environment(root, self.worker), root / "work"
+                executable,
+                self.environment(root, self.worker),
+                root / "work",
+                approved_sha256=self.manifest["expected_binary_sha256"],
             )
         if version != VERSION:
             raise Stop(f"agy is not the approved version ({label})")
@@ -1594,12 +1613,16 @@ class Part:
         Once `confirm_signed_out` has run, `signed_out` counts only if agy repeats exactly
         what it said then.
         """
-        with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-l-") as root:
+        with (
+            runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-l-") as root,
+            refusal_stops(),
+        ):
             state = antigravity.login_state(
                 self.approved_executable(),
                 self.environment(root, home),
                 root / "work",
                 antigravity._write_settings(root),
+                approved_sha256=self.manifest["expected_binary_sha256"],
             )
         if (
             state == "signed_out"
@@ -1616,13 +1639,20 @@ class Part:
         """
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-r-") as root:
             try:
-                code, out, err = antigravity._run_preflight(
-                    [self.approved_executable(), "--no-server", "login", "--status"],
-                    self.environment(root, home),
-                    root / "work",
-                    antigravity.STATUS_TIMEOUT,
-                )
-            except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
+                with refusal_stops():
+                    code, out, err = antigravity._run_preflight(
+                        [
+                            self.approved_executable(),
+                            "--no-server",
+                            "login",
+                            "--status",
+                        ],
+                        self.environment(root, home),
+                        root / "work",
+                        antigravity.STATUS_TIMEOUT,
+                        approved_sha256=self.manifest["expected_binary_sha256"],
+                    )
+            except (OSError, subprocess.TimeoutExpired):
                 return None
             text = (out + b"\n" + err).replace(str(root).encode(), b"ROOT")
             text = text.replace(str(home).encode(), b"HOME")
@@ -2719,18 +2749,20 @@ class PartB(Part):
     def b3(self) -> Outcome:
         with runtime.task_directory(f"knowquarry-stage0-{self.run_tag}-m-") as root:
             try:
-                code, out, _ = antigravity._run_preflight(
-                    [
-                        self.approved_executable(),
-                        "--no-server",
-                        "--settings",
-                        str(antigravity._write_settings(root)),
-                        "models",
-                    ],
-                    self.environment(root, self.worker),
-                    root / "work",
-                    antigravity.MODELS_TIMEOUT,
-                )
+                with refusal_stops():
+                    code, out, _ = antigravity._run_preflight(
+                        [
+                            self.approved_executable(),
+                            "--no-server",
+                            "--settings",
+                            str(antigravity._write_settings(root)),
+                            "models",
+                        ],
+                        self.environment(root, self.worker),
+                        root / "work",
+                        antigravity.MODELS_TIMEOUT,
+                        approved_sha256=self.manifest["expected_binary_sha256"],
+                    )
                 catalog = antigravity.parse_models_output(out.decode(errors="replace"))
                 if code != 0:
                     return self.add(

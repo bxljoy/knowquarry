@@ -101,7 +101,8 @@ def test_doctor_reports_engines_without_secrets(tmp_path):
     report = json.loads(result.stdout)
     found = report["analysis_engines"]
     assert set(found) == {"codex", "claude-plan", "antigravity"}
-    assert "agy" in report["optional_on_path"]
+    # KnowQuarry never uses an `agy` from PATH, so it doesn't report one.
+    assert "agy" not in report["optional_on_path"]
     assert not found["codex"]["ready"] and found["codex"]["hint"]
     assert (
         not found["antigravity"]["ready"]

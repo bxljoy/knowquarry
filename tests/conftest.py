@@ -1,6 +1,11 @@
 """Shared by every test."""
 
+import os
+
 import pytest
+
+# KnowQuarry reads this switch once, when it is loaded. No test may use the real `agy`.
+os.environ.pop("KNOWQUARRY_ANTIGRAVITY_CLI", None)
 
 
 @pytest.fixture(autouse=True)

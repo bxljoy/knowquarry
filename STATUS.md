@@ -1,4 +1,4 @@
-# Unreleased · Antigravity CLI runtime integration (offline, `UNAVAILABLE` gate active)
+# Unreleased · Antigravity CLI runtime integration (off by default)
 
 **PR #64 merged at `1c41a07` with Antigravity disabled; offline live-dispatch blockers hardened in XIA-120 (XIA-107 / XIA-112 / XIA-120).** Combines the offline Antigravity workstreams onto `main` without enabling live dispatch, changing existing Codex or Claude Code behavior, or bumping the package version:
 
@@ -8,7 +8,9 @@
 - **Engine UX and settings (XIA-111 / XIA-120):** Setup, Settings, Dashboard, `doctor`, single Analyze, Batch Review, and Ask support dynamic first-party Gemini discovery, explicit effort pinning, and mandatory disclosures for local CLI conversation persistence (not ephemeral), AI credit overages, provider-internal retries/self-updates, and the CLI's inability to confirm personal Google AI plan vs. Workspace Team billing, with temporary stubs and `probe_models` signature inspection removed and `model_efforts` blocked while `UNAVAILABLE`.
 - **Adapter documentation (XIA-112 / XIA-120):** [docs/ANTIGRAVITY_ADAPTER.md](docs/ANTIGRAVITY_ADAPTER.md) and [ADR 0005](docs/adr/0005-runtime-authentication.md) cross-reference.
 
-**Gate status:** `antigravity.UNAVAILABLE` remains active across every dispatch surface. Offline fake-CLI and documented-fixture tests do **not** prove real `agy` CLI compatibility, preventive isolation (`IS-01`–`IS-04`), real `usage --json` / `init` field names, valid plain-JSON answers from a real model, Workspace Team `usage --json` shape, `useG1Credits: false` override precedence, or absence of provider-internal retries/self-updates. Stage 0 real-CLI safety verification (XIA-118), maintainer risk decisions on unverifiable provider limits, and clearing `UNAVAILABLE` each require separate maintainer approval. Existing `codex`, `claude-plan/1`, and retired `claude-code` identities, archives, Personal Tags, Search, Ask, and paused batches remain preserved.
+**Switch and pinned file (XIA-120, 2026-12-30):** the engine stays off unless `KNOWQUARRY_ANTIGRAVITY_CLI` names the exact `agy` 1.6.4 file that passed Stage 0B (`stage0b-004`, `PASS` on 2026-12-29), on macOS with Apple silicon. Its hash and location are checked before every start, and an `agy` from `PATH` is never used. The production deny hook passed on the real `agy` (`stage0c-006`, `PASS` on 2026-12-30, 0 calls). Next is Stage 1 of the [live protocol](evals/antigravity/live-protocol.md), which needs its own approval. Older entries above describe the state before these runs.
+
+**Gate status:** without the switch, `antigravity.UNAVAILABLE` stays active across every dispatch surface. Offline fake-CLI and documented-fixture tests do **not** prove real `agy` CLI compatibility, preventive isolation (`IS-01`–`IS-04`), real `usage --json` / `init` field names, valid plain-JSON answers from a real model, Workspace Team `usage --json` shape, `useG1Credits: false` override precedence, or absence of provider-internal retries/self-updates. Stages 1, 2 and 3 and a release each require separate maintainer approval. Existing `codex`, `claude-plan/1`, and retired `claude-code` identities, archives, Personal Tags, Search, Ask, and paused batches remain preserved.
 
 # v0.4.0 · released
 

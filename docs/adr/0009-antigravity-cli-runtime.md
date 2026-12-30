@@ -1,7 +1,7 @@
 # ADR 0009 · Antigravity CLI runtime architecture, modified Option B, and fail-closed contract
 
-Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`.**
-**Status: Offline implementation and Stage 0B harness (PR #67 at `52cf878`) integrated behind `UNAVAILABLE`; live dispatch remains disabled pending Stage 0B verification on `agy 1.6.4` and separate maintainer approval.**
+Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`; amended on 2026-12-30 (XIA-120) with a switch for the maintainer and a pinned `agy` file, following `stage0b-004` and `stage0c-006`.**
+**Status: Off by default. Only the maintainer can turn it on, with a switch that names the exact `agy` 1.6.4 file that passed Stage 0B. Stages 1 to 3 of the live protocol each still need separate approval.**
 
 ## Context
 
@@ -121,7 +121,26 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 
 **Gate remains active:** `UNAVAILABLE` stays active. Stage 0B now runs its isolated steps in the separate home with the hook. It needs a new manifest, an independent review and separate maintainer approval.
 
-## Remaining blockers before clearing `UNAVAILABLE`
+## Amendment (2026-12-30 — A switch for the maintainer and a pinned file, XIA-120)
+
+**What happened:** `agy` 1.6.4 passed Stage 0B on 2026-12-29 (`stage0b-004`, 3 calls with synthetic text). On 2026-12-30, KnowQuarry's own deny hook blocked a command on the real `agy`, signed out and against a local fake server (`stage0c-006`, 0 calls).
+
+**The maintainer's decisions of 2026-12-30:**
+
+1. **A switch only for the maintainer, off by default.** `UNAVAILABLE` isn't cleared for everyone, because the billing rule of 2026-12-25 covers only the maintainer's own account. It is `None` only on macOS with Apple silicon, and only if `KNOWQUARRY_ANTIGRAVITY_CLI` holds a full path when KnowQuarry starts.
+2. **A separate copy of the tested `agy`, checked by its hash.** KnowQuarry no longer takes `agy` from `PATH`. The version text alone would also accept another 1.6.4 build. The SHA-256 and the location of the file are checked right before every start.
+3. **The hook test comes before any real transcript.** Done, see above.
+4. **The remaining risks are accepted** for the maintainer's own account and with credit overages off: the model may have tools that KnowQuarry can't see, including tools on Google's servers; `useG1Credits: false` can't be proven to win over an account setting; and `agy` keeps each transcript and answer in KnowQuarry's `agy` home.
+
+**The Stage 0 tools** must still be able to test another version. They pass the hash approved for their own run to the shared functions. That counts only while `UNAVAILABLE` is active, and KnowQuarry runs `agy` only when it is `None`, so KnowQuarry can't use this exception. There is no way to skip the hash check. The tools refuse to run while the switch is set.
+
+**Unchanged:** the prompt, arguments, settings, no-tools agent, hook, home, environment and answer checks. A change to one of them, or another `agy` version, file or platform, needs new Stage 0 runs.
+
+**Still open:** KnowQuarry's complete run path, including Setup, batches and Ask, hasn't used the real `agy` (Stage 1). There is no tested way to delete the saved conversations. Which transcripts may go to Google is undecided (Stage 2).
+
+## Blockers before Stage 0B (closed on 2026-12-29)
+
+This table shows the state before `stage0b-004` and is kept as a record.
 
 | Blocker | Status | Validation owner |
 |---|---|---|
@@ -135,6 +154,7 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 - Offline adapter, UX, Stage 0A diagnostic tooling, and the Stage 0B safety harness (PR #67 @ `52cf878`) are integrated behind the fail-closed `UNAVAILABLE` gate without disturbing existing Codex, Claude Code, or YouTube behavior.
 - Following the 2026-12-25 maintainer amendment, the Stage 0B hold is lifted for personal use: `VERIFIED_VERSIONS = ("1.6.4",)` (since 2026-12-26) targets Stage 0B verification, `AGY_CLI_DISABLE_AUTO_UPDATE="true"` is added to the minimal environment, and `_classify_usage()` accepts the real `stage0a-002` / `stage0a-003` quota-bucket shape while rejecting disqualifying and expired/inactive plan indicators. **`UNAVAILABLE` stays active** until Stage 0B passes on real `agy 1.6.4` and the maintainer separately approves clearing it.
 - Consent and settings disclosures honestly state that the CLI does not prove personal plan vs. Workspace Team, does not report Pro vs. Ultra, persists headless conversations locally in KnowQuarry's separate `agy` home, may draw AI credits if overages are enabled in the user's account/settings, and may perform internal retries or background updates (`AGY_CLI_DISABLE_AUTO_UPDATE="true"` is set in the minimal environment but untested until Stage 0B).
+- Since 2026-12-30, the maintainer's switch replaces a cleared gate (see the amendment above). The statements about Stage 0B in this list are older.
 - Real inference, personal workspace access, merges, version bumps, and releases remain unauthorized by this ADR.
 
 ## Primary sources (verified 2026-12-22)

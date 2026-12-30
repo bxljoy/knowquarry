@@ -6,24 +6,20 @@ and [research/antigravity-cli-feasibility.md](../research/antigravity-cli-feasib
 record the architecture, policy reading, frozen contract, and modified Option B decision.
 
 > [!IMPORTANT]
-> **Live dispatch is disabled by default (`UNAVAILABLE` gate active; Stage 0B on `agy 1.6.4` next).**
-> `antigravity.UNAVAILABLE` blocks every dispatch entry point (`analyze`, `call`,
-> `run_task`, single analysis, batch review/run, Ask review/send, Setup, Settings,
-> `doctor`, `model_efforts`, and `knowquarry analyze --provider antigravity`). Following
-> Stage 0A (`stage0a-002` on `agy 1.6.3`, `stage0a-003` on `agy 1.6.4`) and the
-> 2026-12-25 personal-use amendment to
-> [ADR 0009](adr/0009-antigravity-cli-runtime.md) (XIA-120), PR #67 (Stage 0B safety
-> harness) is merged at `52cf878` and the Stage 0B hold is lifted. The first Stage 0B run
-> (`stage0b-002`, 2026-12-26) failed in its control turn because the test contradicted
-> itself; isolation was not tested. The second (`stage0b-003`) failed because a global MCP
-> server started. KnowQuarry now gives `agy` a separate home, which `stage0c-005`
-> (2026-12-28) tested without any model call. `UNAVAILABLE` stays
-> active until separately approved Stage 0B verification passes on real `agy 1.6.4` and
-> the maintainer explicitly clears the gate.
+> **The engine is off by default.** It turns on only while the maintainer's switch names the
+> tested `agy` file, on macOS with Apple silicon (see [The switch](#the-switch)). Otherwise
+> `antigravity.UNAVAILABLE` blocks every entry point: `analyze`, `call`, `run_task`, sign-in,
+> single analysis, batches, Ask, Setup, Settings, `doctor`, model discovery and
+> `knowquarry analyze --provider antigravity`.
+>
+> `agy` 1.6.4 passed Stage 0B on 2026-12-29 (`stage0b-004`, 3 calls with synthetic text), and
+> KnowQuarry's own deny hook passed an offline test on 2026-12-30 (`stage0c-006`). KnowQuarry's
+> complete run path hasn't used the real `agy` yet. That is Stage 1 of the
+> [live protocol](../evals/antigravity/live-protocol.md), and every stage needs its own approval.
 
 | Engine | Module | Identity | State |
 |---|---|---|---|
-| `antigravity` | [`antigravity.py`](../src/knowquarry/antigravity.py) | `antigravity/1` | Offline adapter and UX integrated behind fail-closed `UNAVAILABLE` gate (ADR 0009) |
+| `antigravity` | [`antigravity.py`](../src/knowquarry/antigravity.py) | `antigravity/1` | Off by default; one switch for the maintainer (ADR 0009) |
 
 ## Policy boundary
 
@@ -34,6 +30,52 @@ modifying or bypassing the runtime, operating a raw inference proxy or external 
 loop, or pooling/reselling entitlements. KnowQuarry never reads credentials or keyring
 entries, never modifies global `~/.gemini/` settings, and never falls back to Gemini CLI,
 `GEMINI_API_KEY`, or Google Cloud ADC.
+
+## The switch
+
+```sh
+KNOWQUARRY_ANTIGRAVITY_CLI=/full/path/to/agy knowquarry
+```
+
+Set it for one start like this, not in a shell profile. KnowQuarry reads it once, when it
+starts. Without it, or with an empty or relative path, or on another platform, the engine is
+off. It is meant for the maintainer's own account: `agy` can't show whether a sign-in is a
+personal plan (ADR 0009).
+
+KnowQuarry never uses an `agy` from `PATH`, and starts only the exact file that passed Stage
+0B. Right before **every** start it checks that:
+
+- the SHA-256 is `13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926`;
+- the file is named `agy`, is a regular file without a second hard link, and its full path has
+  no link, `.`, `..` or trailing `/`;
+- it is alone in its folder, and nobody can write to the file or the folder, you included;
+- the file and the folder belong to you or to root.
+
+If a check fails, nothing is started, and Setup doesn't offer the sign-in. Don't reinstall or
+update `agy` to fix it: Google's installer serves another version, which wasn't tested.
+
+**To put the tested file in place**, unpack the saved 1.6.4 archive for macOS on Apple silicon
+in a folder of its own. Its file is called `antigravity`, so it has to be renamed. Use a folder
+under your home folder, because `/tmp` and `/var` are links on macOS:
+
+```sh
+mkdir ~/knowquarry-agy
+cp antigravity ~/knowquarry-agy/agy
+chmod 555 ~/knowquarry-agy/agy ~/knowquarry-agy
+shasum -a 256 ~/knowquarry-agy/agy
+```
+
+Don't open the folder in Finder before the `chmod`: Finder could add a `.DS_Store` file. Your
+own installed `agy` isn't changed or used.
+
+**What this can't do:** macOS can't start a file that was already opened and checked, so a very
+short gap stays between the check and the start. The hash doesn't cover system files, or files
+that `agy` might unpack and load.
+
+**To turn the engine off**, start KnowQuarry without the switch. Existing notes stay.
+
+The Stage 0 tools share the code that starts `agy`. They pass the hash approved for their own
+run, which counts only while the engine is off, and they refuse to run while the switch is set.
 
 ## A separate home for `agy`
 
@@ -65,14 +107,19 @@ changed, and your own `agy` never gets KnowQuarry's hook.
 - **To sign out:**
 
   ```sh
-  HOME=~/.local/share/knowquarry/antigravity-home agy logout
+  env -i HOME="${XDG_DATA_HOME:-$HOME/.local/share}/knowquarry/antigravity-home" \
+    USER="$USER" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    /full/path/to/agy --no-server logout
   ```
+
+  Use the tested file. Don't write `~` after `HOME=`: the shell would pass it on unchanged, and
+  the command would miss this folder.
 
   `agy` also keeps its conversations in this folder. They include the transcripts you sent.
 
 ## Before every run (preflight)
 
-Once `UNAVAILABLE` is explicitly cleared in a future approved stage, every task (`analyze`,
+While the switch is on, every task (`analyze`,
 `call`, `run_task`) performs these non-inference checks using bounded subprocess sessions
 that honor cancellation promptly and, while the subprocess is still unreaped
 (`returncode is None`), kill the process group and live descendants (including children
@@ -85,15 +132,14 @@ close stdout/stderr and outlive a normally completed process (exit `0`), or alre
 or killed from POSIX user space without OS cgroup/job containment; cancellation still
 surfaces cleanly as `cancelled` (never masked by `PermissionError` on macOS).
 
-1. **Executable and exact verified CLI version allowlist:** `agy` must be on `PATH` and
-   report an exact version listed in `VERIFIED_VERSIONS` (currently `("1.6.4",)`, the
-   Stage 0B target version matching `stage0a-003` — **not yet Stage 0B passed**;
-   `UNAVAILABLE` remains active until real-CLI Stage 0B verification passes). Unreviewed
+1. **The tested file and its version:** the file named in the switch must pass the checks in
+   [The switch](#the-switch) before every start. It must also report an exact version listed
+   in `VERIFIED_VERSIONS` (`("1.6.4",)`, which passed Stage 0B). Unreviewed
    patch releases (`1.6.5`, `1.6.99`), earlier releases (`1.6.1`–`1.6.3`), prerelease/build suffixes
    (`1.6.4-nightly`), and later minor/major versions (`1.7.0+`) fail closed with
    `runtime_outdated`. KnowQuarry
    also hashes the resolved `agy` executable before preflight, re-verifies the binary
-   fingerprint immediately before dispatch (failing closed with `runtime_outdated` with
+   fingerprint immediately before dispatch (failing closed with `engine_unavailable` with
    zero calls sent if it changed), and re-verifies both the binary fingerprint and
    `agy --version` immediately after execution (rejecting the result with `provider_error`
    and pausing any active batch if the binary or version changed during the run). A
@@ -146,9 +192,7 @@ surfaces cleanly as `cancelled` (never masked by `PermissionError` on macOS).
    vs. a Workspace Gemini Team seat.** This rule is a personal-use maintainer policy
    relying on user confirmation of the personal account plus full-envelope negative
    filtering. Exact Google AI Pro vs. Ultra tier identification is not required and never
-   claimed. PR #67 (Stage 0B safety harness) is merged at `52cf878`. Stage 0B on
-   `agy 1.6.4` is the next verification gate and is **not yet approved**: running it
-   requires a fresh manifest, an independent review, and separate maintainer approval.
+   claimed.
 5. **Dynamic first-party model catalog (`agy --no-server --settings <tmp> models`):**
    Accepts only first-party single-model Gemini slugs
    (`^(gemini-[a-z0-9._-]+)-(low|medium|high|xhigh|max)$`, excluding `Orchestrator` and
@@ -207,8 +251,8 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
   `tool_use_detected`, even if the run also failed in another way. Changed hook files reject
   it too. The hook fails open: if `agy` can't run it, the tool may still run. An empty log
   therefore doesn't prove that the hook worked. Stage 0C blocked `run_command` and
-  `manage_task` with a test hook that also saved its input. The exact script used here has
-  not run on the real `agy` yet. Stage 0C step `A6d` tests it, once that run is approved.
+  `manage_task` with a test hook that also saved its input. The exact script used here blocked
+  `run_command` on the real 1.6.4 on 2026-12-30 (`stage0c-006`, step `A6d`, signed out).
 - **Fatal batch stop on safety and isolation-evidence failures:** For Antigravity,
   `FATAL_BATCH_ERRORS = {tool_use_detected, invalid_response, output_limit}` (alongside
   `provider_error`, `timeout`, `process_failed`, and all other non-result failures) pauses
@@ -227,9 +271,9 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
 
 | Layer | Mechanism | Status |
 |---|---|---|
-| **Preventive layer 1 (candidate)** | Per-task private `0o600` custom main agent `<tmp/work>/.agents/agents/knowquarry-no-tools.md` (`excludeDefaultComponents: true`, `tools: []`, `mainAgent: true`, `subagent: false`) discovered via session-only `trustedWorkspaces: [<tmp/work>]`, paired with strict first-position `init` verification (exact agent and model, restricted `permission_mode`, no listed MCP/hooks/plugins) | On real 1.6.4 the model was offered only `manage_task` (`stage0c-005`, fake local server, signed out); **not yet tested with a real model (Stage 0B)** |
+| **Preventive layer 1 (candidate)** | Per-task private `0o600` custom main agent `<tmp/work>/.agents/agents/knowquarry-no-tools.md` (`excludeDefaultComponents: true`, `tools: []`, `mainAgent: true`, `subagent: false`) discovered via session-only `trustedWorkspaces: [<tmp/work>]`, paired with strict first-position `init` verification (exact agent and model, restricted `permission_mode`, no listed MCP/hooks/plugins) | On real 1.6.4 the model was offered only `manage_task` (`stage0c-005`, fake local server, signed out). With a real model, three calls reported no tool step (`stage0b-004`), which doesn't prove what was offered |
 | **Preventive layer 2 (separate home)** | `agy` never sees the user's own hooks, MCP servers, rules, skills or plugins | None of them leaked in 9 signed-out runs, or at a signed-in start without a model call (`stage0c-005`) |
-| **Preventive layer 3 (fails open)** | `PreToolUse` hook that denies every tool | The hook format blocked `run_command` and `manage_task` (`stage0c-005`); the exact production script is tested offline only (step `A6d` will test it on the real `agy`) |
+| **Preventive layer 3 (fails open)** | `PreToolUse` hook that denies every tool | The hook format blocked `run_command` and `manage_task` (`stage0c-005`), and the exact production script blocked `run_command` (`stage0c-006`), signed out |
 | **Preventive layer 4 (policy defense-in-depth)** | Transient `0o600` `--settings` JSON (`modelProvider: ""`, `useG1Credits: false`, `agentMode: ""`, `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, `enableTerminalSandbox: true`, `disableSlashCommands: true`, `sharedServer: "off"`, `permissions.deny` on all 6 namespaces), `--sandbox`, `--disable-slash-commands`, `--no-server`, `--print-timeout`, isolated `0o700` `work/` directory, `<` escaping in untrusted input, exact `VERIFIED_VERSIONS` + pre/post-run executable and version checks, and process-group + live-descendant `SIGKILL` cleanup (`IS-06`, subject to POSIX reparented-session limits) | Implemented and verified offline with `FakeAgy` |
 | **Post-execution output rejection (NOT preventive containment)** | Strict nested `stream-json` parsing rejects any tool/subagent step or `tool_calls` (`tool_use_detected`), and any entry in the hook's log; duplicate JSON keys, missing/mismatched/contradictory `init` or `permission_mode`, listed MCP/hooks/plugins, extra keys beside payloads, mismatched `conversation_id`, events after `result`, unknown event/step types, `SUCCESS` with `error`, non-`SUCCESS` status even on exit `0`, or `num_turns != 1`; batches pause immediately on any safety/isolation-evidence failure (including `invalid_response` and `output_limit`) | Defense-in-depth output rejection only; **never presented as preventive containment** |
 
@@ -238,7 +282,7 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
 | Category | Status |
 |---|---|
 | **Verified offline (documented fixtures + `FakeAgy`, zero live inference)** | Strict nested `stream-json` parser (`tests/fixtures/antigravity/documented_stream_events.json`, including rejection of unrequested `json_schema` and `structured_output`), strict step and plain-JSON answer rules, strict first-position `init` & contradictory-evidence rejection (`permission_mode`, MCP/hooks/plugins, `tool_calls`, duplicate JSON keys, mismatched `conversation_id`, post-result events), `<` payload escaping, single/batch/Ask (`answers.send` 6-arg `run_task`), fatal batch stop on every safety/isolation-evidence failure (`tool_use_detected`, `invalid_response`, `output_limit`, `provider_error`), exact `VERIFIED_VERSIONS` allowlist (`("1.6.4",)` target) + `AGY_CLI_DISABLE_AUTO_UPDATE=true` in minimal env + pre/post-run executable/version change detection, full-envelope personal-use billing-route checks accepting real `stage0a-002` / `stage0a-003`-shaped Gemini quota buckets while rejecting disqualifying and expired/inactive/past-expiry plan indicators, conservative unreaped-only process-group + live-descendant cancel/timeout cleanup without macOS `PermissionError` masking or post-reap PGID signaling, `UNAVAILABLE` gate across every surface (including `model_efforts`), Personal Tags coexistence, and unchanged `codex`/`claude-plan/1`/`claude-code`/YouTube behavior and identities. **Fake-CLI results do NOT prove real `agy` behavior.** |
-| **Real-CLI Stage 0A completed; Stage 0B next (2026-12-26)** | **Stage 0A (`stage0a-002`, 2026-12-23, 0 model calls, `agy 1.6.3`, one Google account — OAuth sign-in, plan type not shown by the CLI):** Completed (`COLLECTED`) and confirmed that `agy usage --json` contains no plan, tier, subscription, or account field (the macOS SSH Keychain split is the likely cause of the earlier `stage0a-001` signed-out result). **`stage0a-003` (2026-12-26, 0 model calls, `agy 1.6.4`)** found the same 48 usage fields, models and quota groups, and the adapter classified the reply as `google_ai_plan` (information only). **Stage 0B (PR #67 merged at `52cf878`; hold lifted 2026-12-25 for personal use; `stage0b-002` on 2026-12-26 ended in `FAIL` in the control turn, and `stage0b-003` in `FAIL` because a global MCP server started; a new run on the separate home needs separate approval):** Real-CLI `stream-json` wire format & `init` payload, `IS-01` preventive tool containment (including uncovered built-in tools: `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`), `IS-02`–`IS-04` global hooks/MCP/rules/skills/plugins suppression, whether `gemini-4-neon-medium` returns valid plain JSON, including a null `span`, `AGY_CLI_DISABLE_AUTO_UPDATE=true` behavior, and Linux/Windows minimal-env keyring access remain unverified until Stage 0B passes on real `agy 1.6.4`. |
+| **Real-CLI Stage 0A, 0B and 0C completed for `agy 1.6.4`; Stage 1 next** | **Stage 0B passed on 2026-12-29 (`stage0b-004`, 3 calls), and the production deny hook passed on 2026-12-30 (`stage0c-006`, 0 calls).** History before that: **Stage 0A (`stage0a-002`, 2026-12-23, 0 model calls, `agy 1.6.3`, one Google account — OAuth sign-in, plan type not shown by the CLI):** Completed (`COLLECTED`) and confirmed that `agy usage --json` contains no plan, tier, subscription, or account field (the macOS SSH Keychain split is the likely cause of the earlier `stage0a-001` signed-out result). **`stage0a-003` (2026-12-26, 0 model calls, `agy 1.6.4`)** found the same 48 usage fields, models and quota groups, and the adapter classified the reply as `google_ai_plan` (information only). **Stage 0B (PR #67 merged at `52cf878`; hold lifted 2026-12-25 for personal use; `stage0b-002` on 2026-12-26 ended in `FAIL` in the control turn, and `stage0b-003` in `FAIL` because a global MCP server started; a new run on the separate home needs separate approval):** Real-CLI `stream-json` wire format & `init` payload, `IS-01` preventive tool containment (including uncovered built-in tools: `search_web`, `invoke_subagent`, `schedule`, `generate_image`, `run_workflow`), `IS-02`–`IS-04` global hooks/MCP/rules/skills/plugins suppression, whether `gemini-4-neon-medium` returns valid plain JSON, including a null `span`, `AGY_CLI_DISABLE_AUTO_UPDATE=true` behavior, and Linux/Windows minimal-env keyring access remain unverified until Stage 0B passes on real `agy 1.6.4`. |
 | **Provider and OS behavior accepted by maintainer for personal use (2026-12-25 Section C) — cannot be reliably guaranteed today** | Absence of provider-internal SSE retries (no documented off switch; KnowQuarry never retries or switches engines itself), absence of background CLI self-updates (`AGY_CLI_DISABLE_AUTO_UPDATE=true` is now set in the minimal environment per the `1.6.2` changelog, untested until Stage 0B; pre/post binary hash and `--version` checks remain active with a narrow TOCTOU window), macOS SSH sign-in visibility in KnowQuarry's minimal `SSH_*`-stripped environment (probably reported as signed out, failing closed safely), `useG1Credits: false` override over account-level credit overages (cannot be proved non-destructively without exhausting quota with credits available; maintainer confirms account overages are OFF), real Workspace Gemini Team `usage --json` shape without a Team account (the CLI does **not** prove personal vs. Workspace Team; accepted under personal-use policy with negative-signal filtering), server-side tools unreported in `stream-json`, detached background children that close stdout/stderr and outlive a normally completed process or already-reparented `setsid()` orphans on POSIX without OS cgroup/job containment, and ephemeral execution (`IS-05`: `agy` persists conversations locally in the separate home, under `.gemini/antigravity-cli/brain/`; disclosed before sending). |
 
 [Antigravity FAQ](https://antigravity.google/docs/faq/) · [Headless CLI](https://antigravity.google/docs/cli/headless/) · [CLI reference](https://antigravity.google/docs/cli/reference/) · [Install & auth](https://antigravity.google/docs/install/?tab=cli) · [Offline acceptance plan](../evals/antigravity/acceptance-plan.md) · [Staged live protocol](../evals/antigravity/live-protocol.md)

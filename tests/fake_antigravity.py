@@ -7,6 +7,7 @@ settings, schema, and stdin payload) to `calls.jsonl`, and replays deterministic
 responses or failure modes configured via `set(...)`.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -209,6 +210,13 @@ def log(entry):
     with (here / "calls.jsonl").open("a") as stream:
         stream.write(json.dumps(entry) + "\\n")
 
+def update_self(note):
+    me = Path(__file__)
+    me.chmod(0o700)
+    with me.open("a") as stream:
+        stream.write("\\n# " + note + "\\n")
+    me.chmod(0o500)
+
 # Real 1.6.4 makes this folder in the HOME it gets (`stage0c-004`).
 (Path(os.environ["HOME"]) / ".gemini/config/plugins").mkdir(parents=True, exist_ok=True)
 
@@ -303,8 +311,7 @@ if "usage" in args and "--json" in args:
 if "models" in args:
     log(base | {{"kind": "models"}})
     if state["mutate_self_on_models"]:
-        with (here / "agy").open("a") as self_file:
-            self_file.write("\\n# updated-during-models\\n")
+        update_self("updated-during-models")
     if state["models_text"]:
         print(state["models_text"])
     sys.exit(state["models_rc"])
@@ -358,8 +365,7 @@ if "--input-format" in args and "--output-format" in args:
         (here / "state.json").write_text(json.dumps(state))
 
     if call_cfg["mutate_self_on_stream"]:
-        with (here / "agy").open("a") as self_file:
-            self_file.write("\\n# updated-during-stream\\n")
+        update_self("updated-during-stream")
 
     if call_cfg["seconds"]:
         time.sleep(call_cfg["seconds"])
@@ -568,7 +574,9 @@ class FakeAgy:
     def __init__(self, folder: Path | str):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.path = self.folder / "agy"
+        # As KnowQuarry requires it: alone in a folder, both read-only.
+        self.path = self.folder.resolve() / "agy-only" / "agy"
+        self.path.parent.mkdir()
         self.path.write_text(
             SCRIPT.format(
                 python=sys.executable,
@@ -578,12 +586,27 @@ class FakeAgy:
                 tools=list(REAL_TOOL_LIST),
             )
         )
-        self.path.chmod(0o700)
+        self.lock()
         self.state = _default_state()
         self.set()
         # As after a sign-in: KnowQuarry's own `agy` home exists. See `tests/conftest.py`.
         self.home = antigravity.worker_home()
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def lock(self) -> None:
+        self.path.chmod(0o500)
+        self.path.parent.chmod(0o500)
+
+    def unlock(self) -> None:
+        self.path.parent.chmod(0o700)
+        self.path.chmod(0o700)
+
+    def switch_on(self, monkeypatch) -> None:
+        """Turn the engine on with this file in place of the tested one. Tests only."""
+        monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+        monkeypatch.setattr(antigravity, "CLI", str(self.path))
+        digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        monkeypatch.setattr(antigravity, "CLI_SHA256", digest)
 
     def reset(self) -> None:
         self.state = _default_state()
@@ -623,4 +646,4 @@ class FakeAgy:
 
 
 def on_path(fake: FakeAgy) -> str:
-    return os.pathsep.join([str(fake.folder), "/usr/bin", "/bin"])
+    return os.pathsep.join([str(fake.path.parent), "/usr/bin", "/bin"])

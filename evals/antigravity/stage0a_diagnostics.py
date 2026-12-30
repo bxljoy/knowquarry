@@ -1709,6 +1709,10 @@ class Stage0ARunner:
         self.all_four_finished = False
 
     def _verify_manifest_preconditions(self) -> tuple[str, bytes]:
+        if antigravity.SWITCH in os.environ:
+            raise Stage0AInterlockError(
+                f"{antigravity.SWITCH} is set. The Stage 0 tools run only without it."
+            )
         if not antigravity.UNAVAILABLE:
             raise Stage0AInterlockError(
                 "antigravity.UNAVAILABLE is cleared; Stage 0A refuses to run."
