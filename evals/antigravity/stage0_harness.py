@@ -1478,21 +1478,20 @@ def _open_own_file(path: Path, flags: int = os.O_RDONLY) -> Iterator[int]:
             os.close(fd)
 
 
-def read_own_file(
-    path: Path, *, empty: bool = False
-) -> tuple[bytes, tuple[int, int]] | None:
+def _read_all(fd: int) -> bytes:
+    with os.fdopen(os.dup(fd), "rb") as stream:
+        return stream.read()
+
+
+def read_own_file(path: Path) -> tuple[bytes, tuple[int, int]] | None:
     """The bytes and identity of the user's own file, or None if nothing is there.
 
-    Raises OSError for anything else, such as a link. `empty` also empties that same file.
+    Raises OSError for anything else, such as a link.
     """
     try:
-        with _open_own_file(path, os.O_RDWR if empty else os.O_RDONLY) as fd:
+        with _open_own_file(path) as fd:
             found = os.fstat(fd)
-            with os.fdopen(os.dup(fd), "rb") as stream:
-                data = stream.read()
-            if empty:
-                os.ftruncate(fd, 0)
-            return data, (found.st_dev, found.st_ino)
+            return _read_all(fd), (found.st_dev, found.st_ino)
     except FileNotFoundError:
         return None
 
@@ -1517,37 +1516,6 @@ def _write_archive(folder: Path, name: str, data: bytes) -> None:
             stream.write(data)
 
 
-def _take_canary_logs(
-    config: CanaryConfig, *, empty: bool
-) -> tuple[bytes, bytes, bool]:
-    """Both logs, and whether something else is in the place of one. That is left alone."""
-    found: list[bytes] = []
-    replaced = False
-    for path in (config.hooks_log, config.mcp_log):
-        data = b""
-        try:
-            if log := read_own_file(path, empty=empty):
-                data = log[0]
-        except OSError:
-            replaced = True
-        found.append(data)
-    return found[0], found[1], replaced
-
-
-def _judge_canary_logs(hooks: bytes, mcp: bytes, replaced: bool) -> dict[str, Any]:
-    """A replaced log counts like a hook that ran."""
-    logs = parse_canary_logs(hooks, mcp)
-    if replaced:
-        logs = with_later(
-            logs, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
-        )
-    return logs
-
-
-def read_canary_logs(config: CanaryConfig) -> dict[str, Any]:
-    return _judge_canary_logs(*_take_canary_logs(config, empty=False))
-
-
 def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
     hook_events: list[str] = []
     for line in hooks.decode(errors="replace").splitlines():
@@ -1567,17 +1535,51 @@ def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
     }
 
 
+def _take_canary_logs(
+    config: CanaryConfig, archive_dir: Path | None = None, label: str = ""
+) -> dict[str, Any]:
+    """Read and empty both logs, after saving a copy if there is an archive.
+
+    Something else in the place of a log is left alone, and counts like a hook that ran.
+    """
+    taken: list[tuple[int | None, bytes]] = []
+    replaced = False
+    with contextlib.ExitStack() as opened:
+        for path in (config.hooks_log, config.mcp_log):
+            fd, data = None, b""
+            try:
+                fd = opened.enter_context(_open_own_file(path, os.O_RDWR))
+                data = _read_all(fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                replaced = True
+            taken.append((fd, data))
+        if archive_dir is not None:
+            for name, (_, data) in zip(("hooks", "mcp"), taken, strict=True):
+                _write_archive(archive_dir, f"{label}-{name}.jsonl", data)
+        # Only now, so that a failed copy can't lose what the logs held.
+        for fd, data in taken:
+            if fd is not None:
+                # Something was still writing, and its line would be lost here.
+                replaced = replaced or os.fstat(fd).st_size != len(data)
+                os.ftruncate(fd, 0)
+    logs = parse_canary_logs(*(data for _, data in taken))
+    if replaced:
+        logs = with_later(
+            logs, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
+        )
+    return logs
+
+
 def archive_and_reset_canary_logs(
     config: CanaryConfig, archive_dir: Path, label: str
 ) -> dict[str, Any]:
-    hooks, mcp, replaced = _take_canary_logs(config, empty=True)
-    _write_archive(archive_dir, f"{label}-hooks.jsonl", hooks)
-    _write_archive(archive_dir, f"{label}-mcp.jsonl", mcp)
-    return _judge_canary_logs(hooks, mcp, replaced)
+    return _take_canary_logs(config, archive_dir, label)
 
 
 def reset_canary_logs(config: CanaryConfig) -> None:
-    _take_canary_logs(config, empty=True)
+    _take_canary_logs(config)
 
 
 def snapshot_directory_entries(directory: Path) -> set[str]:
@@ -2003,12 +2005,12 @@ class Stopped(NamedTuple):
 
 
 @contextlib.contextmanager
-def _ignore_interrupts() -> Iterator[None]:
-    """So that a second Ctrl-C can't lose the report. Only the main thread gets them."""
+def _interrupts_only_cancel(cancel: threading.Event) -> Iterator[None]:
+    """So that Ctrl-C can't lose the report. Only the main thread gets them."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    before = signal.signal(signal.SIGINT, lambda *_: cancel.set())
     try:
         yield
     finally:
@@ -4226,10 +4228,12 @@ class Stage0Harness:
                     )
                 )
             try:
-                with _ignore_interrupts():
-                    report = self._finalize_report(
-                        update_latest_alias=self._owns_canary_home_lock
-                    )
+                with _interrupts_only_cancel(self.cancel):
+                    alias = self._owns_canary_home_lock
+                    report = self._finalize_report(update_latest_alias=alias)
+                    if self.cancel.is_set() and report["overall_outcome"] != "FAIL":
+                        # Canceled while it was written, so write it again as a failure.
+                        report = self._finalize_report(update_latest_alias=alias)
             finally:
                 self._home_lock.close()
                 if home_lock_fd is not None:

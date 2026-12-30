@@ -3448,6 +3448,34 @@ def test_the_archive_never_writes_through_a_link(stage0_env, tmp_path):
     assert not list((tmp_path / "elsewhere").iterdir())
 
 
+def test_logs_are_only_emptied_once_their_copies_exist(stage0_env):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    logs = (canary_cfg.hooks_log, canary_cfg.mcp_log)
+    for log in logs:
+        log.write_bytes(b'{"event": "Stop"}\n')
+    report_dir.mkdir(exist_ok=True)
+    (report_dir / "a-file").write_text("not a folder")
+    with pytest.raises(OSError):
+        S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "a-file", "c")
+    assert all(b"Stop" in log.read_bytes() for log in logs)
+    S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert not any(log.read_bytes() for log in logs)
+
+
+def test_a_line_written_while_a_log_is_saved_is_noticed(stage0_env, monkeypatch):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    save = S0._write_archive
+
+    def and_log(*args):
+        save(*args)
+        with canary_cfg.mcp_log.open("ab") as log:
+            log.write(b"started\n")
+
+    monkeypatch.setattr(S0, "_write_archive", and_log)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+
+
 @pytest.mark.parametrize("how", ["link", "hard link"])
 def test_the_canary_manifest_must_not_be_a_link(stage0_env, tmp_path, how):
     canary_cfg = stage0_env[2]
@@ -3507,6 +3535,31 @@ def test_a_cancellation_during_the_final_checks_fails_the_run(
     # Both locks are free again.
     with S0.canary_home_lock(stage0_env[0], operation="test"), antigravity.open_home():
         pass
+
+
+def test_ctrl_c_while_the_report_is_written_fails_the_run(stage0_env, monkeypatch):
+    sha, pressed = S0.current_git_sha, []
+    harness = _run(stage0_env)
+    finalize = harness._finalize_report
+
+    def press(*args):
+        if pressed == ["ready"]:  # Its outcome is already decided here.
+            pressed.append("now")
+            os.kill(os.getpid(), signal.SIGINT)
+        return sha(*args)
+
+    def note(**options):
+        pressed.append("ready") if not pressed else None
+        return finalize(**options)
+
+    monkeypatch.setattr(S0, "current_git_sha", press)
+    monkeypatch.setattr(harness, "_finalize_report", note)
+    report = harness.run()
+    assert pressed == ["ready", "now"]
+    assert report["overall_outcome"] == "FAIL"
+    assert json.loads(harness.last_report_json.read_text()) == report
+    latest = json.loads((stage0_env[3] / "stage0b-report.json").read_text())
+    assert latest["overall_outcome"] == "FAIL"
 
 
 def test_a_cancellation_after_the_last_step_still_fails_the_run(
