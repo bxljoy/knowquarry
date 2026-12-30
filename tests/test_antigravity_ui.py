@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
+from fake_antigravity import FakeAgy
 from fake_claude import FakeClaude
 from test_answers import answer as sample_answer
 from test_batch import bench  # noqa: F401
@@ -1450,3 +1451,38 @@ def test_the_sign_in_button_uses_knowquarrys_own_home(monkeypatch, fails):
     monkeypatch.setattr(ui.subprocess, "run", lambda *a, **k: seen.append("plain"))
     ui.sign_in(App(), "antigravity")
     assert seen == ["suspended", "own sign-in", "not safe" if fails else "back"]
+
+
+# 7. The real adapter behind the review screens, with the fake `agy` program
+
+
+def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch):
+    """Its checks overlap in the app and share one lock, which the stand-in above lacks."""
+    agy = FakeAgy(tmp_path / "agy-bin")
+    agy.switch_on(monkeypatch)
+    root = tmp_path / "workspace"
+    services.prepare_workspace(root)
+    source = store(root, "Caches", ["Leases prevent stale fills."], video="vid1")
+    location = tmp_path / "config.toml"
+    cfg = config.Config(workspace=root, runtime="antigravity", model=NEON)
+    config.save(cfg, location)
+    app = KnowQuarryApp(config_path=location)
+
+    async def steps(app, pilot):
+        listed = services.list_sources(root)[0]
+        assert listed.source_id == source
+        for screen, button in (
+            (ConfirmAnalysis(listed, cfg), "#consent-send"),
+            (ReviewBatch(cfg, (source,)), "#review-send"),
+        ):
+            # Again on every screen, together with a check of the Dashboard's kind.
+            other = asyncio.create_task(asyncio.to_thread(antigravity.detect))
+            await opened(app, pilot, screen)
+            await settled(app, pilot)
+            assert screen.reviewed is not None
+            assert not screen.query_one(button, Button).disabled
+            assert (await other)["login"] == "google_ai_plan"
+            await pilot.press("escape")
+
+    asyncio.run(drive(app, steps))
+    assert agy.sent == []

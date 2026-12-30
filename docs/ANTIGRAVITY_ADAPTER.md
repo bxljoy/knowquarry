@@ -104,6 +104,7 @@ changed, and your own `agy` never gets KnowQuarry's hook.
 - **One at a time.** One lock covers the checks, the hook, the run and the checks after it.
   A second run or sign-in, from any workspace, stops with `busy`. Setup and Settings use the
   same lock while they check the sign-in, and show that Antigravity is busy during a run.
+  Checks that one KnowQuarry window starts at the same time wait for each other.
   A run waits up to 10 seconds for the lock, so such a check doesn't stop it.
 - **AI credits** are also turned off in this folder's own settings files.
 - **To sign out:**

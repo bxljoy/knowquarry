@@ -49,6 +49,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -97,6 +98,9 @@ HOME_NAME = "antigravity-home"
 HOME_LOCK = ".antigravity-home.lock"
 # Setup holds the lock for a moment while it checks the sign-in. A run waits for that.
 HOME_WAIT = 10
+# The app runs its own checks side by side. They take turns here, so that none of them takes
+# another for a run or sign-in. During a real one, a check still says so at once.
+_CHECKS = threading.Lock()
 HOME_BUSY = "Another Antigravity run or sign-in is active. Nothing was sent."
 # Only names and permissions of these files are ever read. `stage0c-005` found the sign-in
 # in one of them, with mode 0600.
@@ -1428,6 +1432,7 @@ def model_catalog() -> dict[str, tuple[str, ...]]:
     executable = CLI
     try:
         with (
+            _CHECKS,
             open_home() as home,
             task_directory("knowquarry-antigravity-models-") as root,
         ):
@@ -1888,7 +1893,8 @@ def detect() -> dict:
     if problem := file_problem(CLI):
         return found | {"installed": os.path.lexists(CLI), "problem": problem}
     try:
-        return found | _detect(CLI)
+        with _CHECKS:
+            return found | _detect(CLI)
     except RuntimeFailure as exc:
         # The file was checked again before each start, and no longer passed.
         problem = file_problem(CLI)
