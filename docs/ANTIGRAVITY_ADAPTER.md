@@ -107,18 +107,24 @@ changed, and your own `agy` never gets KnowQuarry's hook.
   A second run or sign-in, from any workspace, stops with `busy`. Setup and Settings use the
   same lock while they check the sign-in, and show that Antigravity is busy during a run.
   Checks that one KnowQuarry window starts at the same time wait for each other.
-  A run waits for its own window's checks, and up to 10 seconds for another window. Checks
-  that are still queued in its window let it go first and show that Antigravity is busy.
+  A run waits for its own window's checks, and up to 10 seconds for another window. A
+  sign-in waits only for its own window's checks. Checks that are still queued in that window
+  let both go first and show that Antigravity is busy. "Check again" repeats them.
 - **Saved copies are deleted.** `agy` saves every request and answer, transcripts included,
   and has no switch against it. KnowQuarry deletes `brain/`, `conversations/` and the
   `conversation_summaries.db` files in this folder's `.gemini/antigravity-cli/` after every
   run, even if it failed or was canceled, and at every check. `agy conversations clean`
   isn't used, because it left the full text in `brain/` (`stage1-001`). The sign-in and
   `agy`'s own logs stay. The Stage 1 scan found no request text in those logs. If copies
-  can't be deleted, you still get the answer. The next check tries again. If that fails too,
-  it shows the folder as unsafe, and nothing more is sent until the copies are gone. The same
-  check tries to delete the copies of a run during which KnowQuarry was killed. This has been tested only with a fake `agy`. It doesn't cover
-  what Google keeps, or backups made in between.
+  can't be deleted, you still get the answer, with a notice beside it that is also kept in
+  `run.json`. The next check tries again. If that fails too, it shows the folder as unsafe,
+  and nothing more is sent until the copies are gone. The same check deletes the copies of a
+  run during which KnowQuarry was killed. The Dashboard, Setup and `doctor` do this even
+  while the switch is off or the `agy` file is refused, and warn if copies stay. They start
+  no `agy` for it. Links are never followed: if `brain/` or a folder above it is a link, the
+  copies count as not deleted. A process that `agy` leaves running could still write a copy
+  after the deletion, and the next check then deletes it. This has been tested
+  only with a fake `agy`. It doesn't cover what Google keeps, or backups made in between.
 - **AI credits** are also turned off in this folder's own settings files.
 - **To sign out:**
 

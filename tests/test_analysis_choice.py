@@ -508,7 +508,7 @@ def test_reviews_work_with_the_keyboard_in_a_small_terminal(both, make):
             await opened(app, pilot, screen)
             await settled(app, pilot)
             assert app.focused.id.endswith("-cancel")
-            buttons = app.screen.query(Button)
+            buttons = [one for one in app.screen.query(Button) if one.display]
             regions = [picker(app, name).region for name in rows]
             regions += [button.region for button in buttons]
             for region in regions:

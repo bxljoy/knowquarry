@@ -331,19 +331,30 @@ class ReviewBatch(ModalScreen[batch.Review | None]):
                 yield Static("", id="review-details", markup=False)
             with Horizontal():
                 yield Button("Cancel", id="review-cancel")
+                yield Button("Check again", id="review-again")
                 yield Button("Send", id="review-send", variant="warning", disabled=True)
 
     def on_mount(self):
         self.query_one("#review-cancel").focus()
+        self.query_one("#review-again").display = False
         if self.paused is not None:
             self.check_engine()
 
     @work
     async def check_engine(self):
         # A paused batch keeps the engine it was reviewed with.
+        again = self.query_one("#review-again")
+        again.display = False
         self.readiness = await asyncio.to_thread(
             self.app.probes.readiness, self.paused.settings.provider
         )
+        again.display = not self.readiness.ready
+        self.check()
+
+    @on(Button.Pressed, "#review-again")
+    def check_engine_again(self):
+        self.readiness = None
+        self.check_engine()
         self.check()
 
     @property
@@ -683,6 +694,8 @@ class BatchScreen(Screen):
         lines.append(f"Elapsed: {duration(elapsed)}")
         if error:
             lines.append(error)
+        if session and session.control.notice:
+            lines.append(session.control.notice)
         return "\n".join(lines)
 
     def selection(self):

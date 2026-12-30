@@ -332,15 +332,20 @@ class AskScreen(FindEvidenceScreen):
                 message = f"{exc} No answer was kept."
         except PROBLEMS:
             message = "Could not complete the request. No answer was kept."
+        if outcome is not None and not message:
+            message = "Answer saved. Press v to see saved answers."
+        if record.notice and record.notice not in message:
+            message = f"{message} {record.notice}"
         self.app.call_from_thread(self.sent, outcome, message)
 
     def sent(self, outcome, message):
         self.clock.pause()
         self.sending = None
         self.busy(False)
-        self.status(message or "Answer saved. Press v to see saved answers.")
+        self.status(message)
         if outcome is not None:
-            self.open_answer(outcome.saved, outcome.problem)
+            problems = (outcome.problem, outcome.notice)
+            self.open_answer(outcome.saved, " ".join(filter(None, problems)))
 
     @on(Button.Pressed, "#ask-cancel")
     def stop(self):

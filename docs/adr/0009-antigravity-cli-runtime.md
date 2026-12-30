@@ -1,7 +1,7 @@
 # ADR 0009 · Antigravity CLI runtime architecture, modified Option B, and fail-closed contract
 
-Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`; amended on 2026-12-30 (XIA-120) with a switch for the maintainer and a pinned `agy` file, following `stage0b-004` and `stage0c-006`.**
-**Status: Off by default. Only the maintainer can turn it on, with a switch that names the exact `agy` 1.6.4 file that passed Stage 0B. Stages 1 to 3 of the live protocol each still need separate approval.**
+Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`; amended on 2026-12-30 (XIA-120) with a switch for the maintainer and a pinned `agy` file, following `stage0b-004` and `stage0c-006`; amended again on 2026-12-30 (XIA-120) to delete the copies that `agy` saves, following `stage1-001`.**
+**Status: Off by default. Only the maintainer can turn it on, with a switch that names the exact `agy` 1.6.4 file that passed Stage 0B. Stage 1 of the live protocol passed. Stages 2 and 3 each still need separate approval.**
 
 ## Context
 
@@ -142,7 +142,9 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 
 **What happened:** Stage 1 passed on the real `agy` 1.6.4 (`stage1-001`, 4 calls with synthetic text). Afterwards, `agy conversations clean` deleted the conversation databases but left the full text of every request in `brain/`.
 
-**The maintainer's decision:** KnowQuarry deletes these copies itself after each run, only in its own `agy` home. The sign-in stays. If that fails, KnowQuarry says so at its next check and sends nothing more until the copies are gone. This changes decision 3 and closes the open point about deleting saved conversations. Consent texts still say that `agy` saves each run, because the copies exist during the run.
+**The maintainer's decision:** KnowQuarry deletes these copies itself after each run, only in its own `agy` home. The sign-in stays. If that fails, KnowQuarry tells the user. This changes decision 3 and closes the open point about deleting saved conversations. Consent texts still say that `agy` saves each run, because the copies exist during the run.
+
+**How it is built:** if deleting fails, KnowQuarry says so beside the result and in `run.json`. It tries again at its next check, even with the switch off, and sends nothing more until the copies are gone.
 
 **Still open:** the deletion has been tested only with a fake `agy`, and which transcripts may go to Google is undecided (Stage 2).
 

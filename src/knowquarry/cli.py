@@ -20,6 +20,7 @@ from .archive import Failure, ingest
 
 
 def doctor(root, args):
+    left = engines.antigravity.clean_up()
     with tempfile.TemporaryFile(dir=root) as probe:
         probe.write(b"ok")
     return {
@@ -37,7 +38,7 @@ def doctor(root, args):
         },
         "youtube": youtube.detect().as_dict(),
         "search": search.available(),
-    }
+    } | ({"antigravity_copies": left} if left else {})
 
 
 def acquire(root, args):

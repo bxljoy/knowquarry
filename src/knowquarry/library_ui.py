@@ -1155,6 +1155,7 @@ class LibraryScreen(Screen):
                 message = (
                     "Partial note — some material may be missing. See Evidence details."
                 )
+            message = f"{message} {outcome.notice}".rstrip()
         self.app.call_from_thread(
             self.analysis_finished, request.source_id, outcome, message
         )

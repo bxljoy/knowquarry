@@ -801,6 +801,7 @@ def options_for(adapter, settings):
 class Outcome:
     saved: Saved  # Its id is None if it could not be kept.
     problem: str = ""  # Why it could not be kept.
+    notice: str = ""  # Something else to tell the user about the run.
 
 
 def send(root, reviewed, record=None, *, now=None):
@@ -857,6 +858,7 @@ def send(root, reviewed, record=None, *, now=None):
                         record.stderr_truncated = run.stderr_truncated
                         record.exit_code = run.exit_code
                         record.runtime_version = run.runtime_version
+                        record.notice = run.notice
         except Failure as exc:
             if getattr(exc, "code", None) == InvalidAnswer.code:
                 raise InvalidAnswer(str(exc)) from None
@@ -872,7 +874,7 @@ def send(root, reviewed, record=None, *, now=None):
                 effort=settings.reasoning_effort,
                 now=now,
             )
-            return Outcome(read(root, answer_id))
+            return Outcome(read(root, answer_id), notice=run.notice)
         except (Failure, OSError) as exc:
             unsaved = Saved(
                 None,
@@ -884,7 +886,9 @@ def send(root, reviewed, record=None, *, now=None):
                 raw,
                 answer,
             )
-            return Outcome(unsaved, f"This answer could not be saved: {exc}")
+            return Outcome(
+                unsaved, f"This answer could not be saved: {exc}", run.notice
+            )
 
 
 def note_ordinal(root, ref):

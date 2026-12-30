@@ -140,6 +140,7 @@ class PublishedNote:
     path: Path
     coverage: str
     runtime: str
+    notice: str = ""  # Something to tell the user about the run itself.
 
 
 @dataclass(frozen=True)
@@ -200,6 +201,9 @@ def environment_checks():
             ag_state.detail.rstrip("."),
         )
     )
+    # Also when another engine is used, or when Antigravity is off.
+    if left := engines.antigravity.clean_up():
+        checks.append(Check("Antigravity copies", "warning", left))
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
     return checks, found | {
@@ -511,6 +515,7 @@ def analyze_source(workspace, request: AnalysisRequest):
         Path(outcome["directory"]) / "learning-notes.md",
         outcome["coverage"],
         outcome["runtime"],
+        outcome.get("notice", ""),
     )
 
 

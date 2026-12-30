@@ -258,6 +258,7 @@ class Control:
     def __init__(self):
         self.stop = threading.Event()
         self.cancel = threading.Event()
+        self.notice = ""  # Something to tell the user about a run, whatever its result.
 
     def after_current(self):
         self.stop.set()
@@ -724,10 +725,12 @@ def _work(root, batch, reviewed, adapter, options, control, save):
         save()  # Must be on disk before the transcript is sent.
         code = None
         try:
-            analysis.analyze(
+            outcome = analysis.analyze(
                 root, batch.settings.request(item.source_id, control.cancel)
             )
+            control.notice = outcome.get("notice") or control.notice
         except Failure as exc:
+            control.notice = getattr(exc, "notice", "") or control.notice
             code = getattr(exc, "code", None) or "workspace"
         except OSError:
             code = "workspace"
