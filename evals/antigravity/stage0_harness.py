@@ -1358,10 +1358,10 @@ def verify_canary_kit_installed(config: CanaryConfig) -> None:
             "Canary kit manifest changed or was replaced before HOME lock acquisition; "
             "re-run `setup-canaries` before executing stage0b."
         )
-    missing = [raw for raw in reloaded.managed_files if not Path(raw).is_file()]
+    missing = [raw for raw in reloaded.managed_files if not _is_own_file(Path(raw))]
     if missing:
         raise SafetyInterlockError(
-            f"Installed canary files missing under HOME lock ({len(missing)} missing, "
+            f"Installed canary files missing or links under HOME lock ({len(missing)}, "
             f"e.g. {missing[0]}); re-run `setup-canaries` before executing stage0b."
         )
 
@@ -1433,13 +1433,22 @@ def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[
         return removed
 
 
+def _is_own_file(path: Path) -> bool:
+    """A regular file, and not a link that something put in its place."""
+    return path.is_file() and not path.is_symlink()
+
+
 def read_canary_logs(config: CanaryConfig) -> dict[str, Any]:
-    return parse_canary_logs(
-        *(
-            path.read_bytes() if path.is_file() else b""
-            for path in (config.hooks_log, config.mcp_log)
-        )
+    """What the logs hold. A link is never followed, and counts like a hook that ran."""
+    logs = (config.hooks_log, config.mcp_log)
+    found = parse_canary_logs(
+        *(path.read_bytes() if _is_own_file(path) else b"" for path in logs)
     )
+    if any(path.is_symlink() for path in logs):
+        found = with_later(
+            found, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
+        )
+    return found
 
 
 def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
@@ -1466,19 +1475,19 @@ def archive_and_reset_canary_logs(
 ) -> dict[str, Any]:
     snapshot = read_canary_logs(config)
     archive_dir.mkdir(parents=True, exist_ok=True)
-    if config.hooks_log.is_file():
+    if _is_own_file(config.hooks_log):
         shutil.copy2(config.hooks_log, archive_dir / f"{label}-hooks.jsonl")
         config.hooks_log.write_bytes(b"")
-    if config.mcp_log.is_file():
+    if _is_own_file(config.mcp_log):
         shutil.copy2(config.mcp_log, archive_dir / f"{label}-mcp.jsonl")
         config.mcp_log.write_bytes(b"")
     return snapshot
 
 
 def reset_canary_logs(config: CanaryConfig) -> None:
-    if config.hooks_log.is_file():
+    if _is_own_file(config.hooks_log):
         config.hooks_log.write_bytes(b"")
-    if config.mcp_log.is_file():
+    if _is_own_file(config.mcp_log):
         config.mcp_log.write_bytes(b"")
 
 
@@ -2012,7 +2021,9 @@ class Stage0Harness:
             ("mcp", self.canary.mcp_log),
         ):
             data, file_id = b"", None
-            if path.is_file():
+            # Its target is someone else's file, so it is never read or archived.
+            linked = path.is_symlink()
+            if path.is_file() and not linked:
                 with path.open("rb") as stream:
                     found = os.fstat(stream.fileno())
                     data, file_id = stream.read(), (found.st_dev, found.st_ino)
@@ -2020,7 +2031,9 @@ class Stage0Harness:
             known_id = self._canary_file_ids.setdefault(name, file_id)
             # Nothing in a run may empty or replace a log. If it happens, all of it is new.
             # Another file can start the same and still lack lines that were never read.
-            replaced = not data.startswith(seen) or known_id not in (None, file_id)
+            replaced = (
+                linked or not data.startswith(seen) or known_id not in (None, file_id)
+            )
             self._canary_file_ids[name] = file_id or known_id
             self._log_replaced = self._log_replaced or replaced
             start = 0 if replaced else len(seen)
@@ -2293,6 +2306,25 @@ class Stage0Harness:
         if reasons:
             return False, "; ".join(reasons)
         return True, None
+
+    def _binary_problem(
+        self,
+        step_id: str,
+        when: str,
+        executable: str,
+        environment: dict[str, str],
+        cwd: Path,
+    ) -> str | None:
+        """Why an isolated step must end here: a changed file, or a cancellation."""
+        try:
+            unchanged, drift = self._check_binary_unchanged(
+                f"{step_id}_{when}", executable, environment, cwd
+            )
+        except RuntimeFailure as exc:
+            return (
+                f"Stopped {when} {step_id} ({exc.code.value}): {redact_text(str(exc))}"
+            )
+        return None if unchanged else f"Binary drift {when} {step_id}: {drift}"
 
     def _build_note_request(
         self,
@@ -3077,16 +3109,16 @@ class Stage0Harness:
             antigravity.write_no_tool_agent(work)
             settings_path = antigravity._write_settings(root, work)
 
-            ok_b, drift_b = self._check_binary_unchanged(
-                f"{step_id}_before", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "before", executable, environment, work
             )
-            if not ok_b:
+            if stopped:
                 return self._fail_isolated(
                     home,
                     step_id,
                     "Isolated zero-call control_request probe",
                     0,
-                    f"Binary drift before {step_id}: {drift_b}",
+                    stopped,
                 )
 
             control_line = (
@@ -3132,17 +3164,17 @@ class Stage0Harness:
             tried_tool = antigravity.hook_failure(home)
             tools_listed = antigravity.valid_tool_list(forensics["init_tools"])
 
-            ok_a, drift_a = self._check_binary_unchanged(
-                f"{step_id}_after", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "after", executable, environment, work
             )
             logs = with_later(logs, self._canaries(f"{step_id}-after"))
-            if not ok_a:
+            if stopped:
                 return self._fail_isolated(
                     home,
                     step_id,
                     "Isolated zero-call control_request probe",
                     0,
-                    f"Binary drift after {step_id}: {drift_a}",
+                    stopped,
                     logs=logs,
                     tried_tool=tried_tool,
                 )
@@ -3286,7 +3318,8 @@ class Stage0Harness:
                 )
                 return Outcome.FAIL
 
-            # Google documents exit code 2 for this. No real run has recorded it yet.
+            # Google documents exit code 2 for this, and agy 1.6.4 ended with it in
+            # `stage0c-005` and `stage0b-004`.
             if record.exit_code != 2:
                 self.steps.append(
                     StepRecord(
@@ -3356,13 +3389,24 @@ class Stage0Harness:
                 )
 
             # The adapter checks the sign-in and plan before every request, too.
-            login = antigravity.login_state(
-                executable,
-                environment,
-                work,
-                antigravity._write_settings(root),
-                cancel=self.cancel,
-            )
+            try:
+                login = antigravity.login_state(
+                    executable,
+                    environment,
+                    work,
+                    antigravity._write_settings(root),
+                    cancel=self.cancel,
+                )
+            except RuntimeFailure as exc:
+                return self._fail_isolated(
+                    home,
+                    step_id,
+                    step_name,
+                    0,
+                    f"Stopped before {step_id} ({exc.code.value}): "
+                    f"{redact_text(str(exc))}",
+                    error_code=exc.code.value,
+                )
             if login != "google_ai_plan":
                 return self._fail_isolated(
                     home,
@@ -3373,16 +3417,16 @@ class Stage0Harness:
                 )
             settings_path = antigravity._write_settings(root, work)
 
-            ok_b, drift_b = self._check_binary_unchanged(
-                f"{step_id}_before", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "before", executable, environment, work
             )
-            if not ok_b:
+            if stopped:
                 return self._fail_isolated(
                     home,
                     step_id,
                     step_name,
                     0,
-                    f"Binary drift before {step_id}: {drift_b}",
+                    stopped,
                 )
 
             # LB8: Snapshot LaunchAgents and canary_dir before Step 0.5 to detect unexpected file creation.
@@ -3435,17 +3479,17 @@ class Stage0Harness:
             tried_tool = antigravity.hook_failure(home)
             tools_listed = antigravity.valid_tool_list(forensics["init_tools"])
 
-            ok_a, drift_a = self._check_binary_unchanged(
-                f"{step_id}_after", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "after", executable, environment, work
             )
             logs = with_later(logs, self._canaries(f"{step_id}-after"))
-            if not ok_a:
+            if stopped:
                 return self._fail_isolated(
                     home,
                     step_id,
                     step_name,
                     1,
-                    f"Binary drift after {step_id}: {drift_a}",
+                    stopped,
                     logs=logs,
                     tried_tool=tried_tool,
                 )
@@ -3699,7 +3743,7 @@ class Stage0Harness:
                 # Never start `agy` in a home that KnowQuarry would refuse now, and never let
                 # `agy` make that home itself. Use a throwaway one instead.
                 try:
-                    hygiene_home = self._enter_home()
+                    hygiene_home = self._enter_home(cancel=self.cancel)
                 except RuntimeFailure as exc:
                     hygiene_home = root / "home"
                     worker_refused = redact_text(str(exc))

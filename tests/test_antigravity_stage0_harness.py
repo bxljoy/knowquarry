@@ -3368,6 +3368,110 @@ def test_a_log_that_appears_later_is_not_a_replaced_one(stage0_env):
     assert "log emptied or replaced" in harness._canaries("d")["hook_events"]
 
 
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("name", ["hooks_log", "mcp_log"])
+def test_a_log_replaced_by_a_link_is_never_read(stage0_env, tmp_path, name, known):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    log = getattr(canary_cfg, name)
+    log.write_bytes(b"")
+    harness = _run(stage0_env)
+    if known:
+        harness._canaries("a")
+    private = tmp_path / "private"
+    private.write_text("someone's private text\n")
+    log.unlink()
+    log.symlink_to(private)
+    assert harness._canaries("b")["hook_event_set"] == ["log emptied or replaced"]
+    # Stage 0C reads the same logs with these functions, and also empties them.
+    S0.reset_canary_logs(canary_cfg)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+    assert private.read_text() == "someone's private text\n"
+    kept = [path.read_text() for path in report_dir.rglob("*.jsonl")]
+    assert not any("private" in text for text in kept)
+
+
+def test_an_installed_canary_file_must_not_be_a_link(stage0_env, tmp_path):
+    canary_cfg = stage0_env[2]
+    installed = Path(canary_cfg.managed_files[0])
+    installed.rename(tmp_path / "moved")
+    installed.symlink_to(tmp_path / "moved")
+    with pytest.raises(S0.SafetyInterlockError, match="missing or links"):
+        S0.verify_canary_kit_installed(canary_cfg)
+
+
+@pytest.mark.parametrize(
+    ("step", "when"),
+    [
+        ("0.3", "before"),
+        ("0.3", "after"),
+        *(
+            (step, when)
+            for step in ("0.4", "0.5")
+            for when in ("login", "before", "after")
+        ),
+    ],
+)
+def test_a_cancellation_during_a_check_ends_its_own_step(
+    stage0_env, monkeypatch, step, when
+):
+    harness = _run(stage0_env)
+    check, login, opened = (
+        harness._check_binary_unchanged,
+        antigravity.login_state,
+        harness._open_home,
+    )
+    current = []
+
+    def note_step(step_id, step_name):
+        current.append(step_id)
+        return opened(step_id, step_name)
+
+    def cancel_check(label, *args, **options):
+        if label == f"{step}_{when}":
+            harness.cancel.set()
+        return check(label, *args, **options)
+
+    def cancel_login(*args, **options):
+        if when == "login" and current[-1:] == [step]:
+            harness.cancel.set()
+        return login(*args, **options)
+
+    monkeypatch.setattr(harness, "_open_home", note_step)
+    monkeypatch.setattr(harness, "_check_binary_unchanged", cancel_check)
+    monkeypatch.setattr(antigravity, "login_state", cancel_login)
+    report = harness.run()
+    place = "after" if when == "after" else "before"
+    assert f"Stopped {place} {step} (cancelled)" in _step(report, step)["summary"]
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]
+    used = {"0.3": 1, "0.4": 1, "0.5": 2}[step] + (when == "after" and step != "0.3")
+    assert report["invocation_budget"]["application_cli_invocations_used"] == used
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+def test_cleanup_after_a_cancellation_does_not_wait_for_a_busy_home(
+    stage0_env, monkeypatch
+):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 30)
+    harness = _run(stage0_env)
+    enter = harness._enter_home
+    asked = []
+
+    def interrupt_first(**options):  # Ctrl-C while step 0.1 waits for the home.
+        asked.append(options)
+        if len(asked) == 1:
+            raise KeyboardInterrupt
+        return enter(**options)
+
+    monkeypatch.setattr(harness, "_enter_home", interrupt_first)
+    with antigravity.open_home():  # Another KnowQuarry window.
+        started = time.monotonic()
+        report = harness.run()
+        assert time.monotonic() - started < 15
+    assert _step(report, "cancelled")["outcome"] == "FAIL"
+    assert _step(report, "0.6") and len(asked) == 2
+
+
 @pytest.mark.parametrize("where", ["home", "subfolder"])
 def test_cleanup_only_deletes_a_marker_right_in_the_canary_folder(stage0_env, where):
     home, _, canary_cfg = stage0_env[:3]

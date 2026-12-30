@@ -208,7 +208,7 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
   it too. The hook fails open: if `agy` can't run it, the tool may still run. An empty log
   therefore doesn't prove that the hook worked. Stage 0C blocked `run_command` and
   `manage_task` with a test hook that also saved its input. The exact script used here has
-  not run on the real `agy` yet.
+  not run on the real `agy` yet. Stage 0C step `A6d` tests it, once that run is approved.
 - **Fatal batch stop on safety and isolation-evidence failures:** For Antigravity,
   `FATAL_BATCH_ERRORS = {tool_use_detected, invalid_response, output_limit}` (alongside
   `provider_error`, `timeout`, `process_failed`, and all other non-result failures) pauses
@@ -229,7 +229,7 @@ payload under the key named by `"event"` (`init`, `step_update`, `result`):
 |---|---|---|
 | **Preventive layer 1 (candidate)** | Per-task private `0o600` custom main agent `<tmp/work>/.agents/agents/knowquarry-no-tools.md` (`excludeDefaultComponents: true`, `tools: []`, `mainAgent: true`, `subagent: false`) discovered via session-only `trustedWorkspaces: [<tmp/work>]`, paired with strict first-position `init` verification (exact agent and model, restricted `permission_mode`, no listed MCP/hooks/plugins) | On real 1.6.4 the model was offered only `manage_task` (`stage0c-005`, fake local server, signed out); **not yet tested with a real model (Stage 0B)** |
 | **Preventive layer 2 (separate home)** | `agy` never sees the user's own hooks, MCP servers, rules, skills or plugins | None of them leaked in 9 signed-out runs, or at a signed-in start without a model call (`stage0c-005`) |
-| **Preventive layer 3 (fails open)** | `PreToolUse` hook that denies every tool | The hook format blocked `run_command` and `manage_task` (`stage0c-005`); the exact production script is tested offline only |
+| **Preventive layer 3 (fails open)** | `PreToolUse` hook that denies every tool | The hook format blocked `run_command` and `manage_task` (`stage0c-005`); the exact production script is tested offline only (step `A6d` will test it on the real `agy`) |
 | **Preventive layer 4 (policy defense-in-depth)** | Transient `0o600` `--settings` JSON (`modelProvider: ""`, `useG1Credits: false`, `agentMode: ""`, `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, `enableTerminalSandbox: true`, `disableSlashCommands: true`, `sharedServer: "off"`, `permissions.deny` on all 6 namespaces), `--sandbox`, `--disable-slash-commands`, `--no-server`, `--print-timeout`, isolated `0o700` `work/` directory, `<` escaping in untrusted input, exact `VERIFIED_VERSIONS` + pre/post-run executable and version checks, and process-group + live-descendant `SIGKILL` cleanup (`IS-06`, subject to POSIX reparented-session limits) | Implemented and verified offline with `FakeAgy` |
 | **Post-execution output rejection (NOT preventive containment)** | Strict nested `stream-json` parsing rejects any tool/subagent step or `tool_calls` (`tool_use_detected`), and any entry in the hook's log; duplicate JSON keys, missing/mismatched/contradictory `init` or `permission_mode`, listed MCP/hooks/plugins, extra keys beside payloads, mismatched `conversation_id`, events after `result`, unknown event/step types, `SUCCESS` with `error`, non-`SUCCESS` status even on exit `0`, or `num_turns != 1`; batches pause immediately on any safety/isolation-evidence failure (including `invalid_response` and `output_limit`) | Defense-in-depth output rejection only; **never presented as preventive containment** |
 

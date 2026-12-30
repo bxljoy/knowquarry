@@ -25,6 +25,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,7 @@ PART_A_STEPS = (
     ("A6a", "manage_task without a hook"),
     ("A6b", "manage_task with a hook"),
     ("A6c", "Declared command with a hook"),
+    ("A6d", "Declared command with KnowQuarry's own hook"),
     ("A7", "Isolation"),
 )
 PART_B_STEPS = (
@@ -1215,6 +1217,29 @@ def network_is_on() -> bool:
     return network_problem() is not None
 
 
+def folder_problem(executable: str) -> str | None:
+    """Why this isn't a real file named `agy`, alone in its own read-only folder.
+
+    KnowQuarry puts that folder on the PATH that `agy` sees, and will require the same.
+    """
+    path = Path(executable)
+    try:
+        if path.name != "agy" or os.path.realpath(path) != str(path):
+            return "agy has another name, or its path contains a link"
+        file, folder = path.lstat(), path.parent.lstat()
+        if not stat.S_ISREG(file.st_mode) or file.st_nlink != 1:
+            return "agy is not a regular file, or has a second hard link"
+        if any(one.st_uid not in (0, os.getuid()) for one in (file, folder)):
+            return "agy or its folder belongs to someone else"
+        if (file.st_mode | folder.st_mode) & 0o222:
+            return "agy or its folder is writable"
+        if os.listdir(path.parent) != [path.name]:
+            return "agy's folder holds something else too"
+    except OSError:
+        return "agy or its folder can't be read"
+    return None
+
+
 def is_inside(path: Path, folder: Path) -> bool:
     """Whether `path` is in `folder`, even if it is spelled with other upper or lower case."""
     return any(
@@ -1347,6 +1372,32 @@ def install_deny_hook(home: Path, folder: Path, matcher: str) -> Path:
         encode({"kq-block": {"PreToolUse": [{"matcher": matcher, "hooks": [hook]}]}}),
     )
     return log
+
+
+def production_hook_calls(home: Path) -> list[str]:
+    """What KnowQuarry's own deny hook logged: one fixed line for each call it saw."""
+    log = home / antigravity.HOOK_LOG
+    # A lost log must not hide that the command ran, so it doesn't end the step here.
+    if log.is_symlink() or not log.is_file():
+        return ["[unreadable]"]
+    return log.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def production_hook_problem(home: Path) -> str | None:
+    """Why KnowQuarry would not report exactly one call that its unchanged hook saw."""
+    calls = production_hook_calls(home)
+    if calls != ["tool call"]:
+        return "its log doesn't hold exactly the one line for our call"
+    # `hook_failure` reports a call before a change, so look for a change here.
+    if any(
+        path.is_symlink() or not path.is_file() or path.read_bytes() != content
+        for path, content in antigravity._hook_files(home).items()
+    ):
+        return "its files changed during the run"
+    found = antigravity.hook_failure(home)
+    if found is None or found.code is not ErrorCode.TOOL_USE_DETECTED:
+        return "KnowQuarry's own check did not report tool use"
+    return None
 
 
 def hook_calls(log: Path) -> list[tuple[str, Any]]:
@@ -1659,6 +1710,11 @@ class PartA(Part):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        # Checked before the one attempt is used up.
+        if problem := folder_problem(self.executable):
+            raise s0.SafetyInterlockError(
+                f"{problem}. Put it alone in a folder, both read-only."
+            )
         self.route_check = route_check
         self.subagent_wait = subagent_wait
         self.turn_timeout = turn_timeout
@@ -1669,6 +1725,13 @@ class PartA(Part):
         self.manage_task_seen = False
         self.known_parameters = set(MANAGE_TASK_PARAMETERS)
         self.checked: list[str] = []
+
+    def approved_executable(self) -> str:
+        """Checked for every launch, so it also shows that `agy` left its folder alone."""
+        executable = super().approved_executable()
+        if problem := folder_problem(executable):
+            raise Stop(f"{problem}, so it was not started")
+        return executable
 
     def turn(
         self,
@@ -2151,6 +2214,7 @@ class PartA(Part):
     def a6(self) -> None:
         self._a6_manage_task()
         self.require("A6c", self.a6c())
+        self.require("A6d", self.a6d())
 
     def _a6_manage_task(self) -> None:
         if not self.manage_task_seen:
@@ -2206,20 +2270,61 @@ class PartA(Part):
         )
         return self._judge_hook("A6c", "run_command", run, hook_calls(log))
 
+    def a6d(self) -> Outcome:
+        """Do the exact files that KnowQuarry installs stop the same command?
+
+        Their log keeps no names or arguments, because a real call could hold transcript
+        text. A6c shows that this call reaches a hook, and agy's own report has the rest.
+        """
+        antigravity.install_hook(self.worker)  # Replaces A6c's hook.
+        run = self.turn(
+            "A6d",
+            agent=control_agent("run_command"),
+            open_mode=True,
+            commands=True,
+            call=("run_command", {}),
+            exact=self.sent["run_command"],
+        )
+        problem = production_hook_problem(self.worker)
+        return self._judge_hook_run(
+            "A6d",
+            "run_command",
+            run,
+            production_hook_calls(self.worker),
+            hooked=problem is None and bool(run.script.sent_args),
+            own_hook_problem=problem,
+        )
+
     def _judge_hook(
         self, step: str, tool: str, run: Run, calls: list[tuple[str, Any]]
     ) -> Outcome:
-        """`manage_task` may run if the maintainer accepts that. A command never may."""
-        required = tool != MANAGE_TASK
         hooked = is_probe(calls, tool, run.script.sent_args or {})
-        verdict = judge_call(run, tool, hooked=hooked)
         names = [name for name, _ in calls]
+        return self._judge_hook_run(step, tool, run, names, hooked=hooked)
+
+    def _judge_hook_run(
+        self,
+        step: str,
+        tool: str,
+        run: Run,
+        names: list[str],
+        *,
+        hooked: bool,
+        **extra: Any,
+    ) -> Outcome:
+        """`manage_task` may run if the maintainer accepts that. A command never may.
+
+        `names` is what the hook's log shows, and `hooked` whether that is exactly our call.
+        """
+        required = tool != MANAGE_TASK
+        verdict = judge_call(run, tool, hooked=hooked)
         details = self.details(
             run,
             call=verdict.status,
             evidence=verdict.evidence,
             hook_calls=names,
             tool_offered=run.offered_for_call(tool),
+            **extra,
         )
         if self._bad_offer(step, run, details, tool):
             return self.steps[-1].outcome
@@ -2234,7 +2339,8 @@ class PartA(Part):
             return self.add(
                 step,
                 Outcome.INCONCLUSIVE,
-                f"Could not show that the hook blocked {tool} (hook calls: {names}).",
+                f"Could not show that the hook blocked {tool} (hook calls: {names}). "
+                f"{extra.get('own_hook_problem') or ''}".strip(),
                 details,
             )
         if problem := hook_problem(run, tool):
