@@ -172,7 +172,7 @@ UNVERIFIABLE_LIMITATIONS = (
     (
         "Background CLI self-updates cannot be reliably prevented without live verification "
         "(`AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the minimal environment per the `1.6.2` "
-        "changelog, untested until Stage 0B); binary SHA-256 and version are checked before "
+        "changelog, but a pass doesn't prove that it works); binary SHA-256 and version are checked before "
         "and after each step, and a pass covers only the tested version and platform."
     ),
     (
@@ -1721,10 +1721,11 @@ def _scan_processes_macos_ps(
             ["ps", "axeww", "-o", "pid=,ppid=,command="],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             check=False,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):  # A busy Mac can take longer.
         return None
     if proc.returncode != 0:
         return None

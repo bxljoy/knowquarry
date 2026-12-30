@@ -1519,10 +1519,11 @@ def _scan_processes_macos_ps(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             check=False,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):  # A busy Mac can take longer.
         return None
     if proc.returncode != 0:
         return None

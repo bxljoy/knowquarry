@@ -991,6 +991,16 @@ def test_stage0a_process_survivors_excludes_ancestors_and_libproc_uses_full_pid_
     survivors = S0A._collect_survivors(30, children_map, comms, blobs, (marker,))
     assert [s["pid"] for s in survivors] == [99]
 
+    # A busy Mac: `ps` takes too long, and the other full scan is used.
+    def slow(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(S0A.sys, "platform", "darwin")
+        mp.setattr(S0A.subprocess, "run", slow)
+        mp.setattr(S0A, "_scan_processes_macos_libproc", lambda *_a: [{"pid": 7}])
+        assert S0A.default_process_inspector("tag") == [{"pid": 7}]
+
     # On macOS, verify `_scan_processes_macos_libproc` does not divide PID count by 4.
     if sys.platform == "darwin":
         source = Path(S0A.__file__).read_text(encoding="utf-8")

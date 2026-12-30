@@ -515,6 +515,8 @@ def signing_in(fake, monkeypatch, platform="darwin", after=lambda home: None):
         started.append((argv, env))
         after(Path(env["HOME"]))
 
+    # `ls` reads the access rules. It isn't the sign-in, and Linux has another one.
+    monkeypatch.setattr(antigravity, "_has_access_rules", lambda *paths: False)
     monkeypatch.setattr(antigravity.sys, "platform", platform)
     monkeypatch.setattr(antigravity.subprocess, "run", run)
     return started

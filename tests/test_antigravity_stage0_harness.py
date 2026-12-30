@@ -2073,6 +2073,17 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
         with pytest.raises(RuntimeError, match="Process enumeration"):
             S0.default_process_inspector()
 
+    # A busy Mac: `ps` takes too long, and the other full scan is used.
+    with monkeypatch.context() as mp:
+
+        def slow(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        mp.setattr(S0.sys, "platform", "darwin")
+        mp.setattr(S0.subprocess, "run", slow)
+        mp.setattr(S0, "_scan_processes_macos_libproc", lambda *_a: [{"pid": 7}])
+        assert S0.default_process_inspector() == [{"pid": 7}]
+
     # Process inspection error during hygiene records FAIL and still writes report.
     fake.set(stream_seq=0, raw_03_stdout=None)
     b_insp = tmp_path / "b-inspector-fail.json"

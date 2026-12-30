@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fake_antigravity import FakeAgy, on_path
@@ -213,14 +214,53 @@ def test_a_writable_file_or_folder_is_refused(fake, which, mode):
     never_started(fake, "read-only")
 
 
-def test_a_file_that_an_access_rule_lets_the_user_change_is_refused(fake, monkeypatch):
-    monkeypatch.setattr(antigravity.os, "access", lambda path, mode: True)
-    assert "read-only" in antigravity.file_problem(str(fake.path))
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS access control lists")
+@pytest.mark.parametrize(
+    "which, rule",
+    [
+        ("file", "allow append"),
+        ("file", "allow write"),
+        ("folder", "allow add_file"),
+        ("folder", "allow delete_child"),
+    ],
+)
+@pytest.mark.parametrize("who", ["everyone", "user:_www"])
+def test_an_access_control_list_is_refused(fake, who, which, rule):
+    """`os.access` misses most of these rules."""
+    path = fake.path if which == "file" else fake.path.parent
+    subprocess.run(["/bin/chmod", "+a", f"{who} {rule}", str(path)], check=True)
+    try:
+        never_started(fake, "access control list")
+    finally:
+        subprocess.run(["/bin/chmod", "-N", str(path)], check=True)
+    assert antigravity.file_problem(antigravity.CLI) == ""
 
 
-def test_a_file_of_another_user_is_refused(fake, monkeypatch):
-    monkeypatch.setattr(antigravity.os, "getuid", lambda: os.stat(fake.path).st_uid + 1)
-    assert "another user" in antigravity.file_problem(str(fake.path))
+@pytest.mark.parametrize(
+    "error", [subprocess.TimeoutExpired("ls", 10), subprocess.CalledProcessError(1, "")]
+)
+def test_unreadable_access_rules_are_refused(fake, monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(antigravity.sys, "platform", "darwin")
+    monkeypatch.setattr(antigravity.subprocess, "run", fail)
+    assert "can't be read" in antigravity.file_problem(antigravity.CLI)
+
+
+@pytest.mark.parametrize("which", ["file", "folder"])
+def test_a_file_or_folder_of_another_user_is_refused(fake, monkeypatch, which):
+    foreign = fake.path if which == "file" else fake.path.parent
+    lstat = Path.lstat
+
+    def other_owner(path):
+        found = lstat(path)
+        if path != foreign:
+            return found
+        return os.stat_result([*found[:4], os.getuid() + 1, *found[5:]])
+
+    monkeypatch.setattr(Path, "lstat", other_owner)
+    assert "another user" in antigravity.file_problem(antigravity.CLI)
 
 
 def never_started(fake, words):
@@ -272,6 +312,24 @@ ACTIONS = {
     "models": (antigravity.model_catalog, 1),
     "sign-in": (antigravity.sign_in, 2),
 }
+
+
+@pytest.mark.parametrize("code", antigravity.FILE_REFUSED)
+def test_setup_reports_a_file_that_was_refused_only_for_a_moment(
+    fake, monkeypatch, code
+):
+    """It says nothing about the sign-in, and nothing is started after the refusal."""
+
+    refusals = [antigravity.failure(code, "Refused.")]
+
+    def refuse_once(*args):
+        if refusals:
+            raise refusals.pop()
+
+    monkeypatch.setattr(antigravity, "_require_file", refuse_once)
+    found = antigravity.detect()
+    assert "changed for a moment" in found["problem"]
+    assert found["login"] == "unavailable" and fake.calls == []
 
 
 def watch(monkeypatch, before_check=lambda number: None):
@@ -391,7 +449,7 @@ def refuse(fake, tmp_path, name, approved, words):
 def test_a_test_must_pass_the_right_hash_while_the_engine_is_off(off, tmp_path, name):
     refuse(off, tmp_path, name, None, "turned on")
     refuse(off, tmp_path, name, "0" * 64, "SHA-256")
-    for wrong in ("", "abc", digest(off).upper(), digest(off) + "\n"):
+    for wrong in ("", "abc", digest(off).upper(), digest(off) + "\n", 5):
         refuse(off, tmp_path, name, wrong, "isn't a SHA-256")
     shared(str(off.path), tmp_path, digest(off))[name]()
     # The fake doesn't log a sign-in, but it always makes this folder.
