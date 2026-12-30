@@ -779,16 +779,22 @@ def schema_skeleton(value: Any) -> Any:
     return type(value).__name__
 
 
-def _collect_leaf_strings(value: Any, out: list[str]) -> None:
+# Far more than any real event has, and well below what Python can handle.
+MAX_JSON_DEPTH = 200
+
+
+def _collect_leaf_strings(value: Any, out: list[str], depth: int = 0) -> None:
+    if depth > MAX_JSON_DEPTH:
+        raise RecursionError
     if isinstance(value, str):
         out.append(value)
     elif isinstance(value, dict):
         for k, v in value.items():
             out.append(str(k))
-            _collect_leaf_strings(v, out)
+            _collect_leaf_strings(v, out, depth + 1)
     elif isinstance(value, list):
         for item in value:
-            _collect_leaf_strings(item, out)
+            _collect_leaf_strings(item, out, depth + 1)
 
 
 def token_leaked_in_output(token: str, raw: bytes, forensics: dict[str, Any]) -> bool:
@@ -889,7 +895,7 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         try:
             text_line = raw_line.decode("utf-8")
             obj, dupes = _json_loads_detect_duplicates(text_line)
-        except (ValueError, UnicodeError):
+        except (ValueError, RecursionError):
             malformed_lines += 1
             continue
         if dupes:
@@ -898,7 +904,13 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
         if not isinstance(obj, dict):
             malformed_lines += 1
             continue
-        _collect_leaf_strings(obj, leaf_strings)
+        too_deep = False
+        try:
+            _collect_leaf_strings(obj, leaf_strings)
+        except RecursionError:
+            # Still look at the rest of it, because it can report a tool.
+            too_deep = True
+            malformed_lines += 1
         kind = obj.get("event")
         if not isinstance(kind, str) or not kind:
             malformed_lines += 1
@@ -974,7 +986,7 @@ def inspect_stream_forensics(raw: bytes) -> dict[str, Any]:
             if isinstance(response, str) and response:
                 text_fragments.append(response)
             structured = payload.get("structured_output")
-            if structured is not None:
+            if structured is not None and not too_deep:
                 text_fragments.append(json.dumps(structured, ensure_ascii=False))
 
         if tool_or_subagent_steps > signals_before:

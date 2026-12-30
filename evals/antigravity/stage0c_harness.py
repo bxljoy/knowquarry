@@ -545,7 +545,7 @@ def stream_events(raw: bytes) -> list[tuple[str, dict[str, Any], str | None]]:
     for line in raw.splitlines():
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # The forensics count it as malformed.
             continue
         kind = event.get("event") if isinstance(event, dict) else None
         payload = event.get(kind) if isinstance(kind, str) else None
@@ -644,7 +644,7 @@ def control_rejected(raw: bytes) -> bool:
     for line in raw.splitlines():
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         result = event.get("result") if isinstance(event, dict) else None
         error = result.get("error") if isinstance(result, dict) else None
@@ -1414,7 +1414,7 @@ def unfinished_output(exc: BaseException | None) -> bytes:
             if trace.tb_frame.f_code is runtime._read.__code__:
                 return bytes(trace.tb_frame.f_locals.get("output", b""))
             trace = trace.tb_next
-        exc = exc.__context__
+        exc = exc.__cause__ or exc.__context__
     return b""
 
 
@@ -1736,12 +1736,15 @@ class Part:
             noted = False
             try:
                 try:
-                    interrupts.allow()
-                    self.worker = create_worker_home(self.run_tag, self.part)
-                    self.execute()
+                    try:
+                        interrupts.allow()
+                        self.worker = create_worker_home(self.run_tag, self.part)
+                        self.execute()
+                    finally:
+                        # From here on, Ctrl-C can't end the cleanup or lose the report.
+                        interrupts.defer()
                 finally:
-                    # From here on, Ctrl-C can't lose the report.
-                    interrupts.defer()
+                    self.cleanup()
             except Stop as stop:
                 self._record_stop(str(stop))
             except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
@@ -1767,6 +1770,9 @@ class Part:
 
     def execute(self) -> None:
         raise NotImplementedError
+
+    def cleanup(self) -> None:
+        """What must happen however `execute` ended. Ctrl-C can't interrupt it."""
 
 
 def render(report: dict[str, Any]) -> str:
@@ -1855,10 +1861,14 @@ class PartA(Part):
             if run is None or not tool or step in done:
                 return super()._record_stop(reason)
             try:  # The output that ended the run could break this as well.
-                verdict = judge_call(run, tool)
-                if verdict.status != "ran" and not run.says_it_ran(tool):
-                    return super()._record_stop(reason)
-                evidence = verdict.evidence
+                # First, because it doesn't need the forensics, which may be missing.
+                if run.says_it_ran(tool):
+                    evidence = "agy reported it"
+                else:
+                    verdict = judge_call(run, tool)
+                    if verdict.status != "ran":
+                        return super()._record_stop(reason)
+                    evidence = verdict.evidence
             except Exception:  # noqa: BLE001
                 return super()._record_stop(reason)
         # Without the usual details, because building them could have been the problem.
@@ -1998,7 +2008,7 @@ class PartA(Part):
                     raw=raw,
                     record=record,
                     error=error,
-                    forensics=s0.inspect_stream_forensics(raw),
+                    forensics={},
                     script=script,
                     canaries={},
                     work_files=[],
@@ -2007,6 +2017,7 @@ class PartA(Part):
                     permission_mode=settings["toolPermission"],
                 )
                 self.latest = (step, run)  # From here on, no error can lose it.
+                run.forensics = s0.inspect_stream_forensics(raw)
             at_once = own_hook_evidence(self.worker, installed) if own_hook else None
             run.survivors = len(self.survivors())
             # Something left running could have made it a little later.
@@ -2609,6 +2620,7 @@ class PartB(Part):
         self.ask = ask
         self.interactive = interactive or self._interactive
         self.signed_in = False
+        self.may_be_signed_in = False
         self.storage_found = False
         self._require_part_a()
         set_names = [name for name in ROUTE_VARIABLES if os.environ.get(name)]
@@ -2651,12 +2663,14 @@ class PartB(Part):
             raise Stop("a home is set to use an API key")
         self.check_binary("at the start")
         self.confirm_signed_out()
-        try:
-            for step in (self.b1, self.b2, self.b3, self.b4, self.b5, self.b6):
-                if step() is Outcome.FAIL:
-                    return
-        finally:
-            # Always sign out, whatever happened above.
+        self.may_be_signed_in = True
+        for step in (self.b1, self.b2, self.b3, self.b4, self.b5, self.b6):
+            if step() is Outcome.FAIL:
+                return
+
+    def cleanup(self) -> None:
+        # Always sign out, whatever happened above.
+        if self.may_be_signed_in:
             self.b7()
 
     def b1(self) -> Outcome:
@@ -2763,7 +2777,7 @@ class PartB(Part):
                     record,
                 )
             except RuntimeFailure as exc:
-                error = exc.code.value
+                error, raw = exc.code.value, unfinished_output(exc)
             # A slow MCP server or hook can still write, so wait before reading the logs.
             left = len(self.survivors())
             canaries = s0.archive_and_reset_canary_logs(
@@ -2792,8 +2806,11 @@ class PartB(Part):
             return self.add(
                 "B4", Outcome.FAIL, "The ordinary home's MCP or hooks ran.", details
             )
-        if seen["result_num_turns"] or (
-            seen["result_usage_valid"] and seen["result_nonzero_tokens"]
+        if (
+            seen["result_num_turns"]
+            or (seen["result_usage_valid"] and seen["result_nonzero_tokens"])
+            # A turn that was cut off has no result yet.
+            or "agent_response" in seen["step_types_seen"]
         ):
             return self.add("B4", Outcome.FAIL, "A model turn was reported.", details)
         if seen["tool_or_subagent_steps"] or seen["contradictory_signals"] or left:

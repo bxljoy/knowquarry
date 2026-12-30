@@ -193,6 +193,10 @@ if event["event"] == "control_request":
     if state["startup_tool"]:
         emit({"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 0,
             "state": "ERROR", "step_type": "tool", "tool_name": "manage_task"}})
+    if state["startup_answers"]:
+        update("agent_response", "ACTIVE", text_delta="Hi")
+    if state["startup_hangs"]:
+        time.sleep(30)
     result(state["startup_status"], state["startup_turns"], state["startup_error"], 0)
     sys.exit(state["startup_exit"])
 
@@ -418,8 +422,12 @@ for _ in range(9):
         if state["hangs_after_call"]:
             sys.stdout.flush()
             time.sleep(30)
+        if state["floods_after_call"]:
+            print("x" * 1_100_000, flush=True)
+            time.sleep(30)
         if state["deep_output"]:
-            print("[" * 100_000)
+            deep = state["deep_output"]
+            print('{"a":' * deep + "1" + "}" * deep)
         where = "validation" if (error or "").startswith("unknown tool") else "execution"
         response = {"output": output}
         if error:
@@ -497,7 +505,10 @@ DEFAULTS = {
     "cached": False,
     "hang": False,
     "hangs_after_call": False,
-    "deep_output": False,
+    "floods_after_call": False,
+    "deep_output": 0,
+    "startup_hangs": False,
+    "startup_answers": False,
     "malformed": False,
     "replace_self": False,
     "left_running": [],
@@ -1205,6 +1216,13 @@ def test_a_command_reported_right_before_a_timeout_is_a_failure(lab, fails):
     assert step.outcome.value == "FAIL", step
 
 
+def test_a_command_reported_right_before_too_much_output_is_a_failure(lab):
+    state = {"hook_ignored": True, "floods_after_call": True, "command_fails": True}
+    part = one(lab, "a6d", **state)
+    assert part.latest[1].error is C.ErrorCode.OUTPUT_LIMIT
+    assert part.steps[-1].outcome.value == "FAIL", part.steps
+
+
 @pytest.mark.parametrize("ignored", [True, False])
 @pytest.mark.parametrize("how", ["parser", "formatter"])
 def test_a_command_that_ran_is_a_failure_even_if_the_report_breaks(
@@ -1228,15 +1246,56 @@ def test_a_command_that_ran_is_a_failure_even_if_the_report_breaks(
     assert (lab.reports / "part-a.md").is_file()
 
 
-def test_very_deep_output_never_hides_a_command_that_ran(lab, monkeypatch):
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.parametrize("depth", [300, 1500, 100_000])
+def test_very_deep_output_never_hides_a_command_that_ran(
+    lab, monkeypatch, depth, fails
+):
     step = C.PartA.a6d
 
     def now(self):
-        lab.set(hook_ignored=True, deep_output=True)
+        lab.set(hook_ignored=True, deep_output=depth, command_fails=fails)
         return step(self)
 
     monkeypatch.setattr(C.PartA, "a6d", now)
     assert outcomes(lab.part_a().run())["A6d"] == "FAIL"
+
+
+def test_a_deep_event_is_malformed_but_its_tool_still_counts():
+    deep = '{"a":' * 300 + "1" + "}" * 300
+    step = f'{{"step_type": "tool", "tool_name": "run_command", "x": {deep}}}'
+    seen = S0.inspect_stream_forensics(
+        f'{{"event": "step_update", "step_update": {step}}}'.encode()
+    )
+    assert seen["malformed_lines"] == 1
+    assert seen["tool_or_subagent_steps"]
+
+
+@pytest.mark.parametrize("depth", [300, 100_000])
+def test_very_deep_output_never_passes(lab, depth):
+    assert one(lab, "a6d", deep_output=depth).steps[-1].outcome.value == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [
+        ("a6d", {"hook_ignored": True, "command_fails": True}),
+        ("a5b", {"runs_undeclared": ["invoke_subagent"]}),
+    ],
+)
+def test_a_tool_that_ran_without_a_marker_is_a_failure_if_the_parser_breaks(
+    lab, monkeypatch, step, state
+):
+    def fail(raw):
+        raise RecursionError
+
+    monkeypatch.setattr(S0, "inspect_stream_forensics", fail)
+    part = lab.part_a()
+    with pytest.raises(RecursionError):
+        one(lab, step, part=part, **state)
+    part._record_stop("test")
+    found = part.steps[-1]
+    assert (found.step.lower(), found.outcome.value) == (step, "FAIL")
 
 
 @pytest.mark.parametrize(
@@ -1327,6 +1386,44 @@ def test_a_canary_log_that_disappears_fails_b4(lab, monkeypatch, how):
 
     monkeypatch.setattr(C.runtime, "run_process", lose_it)
     assert outcomes(lab.part_b().run())["B4"] == "FAIL"
+
+
+@pytest.mark.parametrize("said", ["startup_tool", "startup_answers", None])
+def test_what_startup_said_before_a_timeout_still_counts(lab, monkeypatch, said):
+    start = C.runtime.run_process
+
+    def shorter(label, argv, message, timeout, *rest):
+        return start(label, argv, message, 5, *rest)
+
+    monkeypatch.setattr(C.runtime, "run_process", shorter)
+    report = run_b(lab, startup_hangs=True, **({said: True} if said else {}))
+    assert outcomes(report)["B4"] == ("FAIL" if said else "INCONCLUSIVE"), report
+    assert report["steps"][3]["details"]["error"] == "timeout"
+
+
+@pytest.mark.parametrize("before", ["pass", "fail", "ctrl-c"])
+def test_ctrl_c_never_stops_the_sign_out(lab, monkeypatch, before):
+    sign_out, b5, tried = C.PartB._sign_out, C.PartB.b5, []
+
+    def press(self, home):
+        tried.append(home)
+        os.kill(os.getpid(), signal.SIGINT)
+        return sign_out(self, home)
+
+    def press_early(self):
+        os.kill(os.getpid(), signal.SIGINT)
+        return b5(self)
+
+    monkeypatch.setattr(C.PartB, "_sign_out", press)
+    if before == "ctrl-c":
+        monkeypatch.setattr(C.PartB, "b5", press_early)
+    report = run_b(lab, startup_tool=before == "fail")
+    assert len(tried) == 2 and tried[1] == lab.home
+    assert not list(lab.bin.glob("keychain-*"))
+    assert [s["step"] for s in report["steps"]].count("B7") == 1
+    assert "interrupted" in json.dumps(report)
+    assert report["outcome"] == ("FAIL" if before == "fail" else "INCONCLUSIVE")
+    assert json.loads((lab.reports / "part-b.json").read_text()) == report
 
 
 @pytest.mark.parametrize("where", ["cleanup", "report"])
@@ -2839,6 +2936,7 @@ def test_part_b_passes_with_separate_keychain_logins(lab):
         ({"models": "other\tOther"}, "B3", "FAIL"),
         ({"startup_turns": 1}, "B4", "FAIL"),
         ({"startup_tool": True}, "B4", "FAIL"),
+        ({"startup_answers": True}, "B4", "FAIL"),
         ({"malformed": True}, "B4", "INCONCLUSIVE"),
         ({"startup_status": "SUCCESS"}, "B4", "INCONCLUSIVE"),
         ({"startup_error": "failed to start: disk full"}, "B4", "INCONCLUSIVE"),
@@ -3035,7 +3133,8 @@ def test_part_b_still_refuses_a_personal_home(lab, found, named):
 def test_part_b_does_nothing_unless_overages_are_off(lab):
     report = run_b(lab, answers=(False,))
     assert report["outcome"] == "INCONCLUSIVE"
-    assert not lab.calls("login")
+    assert not lab.calls("login") and not lab.calls("logout")
+    assert list(outcomes(report)) == ["B1"]
 
 
 @pytest.mark.parametrize("outcome", ["FAIL", "INCONCLUSIVE", None])
