@@ -236,6 +236,18 @@ def test_an_access_control_list_is_refused(fake, who, which, rule):
     assert antigravity.file_problem(antigravity.CLI) == ""
 
 
+def test_a_line_break_in_the_path_is_no_access_rule(tmp_path):
+    path = tmp_path.resolve() / "two\nlines" / "agy"
+    path.parent.mkdir()
+    path.touch()
+    path.chmod(0o500)
+    path.parent.chmod(0o500)
+    try:
+        assert antigravity._location_problem(str(path)) == ""
+    finally:
+        path.parent.chmod(0o700)
+
+
 @pytest.mark.parametrize(
     "error", [subprocess.TimeoutExpired("ls", 10), subprocess.CalledProcessError(1, "")]
 )

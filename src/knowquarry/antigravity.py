@@ -727,7 +727,7 @@ def _has_access_rules(*paths: Path) -> bool:
     if sys.platform != "darwin":
         return False
     listing = subprocess.run(
-        ["/bin/ls", "-lde", *map(str, paths)],
+        ["/bin/ls", "-lde", "-q", *map(str, paths)],  # One line, whatever the name.
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=10,

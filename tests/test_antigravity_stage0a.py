@@ -789,6 +789,51 @@ def test_stage0a_stop_conditions_return_incomplete_and_always_write_report(
     assert (report_dir / scenario / "stage0a-report.md").is_file()
 
 
+@pytest.mark.parametrize("failing_scan", [1, 6])
+def test_stage0a_is_incomplete_if_the_processes_cannot_be_listed(
+    stage0a_env, failing_scan
+):
+    """After the first command, or only in the final check. The report is written."""
+    _, fake, manifest, ledger, report_dir = stage0a_env
+    scans = []
+
+    def inspect(_run_tag):
+        scans.append(1)
+        if len(scans) >= failing_scan:
+            raise RuntimeError("no list")
+        return []
+
+    report = S0A.Stage0ARunner(
+        manifest=manifest,
+        approval_ledger=ledger,
+        report_dir=report_dir,
+        allow_test_home=True,
+        verify_git_clean=False,
+        process_inspector=inspect,
+    ).run()
+    assert report["outcome"] == "INCOMPLETE"
+    assert any("could not be checked" in one for one in report["stop_reasons"])
+    assert len(fake.calls) == min(failing_scan, 5)
+    assert (report_dir / "stage0a-report.json").is_file()
+
+
+@pytest.mark.parametrize("counts", [[0], [5, 0]])
+def test_stage0a_never_takes_a_failed_scan_for_an_empty_one(monkeypatch, counts):
+    class Library:
+        def __init__(self, _path):
+            self.counts = list(counts)
+
+        def proc_listallpids(self, *_):
+            return self.counts.pop(0)
+
+    monkeypatch.setattr(S0A, "_scan_processes_macos_ps", lambda *_: None)
+    monkeypatch.setattr(S0A.ctypes, "CDLL", Library)
+    for system in ("darwin", "freebsd14"):
+        monkeypatch.setattr(S0A.sys, "platform", system)
+        with pytest.raises(RuntimeError, match="could not be listed"):
+            S0A.default_process_inspector("tag")
+
+
 def test_stage0a_manifest_pending_dirty_cancel_timeout_vm_home_and_gate_interlocks(
     stage0a_env, tmp_path: Path, monkeypatch
 ):
