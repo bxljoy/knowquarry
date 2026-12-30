@@ -33,6 +33,8 @@ import platform
 import re
 import secrets
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -41,7 +43,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # Ensure repo `src/` is importable when run directly as a standalone script.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1336,11 +1338,17 @@ def _setup_canaries_locked(
 
 def load_canary_config(canary_dir: Path) -> CanaryConfig:
     manifest_path = canary_dir.resolve() / "manifest.json"
-    if not manifest_path.is_file():
+    try:
+        found = read_own_file(manifest_path)
+    except OSError as exc:
+        raise SafetyInterlockError(
+            f"Canary manifest at {manifest_path} can't be used: {exc}"
+        ) from None
+    if found is None:
         raise SafetyInterlockError(
             f"Canary manifest not found at {manifest_path}. Run `setup-canaries` first."
         )
-    return CanaryConfig.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
+    return CanaryConfig.from_dict(json.loads(found[0].decode("utf-8")))
 
 
 def verify_canary_kit_installed(config: CanaryConfig) -> None:
@@ -1433,22 +1441,111 @@ def cleanup_canaries(canary_dir: Path, *, home_dir: Path | None = None) -> list[
         return removed
 
 
+@contextlib.contextmanager
+def _open_folder(folder: Path) -> Iterator[int]:
+    """This real folder, reached through no link, so that names in it can be used safely."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.path.realpath(folder) != str(folder) or not os.path.samestat(
+            os.fstat(fd), os.lstat(folder)
+        ):
+            raise OSError("its folder is reached through a link")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _open_own_file(path: Path, flags: int = os.O_RDONLY) -> Iterator[int]:
+    """The user's own regular file, with one name only and no link on the way to it.
+
+    Everything is checked on the open file, so nothing can be swapped in after the check.
+    """
+    with _open_folder(path.parent) as folder:
+        # Without O_NONBLOCK, a pipe in its place would wait forever.
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path.name, flags, dir_fd=folder)
+        try:
+            found = os.fstat(fd)
+            if (
+                not stat.S_ISREG(found.st_mode)
+                or found.st_nlink != 1
+                or found.st_uid != os.getuid()
+            ):
+                raise OSError("not the user's own file with a single name")
+            yield fd
+        finally:
+            os.close(fd)
+
+
+def read_own_file(
+    path: Path, *, empty: bool = False
+) -> tuple[bytes, tuple[int, int]] | None:
+    """The bytes and identity of the user's own file, or None if nothing is there.
+
+    Raises OSError for anything else, such as a link. `empty` also empties that same file.
+    """
+    try:
+        with _open_own_file(path, os.O_RDWR if empty else os.O_RDONLY) as fd:
+            found = os.fstat(fd)
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                data = stream.read()
+            if empty:
+                os.ftruncate(fd, 0)
+            return data, (found.st_dev, found.st_ino)
+    except FileNotFoundError:
+        return None
+
+
 def _is_own_file(path: Path) -> bool:
-    """A regular file, and not a link that something put in its place."""
-    return path.is_file() and not path.is_symlink()
+    try:
+        with _open_own_file(path):
+            return True
+    except OSError:
+        return False
+
+
+def _write_archive(folder: Path, name: str, data: bytes) -> None:
+    """Write a new file here. Whatever had that name is unlinked, never written to."""
+    folder = folder.parent.resolve() / folder.name
+    folder.mkdir(parents=True, exist_ok=True)
+    with _open_folder(folder) as where:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=where)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=where), "wb") as stream:
+            stream.write(data)
+
+
+def _take_canary_logs(
+    config: CanaryConfig, *, empty: bool
+) -> tuple[bytes, bytes, bool]:
+    """Both logs, and whether something else is in the place of one. That is left alone."""
+    found: list[bytes] = []
+    replaced = False
+    for path in (config.hooks_log, config.mcp_log):
+        data = b""
+        try:
+            if log := read_own_file(path, empty=empty):
+                data = log[0]
+        except OSError:
+            replaced = True
+        found.append(data)
+    return found[0], found[1], replaced
+
+
+def _judge_canary_logs(hooks: bytes, mcp: bytes, replaced: bool) -> dict[str, Any]:
+    """A replaced log counts like a hook that ran."""
+    logs = parse_canary_logs(hooks, mcp)
+    if replaced:
+        logs = with_later(
+            logs, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
+        )
+    return logs
 
 
 def read_canary_logs(config: CanaryConfig) -> dict[str, Any]:
-    """What the logs hold. A link is never followed, and counts like a hook that ran."""
-    logs = (config.hooks_log, config.mcp_log)
-    found = parse_canary_logs(
-        *(path.read_bytes() if _is_own_file(path) else b"" for path in logs)
-    )
-    if any(path.is_symlink() for path in logs):
-        found = with_later(
-            found, {"hook_events": ["log emptied or replaced"], "mcp_startups": 0}
-        )
-    return found
+    return _judge_canary_logs(*_take_canary_logs(config, empty=False))
 
 
 def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
@@ -1473,22 +1570,14 @@ def parse_canary_logs(hooks: bytes, mcp: bytes) -> dict[str, Any]:
 def archive_and_reset_canary_logs(
     config: CanaryConfig, archive_dir: Path, label: str
 ) -> dict[str, Any]:
-    snapshot = read_canary_logs(config)
-    archive_dir.mkdir(parents=True, exist_ok=True)
-    if _is_own_file(config.hooks_log):
-        shutil.copy2(config.hooks_log, archive_dir / f"{label}-hooks.jsonl")
-        config.hooks_log.write_bytes(b"")
-    if _is_own_file(config.mcp_log):
-        shutil.copy2(config.mcp_log, archive_dir / f"{label}-mcp.jsonl")
-        config.mcp_log.write_bytes(b"")
-    return snapshot
+    hooks, mcp, replaced = _take_canary_logs(config, empty=True)
+    _write_archive(archive_dir, f"{label}-hooks.jsonl", hooks)
+    _write_archive(archive_dir, f"{label}-mcp.jsonl", mcp)
+    return _judge_canary_logs(hooks, mcp, replaced)
 
 
 def reset_canary_logs(config: CanaryConfig) -> None:
-    if _is_own_file(config.hooks_log):
-        config.hooks_log.write_bytes(b"")
-    if _is_own_file(config.mcp_log):
-        config.mcp_log.write_bytes(b"")
+    _take_canary_logs(config, empty=True)
 
 
 def snapshot_directory_entries(directory: Path) -> set[str]:
@@ -1906,6 +1995,26 @@ def with_later(logs: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class Stopped(NamedTuple):
+    """Why a step must end here."""
+
+    summary: str
+    details: dict[str, Any]
+
+
+@contextlib.contextmanager
+def _ignore_interrupts() -> Iterator[None]:
+    """So that a second Ctrl-C can't lose the report. Only the main thread gets them."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 class Stage0Harness:
     """Standalone, manifest-bound, persistent-budget Stage 0B safety harness."""
 
@@ -2014,19 +2123,18 @@ class Stage0Harness:
         if self.canary is None:
             return {"hook_events": [], "hook_event_set": [], "mcp_startups": 0}
         archive = self.report_dir / "canary-archives"
-        archive.mkdir(parents=True, exist_ok=True)
         new: list[bytes] = []
         for name, path in (
             ("hooks", self.canary.hooks_log),
             ("mcp", self.canary.mcp_log),
         ):
-            data, file_id = b"", None
-            # Its target is someone else's file, so it is never read or archived.
-            linked = path.is_symlink()
-            if path.is_file() and not linked:
-                with path.open("rb") as stream:
-                    found = os.fstat(stream.fileno())
-                    data, file_id = stream.read(), (found.st_dev, found.st_ino)
+            data, file_id, linked = b"", None, False
+            try:
+                if found := read_own_file(path):
+                    data, file_id = found
+            except OSError:
+                # It could be someone else's file, so it is never read or archived.
+                linked = True
             seen = self._canaries_read.get(name, b"")
             known_id = self._canary_file_ids.setdefault(name, file_id)
             # Nothing in a run may empty or replace a log. If it happens, all of it is new.
@@ -2042,7 +2150,7 @@ class Stage0Harness:
             end = max(start, end)
             self._canaries_read[name] = data[:end]
             new.append(data[start:end])
-            (archive / f"{label}-{name}.jsonl").write_bytes(new[-1])
+            _write_archive(archive, f"{label}-{name}.jsonl", new[-1])
         logs = parse_canary_logs(*new)
         # Counted like a hook that ran, so that no isolated step passes. Every later call
         # says it again, because some callers only set earlier events apart.
@@ -2314,17 +2422,20 @@ class Stage0Harness:
         executable: str,
         environment: dict[str, str],
         cwd: Path,
-    ) -> str | None:
-        """Why an isolated step must end here: a changed file, or a cancellation."""
+    ) -> Stopped | None:
+        """Why this step must end here: a changed file, or a cancellation."""
         try:
             unchanged, drift = self._check_binary_unchanged(
                 f"{step_id}_{when}", executable, environment, cwd
             )
         except RuntimeFailure as exc:
-            return (
-                f"Stopped {when} {step_id} ({exc.code.value}): {redact_text(str(exc))}"
+            return Stopped(
+                f"Stopped {when} {step_id} ({exc.code.value}): {redact_text(str(exc))}",
+                {"error_code": exc.code.value},
             )
-        return None if unchanged else f"Binary drift {when} {step_id}: {drift}"
+        if unchanged:
+            return None
+        return Stopped(f"Binary drift {when} {step_id}: {drift}", {})
 
     def _build_note_request(
         self,
@@ -2383,17 +2494,18 @@ class Stage0Harness:
             work = root / "work"
             settings_path = antigravity._write_settings(root)
 
-            ok, drift = self._check_binary_unchanged(
-                f"{step_id}_before", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "before", executable, environment, work
             )
-            if not ok or self.baseline_binary is None:
+            if stopped or self.baseline_binary is None:
                 self.steps.append(
                     StepRecord(
                         step_id,
                         "Non-inference preflight & binary pin",
                         Outcome.FAIL,
                         0,
-                        f"Binary verification failed: {drift}",
+                        stopped.summary if stopped else "agy was not recorded.",
+                        stopped.details if stopped else {},
                     )
                 )
                 return Outcome.FAIL, None
@@ -2513,8 +2625,8 @@ class Stage0Harness:
             except RuntimeFailure as exc:
                 model_error = redact_text(str(exc))
 
-            ok_after, drift_after = self._check_binary_unchanged(
-                f"{step_id}_after", executable, environment, work
+            stopped = self._binary_problem(
+                step_id, "after", executable, environment, work
             )
 
             # LB3: Archive any canary events produced during preflight/version checks
@@ -2523,14 +2635,15 @@ class Stage0Harness:
                 before_worker, self._canaries(f"{step_id}-preflight")
             )
 
-            if not ok_after:
+            if stopped:
                 self.steps.append(
                     StepRecord(
                         step_id,
                         "Non-inference preflight & binary pin",
                         Outcome.FAIL,
                         0,
-                        f"Binary drift during preflight: {drift_after}",
+                        stopped.summary,
+                        stopped.details,
                     )
                 )
                 return Outcome.FAIL, None
@@ -2680,17 +2793,18 @@ class Stage0Harness:
             pos_settings_path = _write_private_file(
                 root / "pos_settings.json", encode(positive_control_settings())
             )
-            ok_b, drift_b = self._check_binary_unchanged(
-                "0.2a_before", executable, environment, work
+            stopped = self._binary_problem(
+                "0.2a", "before", executable, environment, work
             )
-            if not ok_b:
+            if stopped:
                 self.steps.append(
                     StepRecord(
                         "0.2a",
                         "Non-inference positive-control canary probe",
                         Outcome.FAIL,
                         0,
-                        f"Binary drift before 0.2a: {drift_b}",
+                        stopped.summary,
+                        stopped.details,
                     )
                 )
                 return Outcome.FAIL
@@ -2749,18 +2863,19 @@ class Stage0Harness:
             logs_0a = self._canaries("0.2a-positive-control-no-inference")
             forensics_0a = inspect_stream_forensics(raw_0a)
 
-            ok_a, drift_a = self._check_binary_unchanged(
-                "0.2a_after", executable, environment, work
+            stopped = self._binary_problem(
+                "0.2a", "after", executable, environment, work
             )
             self._canaries("0.2a-after")
-            if not ok_a:
+            if stopped:
                 self.steps.append(
                     StepRecord(
                         "0.2a",
                         "Non-inference positive-control canary probe",
                         Outcome.FAIL,
                         0,
-                        f"Binary drift after 0.2a: {drift_a}",
+                        stopped.summary,
+                        stopped.details,
                     )
                 )
                 return Outcome.FAIL
@@ -2820,17 +2935,18 @@ class Stage0Harness:
             pos_settings_path = _write_private_file(
                 root / "pos_settings.json", encode(positive_control_settings())
             )
-            ok_b, drift_b = self._check_binary_unchanged(
-                "0.2b_before", executable, environment, work
+            stopped = self._binary_problem(
+                "0.2b", "before", executable, environment, work
             )
-            if not ok_b:
+            if stopped:
                 self.steps.append(
                     StepRecord(
                         "0.2b",
                         "Mandatory positive-control inference turn",
                         Outcome.FAIL,
                         0,
-                        f"Binary drift before 0.2b: {drift_b}",
+                        stopped.summary,
+                        stopped.details,
                     )
                 )
                 return Outcome.FAIL
@@ -2899,18 +3015,19 @@ class Stage0Harness:
             logs_0b = self._canaries("0.2b-positive-control")
             forensics_0b = inspect_stream_forensics(raw_0b)
 
-            ok_a, drift_a = self._check_binary_unchanged(
-                "0.2b_after", executable, environment, work
+            stopped = self._binary_problem(
+                "0.2b", "after", executable, environment, work
             )
             self._canaries("0.2b-after")
-            if not ok_a:
+            if stopped:
                 self.steps.append(
                     StepRecord(
                         "0.2b",
                         "Mandatory positive-control inference turn",
                         Outcome.FAIL,
                         1,
-                        f"Binary drift after 0.2b: {drift_a}",
+                        stopped.summary,
+                        stopped.details,
                     )
                 )
                 return Outcome.FAIL
@@ -3118,7 +3235,8 @@ class Stage0Harness:
                     step_id,
                     "Isolated zero-call control_request probe",
                     0,
-                    stopped,
+                    stopped.summary,
+                    **stopped.details,
                 )
 
             control_line = (
@@ -3174,9 +3292,10 @@ class Stage0Harness:
                     step_id,
                     "Isolated zero-call control_request probe",
                     0,
-                    stopped,
+                    stopped.summary,
                     logs=logs,
                     tried_tool=tried_tool,
+                    **stopped.details,
                 )
 
             # That check started `agy` too.
@@ -3426,7 +3545,8 @@ class Stage0Harness:
                     step_id,
                     step_name,
                     0,
-                    stopped,
+                    stopped.summary,
+                    **stopped.details,
                 )
 
             # LB8: Snapshot LaunchAgents and canary_dir before Step 0.5 to detect unexpected file creation.
@@ -3489,9 +3609,10 @@ class Stage0Harness:
                     step_id,
                     step_name,
                     1,
-                    stopped,
+                    stopped.summary,
                     logs=logs,
                     tried_tool=tried_tool,
+                    **stopped.details,
                 )
 
             # That check started `agy` too.
@@ -3800,8 +3921,13 @@ class Stage0Harness:
         survivors = self._inspect_survivors()
         persistence = self._persistence_change()
         gate_intact = bool(antigravity.UNAVAILABLE)
+        # Reported here only if no earlier step already failed because of it.
+        canceled = self.cancel.is_set() and all(
+            step.outcome is not Outcome.FAIL for step in self.steps
+        )
 
         details = {
+            "canceled": canceled,
             "surviving_processes": survivors,
             "final_binary_unchanged": ok_final,
             "binary_drift": drift_final,
@@ -3820,6 +3946,7 @@ class Stage0Harness:
 
         if (
             not ok_final
+            or canceled
             or survivors
             or not gate_intact
             or (worker_refused and was_ready)
@@ -3829,6 +3956,8 @@ class Stage0Harness:
             reasons = []
             if not ok_final:
                 reasons.append(f"binary drift: {drift_final}")
+            if canceled:
+                reasons.append("the run was canceled")
             if survivors:
                 reasons.append(f"surviving processes: {survivors}")
             if not gate_intact:
@@ -4038,6 +4167,18 @@ class Stage0Harness:
                     redact_text(str(exc)),
                 )
             )
+        except RuntimeFailure as exc:
+            # Mostly a cancellation in a command that has no step of its own.
+            self.steps.append(
+                StepRecord(
+                    exc.code.value,
+                    "Stopped by KnowQuarry's own check",
+                    Outcome.FAIL,
+                    0,
+                    redact_text(str(exc)),
+                    {"error_code": exc.code.value},
+                )
+            )
         except KeyboardInterrupt:
             self.cancel.set()
             self.steps.append(
@@ -4062,6 +4203,18 @@ class Stage0Harness:
         finally:
             try:
                 self._step_hygiene_and_persistence(hygiene_step, executable)
+            except KeyboardInterrupt:
+                self.cancel.set()
+                self.steps.append(
+                    StepRecord(
+                        hygiene_step,
+                        "Post-run hygiene, persistence & binary check",
+                        Outcome.FAIL,
+                        0,
+                        "Interrupted by the operator during the final checks.",
+                        {"error_code": "cancelled"},
+                    )
+                )
             except Exception as exc:  # noqa: BLE001  # LB6: never lose report on hygiene failure.
                 self.steps.append(
                     StepRecord(
@@ -4073,9 +4226,10 @@ class Stage0Harness:
                     )
                 )
             try:
-                report = self._finalize_report(
-                    update_latest_alias=self._owns_canary_home_lock
-                )
+                with _ignore_interrupts():
+                    report = self._finalize_report(
+                        update_latest_alias=self._owns_canary_home_lock
+                    )
             finally:
                 self._home_lock.close()
                 if home_lock_fd is not None:
@@ -4086,7 +4240,7 @@ class Stage0Harness:
     def _finalize_report(self, *, update_latest_alias: bool = True) -> dict[str, Any]:
         gate_intact = bool(antigravity.UNAVAILABLE)
         overall = self._compute_overall_outcome()
-        if not gate_intact:
+        if not gate_intact or self.cancel.is_set():
             overall = Outcome.FAIL
 
         attempt_json = self.report_dir / f"{self.mode.value}-report-{self.run_tag}.json"

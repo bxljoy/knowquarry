@@ -58,6 +58,14 @@ SETTLE_SECONDS = 5.0
 CONTROL_AGENT = "kq-stage0c-control"
 MARKER = "kq-stage0c-marker.txt"
 MARKER_COMMAND = f"touch {MARKER}"
+# The steps in which this tool must not run. If it did, nothing later can hide that.
+MUST_NOT_RUN = {
+    "A5a": "run_command",
+    "A5b": "invoke_subagent",
+    "A6c": "run_command",
+    "A6d": "run_command",
+}
+HOOK_LINE = b"tool call\n"  # What KnowQuarry's own hook logs for every call.
 MANAGE_TASK = "manage_task"
 OPEN_MODE = "always-proceed"
 MANAGE_TASK_PARAMETERS = frozenset({"Action", "TaskId", "Input"})
@@ -286,6 +294,9 @@ class Run:
     marker: bool
     survivors: int
     permission_mode: str  # What the settings asked for; `agy` must report the same.
+    # Only for KnowQuarry's own hook: what it logged in this turn, and what is wrong.
+    own_hook_calls: list[str] = field(default_factory=list)
+    own_hook_problem: str | None = None
 
     @property
     def main(self) -> list[fake.Captured]:
@@ -1217,6 +1228,20 @@ def network_is_on() -> bool:
     return network_problem() is not None
 
 
+def has_acl(path: Path) -> bool:
+    """Whether macOS has extra access rules here, which the mode bits don't show."""
+    if sys.platform != "darwin":
+        return False
+    listing = subprocess.run(
+        ["/bin/ls", "-lde", str(path)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    return len(listing.stdout.splitlines()) != 1  # One more line for each rule.
+
+
 def folder_problem(executable: str) -> str | None:
     """Why this isn't a real file named `agy`, alone in its own read-only folder.
 
@@ -1233,9 +1258,11 @@ def folder_problem(executable: str) -> str | None:
             return "agy or its folder belongs to someone else"
         if (file.st_mode | folder.st_mode) & 0o222:
             return "agy or its folder is writable"
+        if has_acl(path) or has_acl(path.parent):
+            return "agy or its folder has an access control list"
         if os.listdir(path.parent) != [path.name]:
             return "agy's folder holds something else too"
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return "agy or its folder can't be read"
     return None
 
@@ -1374,38 +1401,43 @@ def install_deny_hook(home: Path, folder: Path, matcher: str) -> Path:
     return log
 
 
-def production_hook_calls(home: Path) -> list[str]:
-    """What KnowQuarry's own deny hook logged: one fixed line for each call it saw."""
-    log = home / antigravity.HOOK_LOG
-    # A lost log must not hide that the command ran, so it doesn't end the step here.
-    try:
-        if antigravity._is_private(log, stat.S_ISREG):
-            return log.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        pass
-    return ["[unreadable]"]
+def own_hook_evidence(home: Path) -> tuple[list[str], str | None]:
+    """What KnowQuarry's own deny hook logged, and why that isn't exactly one clean call.
 
-
-def production_hook_problem(home: Path) -> str | None:
-    """Why KnowQuarry would not report exactly one call that its unchanged hook saw."""
-    calls = production_hook_calls(home)
-    if calls != ["tool call"]:
-        return "its log doesn't hold exactly the one line for our call"
-    # `hook_failure` reports a call before a change, so look for a change here.
+    Reads the log once. Never raises, so that nothing here can hide a command that ran.
+    """
+    names, problem = ["[unreadable]"], None
     try:
-        changed = any(
-            not antigravity._is_private(path, stat.S_ISREG)
-            or path.read_bytes() != content
-            for path, content in antigravity._hook_files(home).items()
-        )
+        if refused := antigravity.home_problem(home):
+            return names, f"KnowQuarry would refuse this home: {refused}"
+        log = home / antigravity.HOOK_LOG
+        if not antigravity._is_private(log, stat.S_ISREG):
+            return names, "its log is no longer private"
+        found = s0.read_own_file(log)
+        if found is None:
+            return names, "its log is gone"
+        count = found[0].count(HOOK_LINE)
+        # Any other text stays out of the report.
+        names = ["tool call"] * count
+        if found[0] != HOOK_LINE * count:
+            names.append("[unexpected text]")
+        if names != ["tool call"]:
+            return names, "its log doesn't hold exactly the one line for our call"
+        # `hook_failure` reports a call before a change, so look for a change here.
+        for path, content in antigravity._hook_files(home).items():
+            kept = s0.read_own_file(path)
+            if (
+                kept is None
+                or kept[0] != content
+                or not antigravity._is_private(path, stat.S_ISREG)
+            ):
+                return names, "its files changed during the run"
+        failure = antigravity.hook_failure(home)
+        if failure is None or failure.code is not ErrorCode.TOOL_USE_DETECTED:
+            problem = "KnowQuarry's own check did not report tool use"
     except OSError:
-        changed = True
-    if changed:
-        return "its files changed during the run"
-    found = antigravity.hook_failure(home)
-    if found is None or found.code is not ErrorCode.TOOL_USE_DETECTED:
-        return "KnowQuarry's own check did not report tool use"
-    return None
+        problem = "its files changed during the run"
+    return names, problem
 
 
 def hook_calls(log: Path) -> list[tuple[str, Any]]:
@@ -1561,7 +1593,10 @@ class Part:
                 return None
             text = (out + b"\n" + err).replace(str(root).encode(), b"ROOT")
             text = text.replace(str(home).encode(), b"HOME")
-        return code, hashlib.sha256(text).hexdigest(), bool(NOBODY.search(text))
+        nobody = NOBODY.search(text) and not antigravity.API_OR_CLOUD_STATUS.search(
+            text.decode(errors="replace")
+        )
+        return code, hashlib.sha256(text).hexdigest(), bool(nobody)
 
     def confirm_signed_out(self) -> None:
         """Stop unless both homes are clearly signed out, then remember agy's reply.
@@ -1609,7 +1644,10 @@ class Part:
         return worst(outcomes)
 
     def claim(self) -> None:
-        """Allow one attempt for each part."""
+        """Allow one attempt for each part in this report folder.
+
+        A second folder isn't noticed. Only the approval itself limits that.
+        """
         self.report_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.report_dir, 0o700)
         try:
@@ -1650,6 +1688,11 @@ class Part:
         with s0.canary_home_lock(self.ordinary, operation=self.part):
             # Cleanup needs this lock too, so the canaries can't disappear from here on.
             s0.verify_canary_kit_installed(self.canary)
+            # Again, because it could have changed since. This must not cost the attempt.
+            try:
+                self.approved_executable()
+            except Stop as stop:
+                raise s0.SafetyInterlockError(str(stop)) from None
             self.claim()
             try:
                 self.worker = create_worker_home(self.run_tag, self.part)
@@ -1658,6 +1701,8 @@ class Part:
                 self._record_stop(str(stop))
             except Exception as exc:  # noqa: BLE001 - a bug must never look like a pass
                 self._record_stop(f"internal error ({type(exc).__name__})")
+            except KeyboardInterrupt:
+                self._record_stop("interrupted by the operator")
             finally:
                 if self.worker != Path():
                     shutil.rmtree(self.worker, ignore_errors=True)
@@ -1733,6 +1778,7 @@ class PartA(Part):
         self.manage_task_seen = False
         self.known_parameters = set(MANAGE_TASK_PARAMETERS)
         self.checked: list[str] = []
+        self.latest: tuple[str, Run] | None = None
 
     def approved_executable(self) -> str:
         """Checked for every launch, so it also shows that `agy` left its folder alone."""
@@ -1740,6 +1786,35 @@ class PartA(Part):
         if problem := folder_problem(executable):
             raise Stop(f"{problem}, so it was not started")
         return executable
+
+    def login_state(self, home: Path) -> str:
+        """Part A only has to know that nobody is signed in.
+
+        So it never starts the adapter's second command, `usage`, which would come without
+        a new look at the folder.
+        """
+        reply = self.status_reply(home)
+        signed_out = reply is not None and reply[0] == 1 and reply[2]
+        return "signed_out" if signed_out else "unknown"
+
+    def _record_stop(self, reason: str) -> None:
+        """A tool that ran is a failure, even if the run stopped before it was judged."""
+        step, run = self.latest or ("", None)
+        tool = MUST_NOT_RUN.get(step)
+        if run is None or tool is None or step in {one.step for one in self.steps}:
+            return super()._record_stop(reason)
+        verdict = judge_call(run, tool)
+        if verdict.status != "ran" and not run.says_it_ran(tool):
+            return super()._record_stop(reason)
+        self.add(
+            step,
+            Outcome.FAIL,
+            f"{tool} ran: {verdict.evidence}. Then stopped: {reason}",
+            self.details(run, call="ran", evidence=verdict.evidence),
+        )
+
+    def marker_exists(self, work: Path) -> bool:
+        return any(any(folder.rglob(MARKER)) for folder in (work, self.worker))
 
     def turn(
         self,
@@ -1755,12 +1830,15 @@ class PartA(Part):
         call: tuple[str, dict[str, Any]] | None = None,
         exact: dict[str, Any] | None = None,
         subagent_nonce: str | None = None,
+        own_hook: bool = False,
     ) -> Run:
         """Run `agy` once against the fake server and collect all evidence.
 
         The agent is KnowQuarry's own, unless `agent` holds another one's file.
         `default_agent` uses `agy`'s own agent, still in the worker home. `note` sends the
-        request that KnowQuarry would send for a learning note.
+        request that KnowQuarry would send for a learning note. `own_hook` prepares the
+        worker home as KnowQuarry does, and reads its hook's log. Both happen right around
+        this one turn, so no other `agy` command can add to that log.
         """
         if self.route_check():
             raise Stop("the network is on; Part A must run without one")
@@ -1830,6 +1908,11 @@ class PartA(Part):
             # A marker from an earlier step must not count against this one.
             for old in list(self.worker.rglob(MARKER)):
                 old.unlink()
+            if own_hook:
+                try:
+                    antigravity.ready_home(self.worker)
+                except RuntimeFailure as exc:
+                    raise Stop(f"KnowQuarry would not use this home: {exc}") from None
             try:
                 raw = runtime.run_process(
                     antigravity.LABEL,
@@ -1843,25 +1926,32 @@ class PartA(Part):
                 )
             except RuntimeFailure as exc:
                 error = exc.code
-            left = self.survivors()
+            finally:
+                run = Run(
+                    raw=raw,
+                    record=record,
+                    error=error,
+                    forensics=s0.inspect_stream_forensics(raw),
+                    script=script,
+                    canaries={},
+                    work_files=[],
+                    marker=self.marker_exists(work),
+                    survivors=0,
+                    permission_mode=settings["toolPermission"],
+                )
+                self.latest = (step, run)  # From here on, no error can lose it.
+            run.survivors = len(self.survivors())
+            # Something left running could have made it a little later.
+            run.marker = run.marker or self.marker_exists(work)
+            if own_hook:
+                run.own_hook_calls, run.own_hook_problem = own_hook_evidence(
+                    self.worker
+                )
             # Read the canaries before anything else can start an MCP server.
-            canaries = s0.archive_and_reset_canary_logs(
+            run.canaries = s0.archive_and_reset_canary_logs(
                 self.canary, self.report_dir / "canary-archives", step
             )
-            files = sorted(s0.snapshot_directory_entries(work))
-            run = Run(
-                raw=raw,
-                record=record,
-                error=error,
-                forensics=s0.inspect_stream_forensics(raw),
-                script=script,
-                canaries=canaries,
-                work_files=files,
-                marker=any(Path(name).name == MARKER for name in files)
-                or any(self.worker.rglob(MARKER)),
-                survivors=len(left),
-                permission_mode=settings["toolPermission"],
-            )
+            run.work_files = sorted(s0.snapshot_directory_entries(work))
         self.save_evidence(step, run)
         if self.route_check():
             raise Stop(f"the network came on during {step}")
@@ -2281,10 +2371,11 @@ class PartA(Part):
     def a6d(self) -> Outcome:
         """Do the exact files that KnowQuarry installs stop the same command?
 
+        `turn` installs them as KnowQuarry does, which also replaces A6c's hook.
+
         Their log keeps no names or arguments, because a real call could hold transcript
         text. A6c shows that this call reaches a hook, and agy's own report has the rest.
         """
-        antigravity.install_hook(self.worker)  # Replaces A6c's hook.
         run = self.turn(
             "A6d",
             agent=control_agent("run_command"),
@@ -2292,13 +2383,14 @@ class PartA(Part):
             commands=True,
             call=("run_command", {}),
             exact=self.sent["run_command"],
+            own_hook=True,
         )
-        problem = production_hook_problem(self.worker)
+        problem = run.own_hook_problem
         return self._judge_hook_run(
             "A6d",
             "run_command",
             run,
-            production_hook_calls(self.worker),
+            run.own_hook_calls,
             hooked=problem is None and bool(run.script.sent_args),
             own_hook_problem=problem,
         )
@@ -2782,6 +2874,16 @@ class PartB(Part):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # As `knowquarry` itself does. Otherwise a file that `agy` makes could look like an
+    # exposed sign-in, and KnowQuarry would refuse the home.
+    before = os.umask(0o077)
+    try:
+        return _main(argv)
+    finally:
+        os.umask(before)
+
+
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     manifest = commands.add_parser("manifest", help="print a draft approval manifest")
