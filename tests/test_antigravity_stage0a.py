@@ -1750,3 +1750,23 @@ def test_behavioral_five_start_limit_closed_stdin_home_check_cancel_timeout_and_
     assert rc_home == 2
     assert len(fake.calls) == calls_before
     assert (report_dir / "bad-home" / "stage0a-report.json").is_file()
+
+
+@pytest.mark.parametrize("value", ["", "/some/agy"])
+def test_stage0a_refuses_while_the_switch_is_set(
+    stage0a_env, tmp_path: Path, monkeypatch, value
+):
+    """Even where the engine stays off anyway, such as on Linux."""
+    _, fake, manifest, _, report_dir = stage0a_env
+    monkeypatch.setenv(antigravity.SWITCH, value)
+    assert antigravity.UNAVAILABLE
+    report = S0A.Stage0ARunner(
+        manifest=manifest,
+        approval_ledger=tmp_path / "ledger-switch.json",
+        report_dir=report_dir / "switch",
+        allow_test_home=True,
+        verify_git_clean=False,
+        process_inspector=_no_process_survivors,
+    ).run()
+    assert report["outcome"] == "INCOMPLETE" and fake.calls == []
+    assert f"{antigravity.SWITCH} is set" in json.dumps(report)

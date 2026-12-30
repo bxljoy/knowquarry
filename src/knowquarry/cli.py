@@ -28,7 +28,7 @@ def doctor(root, args):
         "paid_calls": "explicit_opt_in",
         "optional_on_path": {
             cmd: shutil.which(cmd) is not None
-            for cmd in ("agy", "claude", "codex", "uv", "node", "yt-dlp")
+            for cmd in ("claude", "codex", "uv", "node", "yt-dlp")
         },
         "analysis_engines": {
             key: asdict(engines.detect(key))

@@ -474,9 +474,9 @@ def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
             {"installed": False},
             False,
             (
-                "isn't installed",
-                "https://antigravity.google/docs/install/?tab=cli",
-                "knowquarry setup",
+                "can't use this `agy` file",
+                antigravity.SWITCH,
+                "docs/ANTIGRAVITY_ADAPTER.md",
             ),
         ),
         (
@@ -827,7 +827,7 @@ def test_setup_explicit_agy_login_sign_in_flow(tmp_path, monkeypatch):
     assert adapter.analyze_calls == [] and adapter.ask_calls == []
 
 
-def test_setup_unready_antigravity_shows_install_link_and_blocks_saving(
+def test_setup_without_the_tested_agy_explains_it_and_blocks_saving(
     tmp_path, monkeypatch
 ):
     unlock_antigravity(
@@ -855,19 +855,18 @@ def test_setup_unready_antigravity_shows_install_link_and_blocks_saving(
         await fill(tmp_path)(app, pilot)
         assert pressed(app) == engines.NONE
         status = text(app, "#engine-status")
-        assert "https://antigravity.google/docs/install/?tab=cli" in status
+        assert "Put the tested file at the path in" in status
+        assert "antigravity.google" not in status  # It serves another version.
         app.screen.query_one("#engine-antigravity", RadioButton).value = True
         await pilot.pause()
         assert not app.screen.query_one("#sign-in").display
-        assert "https://antigravity.google/docs/install/?tab=cli" in text(
-            app, "#engine-status"
-        )
+        assert "Put the tested file at the path in" in text(app, "#engine-status")
         await next_step(app, pilot)
         await settled(app, pilot)
         assert app.screen.query_one("#steps").current == "model"
         await next_step(app, pilot)
         assert app.screen.query_one("#steps").current == "model"
-        assert "isn't installed" in text(app, "#error")
+        assert "can't use this `agy` file" in text(app, "#error")
 
     asyncio.run(drive(KnowQuarryApp("setup", config_path=location, probes=fake), steps))
     assert not location.exists() and calls == []

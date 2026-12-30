@@ -7,8 +7,9 @@ never routes API keys, Google Cloud / ADC / Vertex, or Enterprise billing, and n
 retries failed model calls or switches providers automatically.
 
 Important safety and honesty boundaries (ADR 0009):
-- `UNAVAILABLE` remains non-empty (fail-closed) until XIA-112 safety validation passes
-  and the maintainer explicitly authorizes clearing it.
+- The engine is off (`UNAVAILABLE`) unless the maintainer names the tested `agy` file in
+  `KNOWQUARRY_ANTIGRAVITY_CLI`, on macOS with Apple silicon. Before every start,
+  KnowQuarry checks that file's SHA-256 and that it is alone in a read-only folder.
 - Post-execution `stream-json` tool detection (`ErrorCode.TOOL_USE_DETECTED`) is strictly
   an output-rejection guard and is NOT preventive containment.
 - `num_turns` in `agy` `stream-json` counts user turns only (a multi-step tool loop still
@@ -40,10 +41,10 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import selectors
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -81,12 +82,13 @@ LABEL = "Antigravity"
 # Part of every stored note's identity. Set a new value, such as "antigravity/2",
 # when a change could alter a successful result. See tests/test_identity.py.
 IDENTITY = "antigravity/1"
-# Exact CLI version targeted for Stage 0B verification (XIA-120 / 2026-12-26 amendment).
-# Stage 0A (`stage0a-003`) observed `agy 1.6.4`; Stage 0B has NOT passed yet and
-# UNAVAILABLE remains active until Stage 0B verifies this exact version on real `agy`.
-# Never accept a wildcard range like 1.6.x or prerelease/build suffixes: unverified
-# releases must fail closed until reviewed.
+# The version that passed Stage 0B on 2026-12-29 (`stage0b-004`, XIA-120). Never
+# accept a wildcard range like 1.6.x or prerelease/build suffixes: unverified releases
+# must fail closed until reviewed.
 VERIFIED_VERSIONS: tuple[str, ...] = ("1.6.4",)
+# The exact file that passed: macOS on Apple silicon. Another file needs new Stage 0 runs.
+CLI_SHA256 = "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926"
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 EXACT_VERSION = re.compile(r"^(\d+\.\d+\.\d+)$")
 STATUS_TIMEOUT = 30
 MODELS_TIMEOUT = 30
@@ -535,11 +537,32 @@ _USAGE_PROBLEM_PRIORITY = {
     "unknown": 1,
 }
 
-# Fail-closed gate: MUST stay non-empty in XIA-109 until XIA-112 safety validation passes
-# and the maintainer explicitly authorizes clearing it.
-UNAVAILABLE: str | None = (
-    "Antigravity live dispatch is disabled pending tool-containment and isolation "
-    "validation (ADR 0009)."
+# The maintainer's switch: the full path of the tested `agy` file.
+SWITCH = "KNOWQUARRY_ANTIGRAVITY_CLI"
+
+
+def _read_switch(
+    value: str | None, system: str, machine: str
+) -> tuple[str | None, str]:
+    """Why the engine is off, or None, and the `agy` file to use. Opens no file."""
+    if not value:
+        return "Antigravity live dispatch is disabled by default (ADR 0009).", ""
+    if (system, machine) != ("darwin", "arm64"):
+        where = "macOS with Apple silicon"
+        return f"Antigravity is disabled. It was tested only on {where} (ADR 0009).", ""
+    if not os.path.isabs(value):
+        return (
+            f"Antigravity is disabled. {SWITCH} must hold a full path (ADR 0009).",
+            "",
+        )
+    return None, value
+
+
+# Both are read once, together, when KnowQuarry starts. The gate fails closed.
+UNAVAILABLE: str | None
+CLI: str
+UNAVAILABLE, CLI = _read_switch(
+    os.environ.get(SWITCH), sys.platform, platform.machine()
 )
 
 # Presence may be reported in diagnostics, because KnowQuarry strips all of these.
@@ -693,6 +716,72 @@ def _executable_fingerprint(executable: str) -> tuple[str, str] | None:
         return resolved, hasher.hexdigest()
     except OSError:
         return None
+
+
+def _location_problem(executable: str) -> str:
+    """Why KnowQuarry's own `agy` may not stay where it is, or an empty string.
+
+    Its folder comes first on the PATH that `agy` sees, so nothing else may be in there.
+    """
+    path = Path(executable)
+    try:
+        if os.path.normpath(executable) != executable or path.name != "agy":
+            return "its path isn't a plain full path that ends in `/agy`"
+        if not os.path.lexists(executable):
+            return "there is no such file"
+        if os.path.realpath(executable) != executable:
+            return "it is a link, or there is a link in its path"
+        file, folder = path.lstat(), path.parent.lstat()
+        if not stat.S_ISREG(file.st_mode) or file.st_nlink != 1:
+            return "it isn't a regular file, or it has a second hard link"
+        if any(one.st_uid not in (0, os.getuid()) for one in (file, folder)):
+            return "it or its folder belongs to another user"
+        # `os.access` also sees what an access control list allows this user.
+        if (file.st_mode | folder.st_mode) & 0o222 or any(
+            os.access(one, os.W_OK) for one in (path, path.parent)
+        ):
+            return "it or its folder isn't read-only"
+        if os.listdir(path.parent) != ["agy"]:
+            return "its folder holds something else too"
+    except OSError:
+        return "it or its folder can't be read"
+    return ""
+
+
+def file_problem(executable: str, approved_sha256: str | None = None) -> str:
+    """Why this `agy` file must not be started, or an empty string.
+
+    Without `approved_sha256` it must be the file named in the switch, with the pinned
+    hash. The Stage 0 tests pass the hash approved for their own run, which counts only
+    while the engine is off. So KnowQuarry itself can never use that exception.
+    """
+    if approved_sha256 is None:
+        if UNAVAILABLE or executable != CLI:
+            return f"it isn't the file that {SWITCH} turned on"
+        if problem := _location_problem(executable):
+            return problem
+        expected = CLI_SHA256
+    else:
+        if not UNAVAILABLE:
+            return "a hash approved for a test doesn't count while the engine is on"
+        if not SHA256_HEX.fullmatch(approved_sha256):
+            return "the approved hash isn't a SHA-256"
+        expected = approved_sha256
+    found = _executable_fingerprint(executable)
+    if found is None:
+        return "it can't be read"
+    return "" if found[1] == expected else "its SHA-256 isn't the approved one"
+
+
+def _require_file(executable: str, approved_sha256: str | None = None) -> None:
+    """Call this right before every start of `agy`."""
+    if problem := file_problem(executable, approved_sha256):
+        missing = not os.path.lexists(executable)
+        raise failure(
+            ErrorCode.EXECUTABLE_MISSING if missing else ErrorCode.ENGINE_UNAVAILABLE,
+            f"The `agy` file was not started: {problem}. "
+            "See docs/ANTIGRAVITY_ADAPTER.md.",
+        )
 
 
 class _DuplicateKeyError(ValueError):
@@ -1199,10 +1288,12 @@ def _run_preflight(
     *,
     cancel=None,
     limit: int = 65_536,
+    approved_sha256: str | None = None,
 ) -> tuple[int, bytes, bytes]:
     """Run one bounded non-inference preflight command with cancel and group cleanup."""
     if cancel is not None and cancel.is_set():
         raise failure(ErrorCode.CANCELLED, "Canceled.")
+    _require_file(argv[0], approved_sha256)
     process = subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,
@@ -1246,7 +1337,12 @@ def _run_preflight(
 
 
 def _version_string(
-    executable: str, environment: dict[str, str], cwd: Path, *, cancel=None
+    executable: str,
+    environment: dict[str, str],
+    cwd: Path,
+    *,
+    cancel=None,
+    approved_sha256: str | None = None,
 ) -> str | None:
     try:
         returncode, stdout, _ = _run_preflight(
@@ -1256,6 +1352,7 @@ def _version_string(
             STATUS_TIMEOUT,
             cancel=cancel,
             limit=1024,
+            approved_sha256=approved_sha256,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1272,6 +1369,7 @@ def _model_catalog(
     settings_path: Path,
     *,
     cancel=None,
+    approved_sha256: str | None = None,
 ) -> dict[str, tuple[str, ...]]:
     try:
         returncode, stdout, _ = _run_preflight(
@@ -1287,6 +1385,7 @@ def _model_catalog(
             MODELS_TIMEOUT,
             cancel=cancel,
             limit=65_536,
+            approved_sha256=approved_sha256,
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -1297,10 +1396,9 @@ def _model_catalog(
 
 def model_catalog() -> dict[str, tuple[str, ...]]:
     """Best-effort first-party Gemini catalog from `agy models`, never an inference turn."""
-    executable = shutil.which("agy")
-    if executable is None:
+    if UNAVAILABLE:
         return {}
-    executable = os.path.abspath(executable)
+    executable = CLI
     try:
         with (
             open_home() as home,
@@ -1683,6 +1781,7 @@ def login_state(
     settings_path: Path,
     *,
     cancel=None,
+    approved_sha256: str | None = None,
 ) -> str:
     """Classify Antigravity auth and billing route into one word only.
 
@@ -1699,6 +1798,7 @@ def login_state(
             STATUS_TIMEOUT,
             cancel=cancel,
             limit=8192,
+            approved_sha256=approved_sha256,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
@@ -1731,6 +1831,7 @@ def login_state(
             STATUS_TIMEOUT,
             cancel=cancel,
             limit=65_536,
+            approved_sha256=approved_sha256,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
@@ -1753,11 +1854,22 @@ def detect() -> dict:
         "supported": False,
         "login": "unavailable",
         "unused_key": any(os.environ.get(name) for name in KEYS),
+        "problem": "",
     }
-    executable = shutil.which("agy")
-    if executable is None:
+    if UNAVAILABLE:
         return found
-    executable = os.path.abspath(executable)
+    if problem := file_problem(CLI):
+        return found | {"installed": os.path.lexists(CLI), "problem": problem}
+    try:
+        return found | _detect(CLI)
+    except RuntimeFailure:
+        # The file was checked again before each start, and no longer passed.
+        if problem := file_problem(CLI):
+            return found | {"installed": os.path.lexists(CLI), "problem": problem}
+        raise
+
+
+def _detect(executable: str) -> dict:
     with task_directory("knowquarry-antigravity-") as root:
         work = root / "work"
         try:
@@ -1774,7 +1886,7 @@ def detect() -> dict:
             # Read only the version, in a home that is thrown away.
             environment = environment_for(executable, root, root / "home")
             version = _version_string(executable, environment, work)
-        return found | {
+        return {
             "installed": True,
             "version": version,
             "supported": supported(version),
@@ -1788,17 +1900,12 @@ def sign_in() -> None:
     `agy` talks to the user directly. KnowQuarry sees and records none of it.
     """
     _require_available()
-    executable = shutil.which("agy")
-    if executable is None:
-        raise failure(
-            ErrorCode.EXECUTABLE_MISSING,
-            "Install the official Antigravity CLI (`agy`) on PATH.",
-        )
-    sign_in_with(os.path.abspath(executable))
+    sign_in_with(CLI)
 
 
-def sign_in_with(executable: str) -> None:
-    """`sign_in` without the gate, for the Stage 0B test in its disposable VM."""
+def sign_in_with(executable: str, approved_sha256: str | None = None) -> None:
+    """The sign-in itself. Stage 0B passes its approved hash, as in `file_problem`."""
+    _require_file(executable, approved_sha256)  # Before a home is made for it.
     with (
         open_home(create=True) as home,
         task_directory("knowquarry-antigravity-") as root,
@@ -1807,6 +1914,7 @@ def sign_in_with(executable: str) -> None:
         if sys.platform == "darwin":
             print(KEYCHAIN_HELP)
         sys.stdout.flush()
+        _require_file(executable, approved_sha256)
         subprocess.run(
             [executable, "--no-server", "login"],
             env=environment_for(executable, root, home),
@@ -2480,19 +2588,9 @@ def run_task(
     """The one way KnowQuarry runs Antigravity: isolated, verified, single-turn `agy`."""
     _require_available()
     _check_prompt(prompt, schema_object)
-    executable = shutil.which("agy")
-    if executable is None:
-        raise failure(
-            ErrorCode.EXECUTABLE_MISSING,
-            "Install the official Antigravity CLI (`agy`) on PATH.",
-        )
-    executable = os.path.abspath(executable)
+    executable = CLI
+    _require_file(executable)
     before_binary = _executable_fingerprint(executable)
-    if before_binary is None:
-        raise failure(
-            ErrorCode.EXECUTABLE_MISSING,
-            "Install the official Antigravity CLI (`agy`) on PATH.",
-        )
     stdin_bytes = _stream_input(prompt, payload)
     with (
         open_home(wait=HOME_WAIT, cancel=record.cancel) as home,
@@ -2522,7 +2620,7 @@ def run_task(
         pre_exec_binary = _executable_fingerprint(executable)
         if pre_exec_binary is None or pre_exec_binary != before_binary:
             raise failure(
-                ErrorCode.RUNTIME_OUTDATED,
+                ErrorCode.ENGINE_UNAVAILABLE,
                 "Antigravity CLI executable changed during preflight. Nothing was sent.",
             )
         # The checks above ran `agy` too, so look again right before anything is sent.
@@ -2536,6 +2634,7 @@ def run_task(
                 else "The hook that blocks tools changed"
             )
             raise failure(problem.code, f"{what} during the checks. Nothing was sent.")
+        _require_file(executable)
         try:
             raw = run_process(
                 LABEL,
@@ -2560,12 +2659,19 @@ def run_task(
         # Re-verify both binary fingerprint and reported version after execution to detect
         # silent self-updates between preflight and completion (XIA-120 L3).
         # A changed file is not started again, and the version check could change it too.
-        if (
-            _executable_fingerprint(executable) != before_binary
-            or _version_string(executable, environment, work, cancel=record.cancel)
-            != version_before
-            or _executable_fingerprint(executable) != before_binary
-        ):
+        try:
+            changed = (
+                _executable_fingerprint(executable) != before_binary
+                or _version_string(executable, environment, work, cancel=record.cancel)
+                != version_before
+                or _executable_fingerprint(executable) != before_binary
+            )
+        except RuntimeFailure as exc:
+            if exc.code is ErrorCode.CANCELLED:
+                raise
+            # The file check refused it. Its code would say that nothing was sent.
+            changed = True
+        if changed:
             raise failure(
                 ErrorCode.PROVIDER_ERROR,
                 "Antigravity CLI version or executable changed during execution; result rejected.",

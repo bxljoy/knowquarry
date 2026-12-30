@@ -86,9 +86,9 @@ def fake(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def unlocked(monkeypatch):
-    """Clear the fail-closed UNAVAILABLE gate inside offline adapter execution tests."""
-    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+def unlocked(fake, monkeypatch):
+    """Turn the engine on with the fake `agy` inside offline adapter execution tests."""
+    fake.switch_on(monkeypatch)
 
 
 @pytest.fixture
@@ -323,9 +323,9 @@ def test_single_note_analysis_isolation_telemetry_and_cache_reuse(
     assert SECRET not in (run_dir / "run.json").read_text()
     assert "person@example.com" not in (run_dir / "run.json").read_text()
 
-    # Exact cache hit makes zero subprocess calls even after removing `agy` from PATH.
+    # Exact cache hit makes zero subprocess calls even when `agy` is gone.
     calls_before = len(fake.calls)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(antigravity, "CLI", "/nonexistent/agy")
     again = run_note(root, ids[0])
     assert again == published
     assert len(fake.calls) == calls_before
@@ -708,6 +708,7 @@ def test_missing_and_unsupported_cli_versions_fail_closed_with_zero_model_calls(
     assert antigravity.supported("2.0.0") is False
     assert antigravity.supported("99.0.0") is False
 
+    fake.unlock()
     fake.path.unlink()
     detected = antigravity.detect()
     assert detected["installed"] is False and detected["login"] == "unavailable"
@@ -871,7 +872,7 @@ def test_auth_and_billing_ambiguity_fails_closed_before_dispatch(
     assert fake.sent == []
 
 
-def test_detect_reports_unused_key_and_strips_it(fake, monkeypatch):
+def test_detect_reports_unused_key_and_strips_it(fake, unlocked, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     detected = antigravity.detect()
     assert detected["installed"] is True
@@ -886,7 +887,7 @@ def test_detect_reports_unused_key_and_strips_it(fake, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_model_catalog_parsing_and_recommendation(fake):
+def test_model_catalog_parsing_and_recommendation(fake, unlocked):
     catalog = antigravity.model_catalog()
     assert catalog == {
         "gemini-4-neon": ("low", "medium", "high", "xhigh"),
@@ -1452,7 +1453,7 @@ def test_behavioral_settings_and_analysis_gate_mutation_guards(
     assert fake.calls == []
 
     # Guard 3: Every isolation field in transient_settings reaches agy as specified.
-    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    fake.switch_on(monkeypatch)
     published = run_note(root, ids[0])
     sent_settings = fake.sent[-1]["settings"]
     assert sent_settings["modelProvider"] == ""
@@ -1698,7 +1699,7 @@ def test_xia120_l3_executable_change_during_preflight_blocks_dispatch(
     fake.set(mutate_self_on_models=True)
     with pytest.raises(Failure) as caught:
         run_note(root, ids[0])
-    assert caught.value.code == ErrorCode.RUNTIME_OUTDATED
+    assert caught.value.code == ErrorCode.ENGINE_UNAVAILABLE
     assert fake.sent == []
     assert not (root / "analyses").exists()
 

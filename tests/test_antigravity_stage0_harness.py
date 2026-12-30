@@ -2499,7 +2499,7 @@ def _stage0b(approval, report_dir, canary_cfg, budget_file):
 def test_sign_in_worker_starts_only_the_approved_agy(stage0_env, monkeypatch, capsys):
     _, fake, *_ = stage0_env
     started = []
-    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    monkeypatch.setattr(antigravity, "sign_in_with", lambda *a: started.append(a))
     digest = S0.sha256_file(fake.path)
     assert S0.sign_in_worker(digest, False, allow_test_home=True) == 1
     assert S0.sign_in_worker("0" * 64, True, allow_test_home=True) == 1
@@ -2508,7 +2508,7 @@ def test_sign_in_worker_starts_only_the_approved_agy(stage0_env, monkeypatch, ca
     assert started == [] and "Refusing to sign in" in capsys.readouterr().err
     monkeypatch.setattr(antigravity, "UNAVAILABLE", "off")
     assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
-    assert started == [os.path.realpath(fake.path)]
+    assert started == [(os.path.realpath(fake.path), digest)]
 
 
 def test_sign_in_worker_command_needs_the_confirmation(stage0_env):
@@ -2541,7 +2541,7 @@ def test_stage0b_commands_accept_a_home_that_agy_signed_in_to(stage0_env, monkey
     """After `agy login`, real 1.6.4 has left an empty plugins folder there."""
     home, fake, *_ = stage0_env
     started = []
-    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    monkeypatch.setattr(antigravity, "sign_in_with", lambda *a: started.append(a))
     fresh = home.parent / "fresh-home"
     plugins = fresh / ".gemini" / "config" / "plugins"
     plugins.mkdir(parents=True)
@@ -2613,10 +2613,10 @@ def test_sign_in_worker_starts_the_file_that_it_checked(stage0_env, monkeypatch)
     (folder / "agy").symlink_to(fake.path)
     monkeypatch.setenv("PATH", str(folder))
     started = []
-    monkeypatch.setattr(antigravity, "sign_in_with", started.append)
+    monkeypatch.setattr(antigravity, "sign_in_with", lambda *a: started.append(a))
     digest = S0.sha256_file(fake.path)
     assert S0.sign_in_worker(digest, True, allow_test_home=True) == 0
-    assert started == [os.path.realpath(fake.path)]
+    assert started == [(os.path.realpath(fake.path), digest)]
 
 
 PROBLEMS = {
@@ -3806,3 +3806,41 @@ def test_cleanup_only_deletes_a_marker_right_in_the_canary_folder(stage0_env, wh
     with pytest.raises(S0.SafetyInterlockError, match="write_marker_file"):
         S0.cleanup_canaries(canary_cfg.canary_dir, home_dir=home)
     assert victim.read_text() == "keep"
+
+
+# The maintainer's switch, and the adapter's own check of the approved file
+
+
+@pytest.mark.parametrize("value", ["", "/some/agy"])
+def test_stage0b_refuses_while_the_switch_is_set(stage0_env, monkeypatch, value):
+    """Even where the engine stays off anyway, such as on Linux."""
+    _, fake, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    monkeypatch.setenv(antigravity.SWITCH, value)
+    assert antigravity.UNAVAILABLE
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert report["overall_outcome"] != "PASS"
+    assert f"{antigravity.SWITCH} is set" in json.dumps(report)
+    digest = S0.sha256_file(fake.path)
+    assert S0.sign_in_worker(digest, True, allow_test_home=True) == 1
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("number", range(1, 25))  # Each check of a complete run.
+def test_a_file_that_the_adapter_refuses_is_reported_clearly(
+    stage0_env, monkeypatch, number
+):
+    _, _, canary_cfg, report_dir, budget_file, _, approval = stage0_env
+    real, checks = antigravity.file_problem, []
+
+    def problem(executable, approved_sha256=None):
+        checks.append(approved_sha256)
+        refused = len(checks) >= number
+        return "it was swapped" if refused else real(executable, approved_sha256)
+
+    monkeypatch.setattr(antigravity, "file_problem", problem)
+    report = _stage0b(approval, report_dir, canary_cfg, budget_file).run()
+    assert set(checks) == {approval.expected_binary_sha256}
+    assert len(checks) >= number
+    assert report["overall_outcome"] != "PASS"
+    assert "it was swapped" in json.dumps(report)
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]

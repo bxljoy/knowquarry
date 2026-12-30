@@ -32,7 +32,7 @@ def fake(tmp_path, monkeypatch):
     agy = FakeAgy(tmp_path / "agy-bin")
     agy.set(answer={"answer": "A ranking function."})
     monkeypatch.setenv("PATH", on_path(agy))
-    monkeypatch.setattr(antigravity, "UNAVAILABLE", None)
+    agy.switch_on(monkeypatch)
     monkeypatch.setattr(antigravity, "HOME_WAIT", 0)
     return agy
 
@@ -248,6 +248,8 @@ def test_a_pipe_in_place_of_a_rules_file_blocks_the_run(fake):
 
 def test_a_home_of_another_user_blocks_the_run(fake, monkeypatch):
     monkeypatch.setattr(antigravity.os, "getuid", lambda: os.stat(fake.home).st_uid + 1)
+    # The same user owns the fake `agy`, which has its own check.
+    monkeypatch.setattr(antigravity, "_location_problem", lambda executable: "")
     refused(ErrorCode.AUTH_MISMATCH, "only you can open")
 
 
@@ -563,7 +565,7 @@ def test_the_gate_blocks_the_sign_in_too(fake, monkeypatch):
 
 
 def test_sign_in_without_agy(fake, monkeypatch):
-    monkeypatch.setenv("PATH", "/nonexistent")
+    monkeypatch.setattr(antigravity, "CLI", "/nonexistent/agy")
     with pytest.raises(RuntimeFailure) as caught:
         antigravity.sign_in()
     assert caught.value.code is ErrorCode.EXECUTABLE_MISSING
@@ -839,8 +841,10 @@ def test_an_agy_that_changes_at_the_end_is_noticed_and_not_started(
     checks = []
 
     def change():
+        fake.unlock()
         with fake.path.open("a") as stream:
             stream.write("\n# changed\n")
+        fake.lock()
 
     def run(*args, **kwargs):
         answer = real_run(*args, **kwargs)

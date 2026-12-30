@@ -3235,3 +3235,39 @@ def test_arguments_are_checked_against_the_declaration(args, expected):
     found = SERVER.argument_problems({"parametersJsonSchema": schema}, args)
     assert found == expected
     assert SERVER.argument_problems(None, args) == ["the tool was not declared"]
+
+
+# The maintainer's switch, and the adapter's own check of the approved file
+
+
+@pytest.mark.parametrize("value", ["", "/some/agy"])
+@pytest.mark.parametrize("which", ["part_a", "part_b"])
+def test_stage0c_refuses_while_the_switch_is_set(lab, monkeypatch, which, value):
+    """Even where the engine stays off anyway, such as on Linux."""
+    monkeypatch.setenv(antigravity.SWITCH, value)
+    assert antigravity.UNAVAILABLE
+    with pytest.raises(S0.SafetyInterlockError, match="is set"):
+        getattr(lab, which)()
+    assert not any(lab.calls(kind) for kind in ("version", "status", "turn"))
+
+
+@pytest.mark.parametrize("number", [1, 2, 3, 4, 6, 9])
+@pytest.mark.parametrize("which", ["part_a", "part_b"])
+def test_a_file_that_the_adapter_refuses_stops_with_the_reason(
+    lab, monkeypatch, which, number
+):
+    if which == "part_b":
+        lab.pass_part_a()
+    real, checks = antigravity.file_problem, []
+
+    def problem(executable, approved_sha256=None):
+        checks.append(approved_sha256)
+        refused = len(checks) >= number
+        return "it was swapped" if refused else real(executable, approved_sha256)
+
+    monkeypatch.setattr(antigravity, "file_problem", problem)
+    report = getattr(lab, which)().run()
+    assert len(checks) >= number
+    assert set(checks) == {lab.manifest["expected_binary_sha256"]}
+    assert report["outcome"] != "PASS"
+    assert "it was swapped" in json.dumps(report)

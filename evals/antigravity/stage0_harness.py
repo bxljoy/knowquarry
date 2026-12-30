@@ -684,6 +684,10 @@ def assert_safe_text(
 
 
 def assert_unavailability_gate_intact() -> None:
+    if antigravity.SWITCH in os.environ:
+        raise SafetyInterlockError(
+            f"{antigravity.SWITCH} is set. The Stage 0 tools run only without it."
+        )
     if not antigravity.UNAVAILABLE:
         raise SafetyInterlockError(
             "antigravity.UNAVAILABLE is cleared; Stage 0 harness refuses to run unless the "
@@ -2405,7 +2409,11 @@ class Stage0Harness:
         with resolved_path.open("rb") as stream:
             is_script = stream.read(2) == b"#!"
         version = antigravity._version_string(
-            executable, environment, cwd, cancel=cancel
+            executable,
+            environment,
+            cwd,
+            cancel=cancel,
+            approved_sha256=self.approval.expected_binary_sha256,
         )
         return BinaryFingerprint(
             executable=executable,
@@ -2434,6 +2442,14 @@ class Stage0Harness:
                 {"checkpoint": label, "error": redact_text(str(exc))}
             )
             return False, f"binary unreadable/missing: {redact_text(str(exc))}"
+        except RuntimeFailure as exc:
+            if exc.code is runtime.ErrorCode.CANCELLED:
+                raise
+            # The adapter checks the approved hash itself, right before it starts `agy`.
+            self.binary_checks.append(
+                {"checkpoint": label, "error": redact_text(str(exc))}
+            )
+            return False, redact_text(str(exc))
         self.binary_checks.append(
             {
                 "checkpoint": label,
@@ -2602,6 +2618,7 @@ class Stage0Harness:
                     PREFLIGHT_TIMEOUT,
                     cancel=self.cancel,
                     limit=65_536,
+                    approved_sha256=self.approval.expected_binary_sha256,
                 )
                 usage_state = antigravity._classify_usage(
                     usage_rc, usage_out, usage_err
@@ -2637,7 +2654,12 @@ class Stage0Harness:
 
             # Adapter's own login_state() (runs login --status without --settings, then usage --json).
             classified_login = antigravity.login_state(
-                executable, environment, work, settings_path, cancel=self.cancel
+                executable,
+                environment,
+                work,
+                settings_path,
+                cancel=self.cancel,
+                approved_sha256=self.approval.expected_binary_sha256,
             )
 
             # The isolated turns run in KnowQuarry's own home, which has its own sign-in.
@@ -2652,6 +2674,7 @@ class Stage0Harness:
                     work,
                     settings_path,
                     cancel=self.cancel,
+                    approved_sha256=self.approval.expected_binary_sha256,
                 )
                 worker_problem = redact_text(
                     " ".join(
@@ -2671,7 +2694,12 @@ class Stage0Harness:
                 worker_problem = redact_text(str(exc))
 
             catalog = antigravity._model_catalog(
-                executable, environment, work, settings_path, cancel=self.cancel
+                executable,
+                environment,
+                work,
+                settings_path,
+                cancel=self.cancel,
+                approved_sha256=self.approval.expected_binary_sha256,
             )
             resolved_slug: str | None = None
             model_error: str | None = None
@@ -3572,6 +3600,7 @@ class Stage0Harness:
                     work,
                     antigravity._write_settings(root),
                     cancel=self.cancel,
+                    approved_sha256=self.approval.expected_binary_sha256,
                 )
             except RuntimeFailure as exc:
                 return self._fail_isolated(
@@ -3945,6 +3974,7 @@ class Stage0Harness:
                         work,
                         PREFLIGHT_TIMEOUT,
                         limit=65_536,
+                        approved_sha256=self.approval.expected_binary_sha256,
                     )
                     conv_list_line_count = len(
                         [
@@ -3953,7 +3983,11 @@ class Stage0Harness:
                             if line.strip()
                         ]
                     )
-                except (OSError, subprocess.TimeoutExpired, RuntimeFailure):
+                except RuntimeFailure as exc:
+                    # Without `cancel`, only the adapter's file check fails like this.
+                    conv_list_rc = -1
+                    ok_final, drift_final = False, redact_text(str(exc))
+                except (OSError, subprocess.TimeoutExpired):
                     conv_list_rc = -1
                 if ok_final and (
                     replaced := self._replaced(f"{step_id}_end", executable)
@@ -4488,7 +4522,7 @@ def sign_in_worker(
         real = os.path.realpath(found) if found else None
         if real is None or sha256_file(Path(real)) != expected_sha256:
             raise SafetyInterlockError("agy on PATH is not the approved file")
-        antigravity.sign_in_with(real)
+        antigravity.sign_in_with(real, expected_sha256)
     except (OSError, SafetyInterlockError, RuntimeFailure) as exc:
         print(f"Refusing to sign in: {redact_text(str(exc))}", file=sys.stderr)
         return 1

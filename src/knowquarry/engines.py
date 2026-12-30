@@ -266,20 +266,21 @@ def _claude(facts):
 
 
 def _antigravity(facts):
-    if not facts.get("installed"):
+    # Never suggest Google's installer or an update: both bring a file that wasn't tested.
+    if not facts.get("installed") or facts.get("problem"):
+        reason = facts.get("problem") or "it wasn't found"
         return Readiness(
             False,
-            "Antigravity CLI isn't installed.",
-            "Install the official Antigravity CLI "
-            "(https://antigravity.google/docs/install/?tab=cli), then sign in through "
-            "`knowquarry setup`.",
+            f"KnowQuarry can't use this `agy` file: {reason}.",
+            f"Put the tested file at the path in {antigravity.SWITCH}. "
+            "See docs/ANTIGRAVITY_ADAPTER.md.",
         )
     if not facts.get("supported"):
         verified = ", ".join(antigravity.VERIFIED_VERSIONS) or "none"
         return Readiness(
             False,
             "Antigravity CLI version isn't on the verified list, or couldn't be read.",
-            f"Install a verified Antigravity CLI version ({verified}; ADR 0009).",
+            f"Check again. The tested file is version {verified} (ADR 0009).",
         )
     unknown = Readiness(
         False,
