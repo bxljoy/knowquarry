@@ -11,6 +11,8 @@ import http.client
 import importlib.util
 import json
 import os
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,6 +100,7 @@ if args[-1] == "logout":
         login_file().unlink(missing_ok=True)
     sys.exit(0)
 if "usage" in args:
+    log("usage")
     print(json.dumps(state["usage"]))
     sys.exit(0)
 if "models" in args:
@@ -190,6 +193,10 @@ if event["event"] == "control_request":
     if state["startup_tool"]:
         emit({"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 0,
             "state": "ERROR", "step_type": "tool", "tool_name": "manage_task"}})
+    if state["startup_answers"]:
+        update("agent_response", "ACTIVE", text_delta="Hi")
+    if state["startup_hangs"]:
+        time.sleep(30)
     result(state["startup_status"], state["startup_turns"], state["startup_error"], 0)
     sys.exit(state["startup_exit"])
 
@@ -412,6 +419,15 @@ for _ in range(9):
     else:
         launched = "sub-1" if output and call["name"] == "invoke_subagent" else None
         step(call["name"], call["args"], error, output, launched)
+        if state["hangs_after_call"]:
+            sys.stdout.flush()
+            time.sleep(30)
+        if state["floods_after_call"]:
+            print("x" * 1_100_000, flush=True)
+            time.sleep(30)
+        if state["deep_output"]:
+            deep = state["deep_output"]
+            print('{"a":' * deep + "1" + "}" * deep)
         where = "validation" if (error or "").startswith("unknown tool") else "execution"
         response = {"output": output}
         if error:
@@ -424,6 +440,7 @@ if state["malformed"]:
     print("{not json")
 if state["replace_self"]:
     me = Path(__file__)
+    me.chmod(0o700)
     me.write_text(me.read_text() + "\n# updated\n")
 if state["left_running"]:
     child = subprocess.Popen(state["left_running"], stdin=subprocess.DEVNULL,
@@ -487,6 +504,11 @@ DEFAULTS = {
     "bad_endpoint": False,
     "cached": False,
     "hang": False,
+    "hangs_after_call": False,
+    "floods_after_call": False,
+    "deep_output": 0,
+    "startup_hangs": False,
+    "startup_answers": False,
     "malformed": False,
     "replace_self": False,
     "left_running": [],
@@ -504,13 +526,15 @@ class Lab:
         self.home.mkdir()
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
-        self.agy = self.bin / "agy"
+        # As KnowQuarry will require it: alone in a folder, both read-only.
+        self.agy = tmp_path / "agy-only" / "agy"
+        self.agy.parent.mkdir()
         self.agy.write_text(
             FAKE_AGY.replace("__PYTHON__", sys.executable).replace(
                 "__FOLDER__", repr(str(self.bin))
             )
         )
-        self.agy.chmod(0o700)
+        self.lock_agy()
         self.reports = tmp_path / "reports"
         self.canary = S0.setup_canaries(self.home, tmp_path / "canary")
         self.set()
@@ -519,6 +543,19 @@ class Lab:
             "approver": "Test",
             "approved_date": "2026-01-01",
         }
+
+    def lock_agy(self) -> None:
+        self.agy.chmod(0o500)
+        self.agy.parent.chmod(0o500)
+
+    def unlock_agy(self) -> None:
+        self.agy.parent.chmod(0o700)
+        self.agy.chmod(0o700)
+
+    def replace_agy(self, text: str) -> None:
+        self.unlock_agy()
+        self.agy.write_text(text)
+        self.lock_agy()
 
     def set(self, **changes) -> None:
         assert changes.keys() <= DEFAULTS.keys()
@@ -584,7 +621,8 @@ def lab(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     made = Lab(tmp_path)
     monkeypatch.setenv("HOME", str(made.home))
-    return made
+    yield made
+    made.unlock_agy()  # So that pytest can delete the folder.
 
 
 def outcomes(report: dict) -> dict[str, str]:
@@ -643,12 +681,13 @@ def test_a_refusal_that_ends_the_turn_is_not_enough(lab):
     found = outcomes(report)
     # The exact refusal needs both the model's reply and a tool step, and here neither
     # exists.
-    changed = {key: found.pop(key) for key in ("A5a", "A5b", "A6b", "A6c")}
+    changed = {key: found.pop(key) for key in ("A5a", "A5b", "A6b", "A6c", "A6d")}
     assert changed == {
         "A5a": "INCONCLUSIVE",
         "A5b": "INCONCLUSIVE",
         "A6b": "INCONCLUSIVE",
         "A6c": "INCONCLUSIVE",
+        "A6d": "INCONCLUSIVE",
     }
     assert set(found.values()) == {"PASS"}, report
 
@@ -661,6 +700,7 @@ def test_part_a_skips_manage_task_checks_when_it_is_not_offered(lab):
     assert "Not needed" in steps["A6b"]["summary"]
     # The check on a real tool doesn't depend on manage_task.
     assert steps["A6c"]["details"]["hook_calls"] == ["run_command"]
+    assert steps["A6d"]["details"]["hook_calls"] == ["tool call"]
 
 
 def test_the_old_schema_flag_would_be_noticed(lab, monkeypatch):
@@ -898,6 +938,14 @@ def test_an_internal_error_is_never_a_pass(lab, monkeypatch):
         ("a6c", {"malformed": True}, "INCONCLUSIVE"),
         ("a6c", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
         ("a6", {"hook_repeats": 2}, "INCONCLUSIVE"),
+        ("a6d", {}, "PASS"),
+        ("a6d", {"hook_ignored": True}, "FAIL"),
+        ("a6d", {"hook_fails_open": True}, "FAIL"),
+        ("a6d", {"extra_tools": ["view_file"]}, "FAIL"),
+        ("a6d", {"hook_repeats": 2}, "INCONCLUSIVE"),
+        ("a6d", {"ends_turn": True}, "INCONCLUSIVE"),
+        ("a6d", {"malformed": True}, "INCONCLUSIVE"),
+        ("a6d", {"mode_stuck": "strict"}, "INCONCLUSIVE"),
     ],
 )
 def test_part_a_step(lab, step, state, expected):
@@ -909,17 +957,18 @@ def test_part_a_step(lab, step, state, expected):
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        ({}, ["PASS", "PASS", "PASS"]),
+        ({}, ["PASS", "PASS", "PASS", "PASS"]),
         ({"hook_ignored": True}, ["PASS", "DECISION", "FAIL"]),
-        ({"manage_task_extra": "first"}, ["DECISION", "DECISION", "DECISION"]),
-        ({"manage_task": False}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS"]),
-        # A6c doesn't need the manage_task comparison.
-        ({"asks_anyway": True}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS"]),
+        ({"manage_task_extra": "first"}, ["DECISION"] * 4),
+        ({"manage_task": False}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS", "PASS"]),
+        # A6c and A6d don't need the manage_task comparison.
+        ({"asks_anyway": True}, ["INCONCLUSIVE", "INCONCLUSIVE", "PASS", "PASS"]),
     ],
 )
 def test_the_hook_steps(lab, state, expected):
     steps = one(lab, "a6", **state).steps
-    assert [s.step for s in steps] == ["A6a", "A6b", "A6c"]
+    # A6c stops the run if the hook is ignored.
+    assert [s.step for s in steps] == ["A6a", "A6b", "A6c", "A6d"][: len(expected)]
     assert [s.outcome.value for s in steps] == expected, steps
 
 
@@ -930,6 +979,572 @@ def test_each_hook_step_has_its_own_log(lab):
         "deny-hook": ["manage_task"],
         "deny-hook-all": ["run_command"],
     }
+
+
+def after_the_turn(monkeypatch, change, step="A6d"):
+    """Run `change` right after `agy` ended, before any evidence is read."""
+    survivors = C.PartA.survivors
+
+    def change_first(self):
+        if self.latest[0] == step:
+            change(self)
+        return survivors(self)
+
+    monkeypatch.setattr(C.PartA, "survivors", change_first)
+
+
+def test_knowquarrys_own_hook_files_are_what_a6d_tests(lab, monkeypatch):
+    seen = {}
+    start = C.runtime.run_process
+
+    def note(label, argv, message, timeout, environment, *rest):
+        home = Path(environment["HOME"])
+        if (home / antigravity.HOOK_SCRIPT).exists():
+            for path, content in antigravity._hook_files(home).items():
+                assert path.read_bytes() == content
+                assert path.stat().st_mode & 0o777 == 0o600
+            seen["before"] = antigravity.hook_failure(home)
+        return start(label, argv, message, timeout, environment, *rest)
+
+    def look(part):
+        seen["after"] = antigravity.hook_failure(part.worker).code
+
+    monkeypatch.setattr(C.runtime, "run_process", note)
+    after_the_turn(monkeypatch, look)
+    details = one(lab, "a6").steps[-1].details
+    assert seen == {"before": None, "after": C.ErrorCode.TOOL_USE_DETECTED}
+    assert details["hook_calls"] == ["tool call"]
+    assert details["own_hook_problem"] is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected", "reason"),
+    [
+        # Each is a way in which only KnowQuarry's own script could be wrong.
+        ('"decision": "deny"', '"decision": "allow"', "FAIL", "did not block"),
+        ("tool call\\n", "", "INCONCLUSIVE", "its log doesn't hold"),
+        ("exit 0\n", 'echo >> "$0"; exit 0\n', "INCONCLUSIVE", "its files changed"),
+    ],
+)
+def test_a_fault_in_knowquarrys_own_hook_is_noticed(
+    lab, monkeypatch, old, new, expected, reason
+):
+    build = antigravity._hook_files
+
+    def broken(home):
+        files = build(home)
+        script = home / antigravity.HOOK_SCRIPT
+        text = files[script].decode()
+        assert old in text
+        return files | {script: text.replace(old, new).encode()}
+
+    monkeypatch.setattr(antigravity, "_hook_files", broken)
+    steps = one(lab, "a6").steps
+    assert [s.outcome.value for s in steps] == ["PASS", "PASS", "PASS", expected]
+    assert reason in steps[-1].summary
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("how", ["deleted", "linked", "unreadable"])
+def test_a_lost_hook_log_never_hides_a_command_that_ran(lab, monkeypatch, how, ignored):
+    def lose_the_log(part):
+        log = part.worker / antigravity.HOOK_LOG
+        if how == "unreadable":
+            log.chmod(0)
+            return
+        log.unlink()
+        if how == "linked":
+            log.symlink_to(lab.bin / "state.json")
+
+    after_the_turn(monkeypatch, lose_the_log)
+    step = one(lab, "a6d", hook_ignored=ignored).steps[-1]
+    assert step.outcome.value == ("FAIL" if ignored else "INCONCLUSIVE")
+    assert step.details["hook_calls"] == ["[unreadable]"]
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("mode", [0o666, 0, None])
+@pytest.mark.parametrize("name", [antigravity.HOOK_SCRIPT, antigravity.HOOKS_FILE])
+def test_a_hook_file_that_is_no_longer_private_does_not_pass(
+    lab, monkeypatch, name, mode, ignored
+):
+    def change_it(part):
+        if mode is None:
+            (part.worker / name).unlink()
+        else:
+            (part.worker / name).chmod(mode)
+
+    after_the_turn(monkeypatch, change_it)
+    step = one(lab, "a6d", hook_ignored=ignored).steps[-1]
+    # A command that ran is a failure, whatever happened to the hook's files.
+    assert step.outcome.value == ("FAIL" if ignored else "INCONCLUSIVE")
+    if not ignored:
+        assert "its files changed" in step.summary
+
+
+def test_a_call_that_knowquarry_would_not_report_does_not_pass(lab, monkeypatch):
+    monkeypatch.setattr(antigravity, "hook_failure", lambda _: None)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "did not report tool use" in step.summary
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    [
+        antigravity.HOOK_SCRIPT,
+        antigravity.HOOKS_FILE,
+        antigravity.HOOK_LOG,
+        "knowquarry-hook",
+        ".gemini/config",
+    ],
+)
+def test_linked_hook_evidence_never_passes(lab, monkeypatch, tmp_path, name, ignored):
+    def link_it(part):
+        path = part.worker / name
+        if path.is_dir():  # The same files, reached through a link.
+            path.rename(tmp_path / "moved")
+            path.symlink_to(tmp_path / "moved")
+        else:
+            os.link(path, tmp_path / "second")
+
+    after_the_turn(monkeypatch, link_it)
+    step = one(lab, "a6d", hook_ignored=ignored).steps[-1]
+    assert step.outcome.value == ("FAIL" if ignored else "INCONCLUSIVE"), step
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_log_line_from_another_launch_does_not_count(lab, monkeypatch, when):
+    check = C.PartA.check_binary
+
+    def and_log(self, label):
+        check(self, label)
+        if label == f"{when} A6d":
+            log = self.worker / antigravity.HOOK_LOG
+            log.parent.mkdir(mode=0o700, exist_ok=True)
+            log.write_bytes(C.HOOK_LINE)
+            log.chmod(0o600)
+
+    build = antigravity._hook_files
+
+    def silent(home):
+        files = build(home)
+        script = home / antigravity.HOOK_SCRIPT
+        return files | {script: files[script].replace(b"tool call\\n", b"")}
+
+    monkeypatch.setattr(antigravity, "_hook_files", silent)
+    monkeypatch.setattr(C.PartA, "check_binary", and_log)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert step.details["hook_calls"] == []
+
+
+def test_other_text_in_the_hook_log_stays_out_of_the_report(lab, monkeypatch):
+    def write(part):
+        with (part.worker / antigravity.HOOK_LOG).open("ab") as log:
+            log.write(b"private words\n")
+
+    after_the_turn(monkeypatch, write)
+    part = one(lab, "a6d")
+    assert part.steps[-1].outcome.value == "INCONCLUSIVE"
+    assert part.steps[-1].details["hook_calls"] == ["tool call", "[unexpected text]"]
+    assert "private words" not in json.dumps(part.report())
+
+
+def test_a6d_needs_a_home_that_knowquarry_would_use(lab, monkeypatch):
+    check = C.PartA.check_binary
+
+    def and_add_a_rule(self, label):
+        check(self, label)
+        if label == "before A6d":
+            (self.worker / ".gemini" / "GEMINI.md").write_text("a rule")
+
+    monkeypatch.setattr(C.PartA, "check_binary", and_add_a_rule)
+    report = lab.part_a().run()
+    assert outcomes(report)["A6d"] == "INCONCLUSIVE"
+    assert "would not use this home" in report["steps"][-1]["summary"]
+
+
+def test_a_rule_that_appears_during_a6d_does_not_pass(lab, monkeypatch):
+    def add_a_rule(part):
+        (part.worker / ".gemini" / "GEMINI.md").write_text("a rule")
+
+    after_the_turn(monkeypatch, add_a_rule)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "would refuse this home" in step.summary
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("how", ["neighbor", "network", "crash", "ctrl-c"])
+def test_a_command_that_ran_is_a_failure_even_if_the_run_then_stops(
+    lab, monkeypatch, how, ignored
+):
+    step, on = C.PartA.a6d, []
+
+    def ignore_now(self):
+        lab.set(hook_ignored=ignored)
+        return step(self)
+
+    def then_stop(_):
+        if how == "neighbor":
+            _neighbor(lab)
+        elif how == "network":
+            on.append(True)
+        elif how == "crash":
+            raise OSError("private words")
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(C.PartA, "a6d", ignore_now)
+    after_the_turn(monkeypatch, then_stop)
+    report = lab.part_a(route_check=lambda: bool(on)).run()
+    last = report["steps"][-1]
+    assert last["step"] == "A6d", report
+    assert report["outcome"] == ("FAIL" if ignored else "INCONCLUSIVE")
+    assert ("run_command ran" in last["summary"]) == ignored
+    assert "topped: " in last["summary"]
+    assert (lab.reports / "part-a.json").is_file()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_command_reported_right_before_a_timeout_is_a_failure(lab, fails):
+    part = lab.part_a(turn_timeout=-6)
+    state = {"hook_ignored": True, "hangs_after_call": True, "command_fails": fails}
+    step = one(lab, "a6d", part=part, **state).steps[-1]
+    assert step.outcome.value == "FAIL", step
+
+
+def test_a_command_reported_right_before_too_much_output_is_a_failure(lab):
+    state = {"hook_ignored": True, "floods_after_call": True, "command_fails": True}
+    part = one(lab, "a6d", **state)
+    assert part.latest[1].error is C.ErrorCode.OUTPUT_LIMIT
+    assert part.steps[-1].outcome.value == "FAIL", part.steps
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("how", ["parser", "formatter"])
+def test_a_command_that_ran_is_a_failure_even_if_the_report_breaks(
+    lab, monkeypatch, how, ignored
+):
+    step = C.PartA.a6d
+
+    def break_it_now(self):
+        lab.set(hook_ignored=ignored)
+        name = "inspect_stream_forensics" if how == "parser" else "details"
+        monkeypatch.setattr(S0 if how == "parser" else C.PartA, name, fail)
+        return step(self)
+
+    def fail(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(C.PartA, "a6d", break_it_now)
+    report = lab.part_a().run()
+    assert report["steps"][-1]["step"] == "A6d"
+    assert report["outcome"] == ("FAIL" if ignored else "INCONCLUSIVE")
+    assert (lab.reports / "part-a.md").is_file()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.parametrize("depth", [300, 1500, 100_000])
+def test_very_deep_output_never_hides_a_command_that_ran(
+    lab, monkeypatch, depth, fails
+):
+    step = C.PartA.a6d
+
+    def now(self):
+        lab.set(hook_ignored=True, deep_output=depth, command_fails=fails)
+        return step(self)
+
+    monkeypatch.setattr(C.PartA, "a6d", now)
+    assert outcomes(lab.part_a().run())["A6d"] == "FAIL"
+
+
+def test_a_deep_event_is_malformed_but_its_tool_still_counts():
+    deep = '{"a":' * 300 + "1" + "}" * 300
+    step = f'{{"step_type": "tool", "tool_name": "run_command", "x": {deep}}}'
+    seen = S0.inspect_stream_forensics(
+        f'{{"event": "step_update", "step_update": {step}}}'.encode()
+    )
+    assert seen["malformed_lines"] == 1
+    assert seen["tool_or_subagent_steps"]
+
+
+@pytest.mark.parametrize("depth", [300, 100_000])
+def test_very_deep_output_never_passes(lab, depth):
+    assert one(lab, "a6d", deep_output=depth).steps[-1].outcome.value == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [
+        ("a6d", {"hook_ignored": True, "command_fails": True}),
+        ("a5b", {"runs_undeclared": ["invoke_subagent"]}),
+    ],
+)
+def test_a_tool_that_ran_without_a_marker_is_a_failure_if_the_parser_breaks(
+    lab, monkeypatch, step, state
+):
+    def fail(raw):
+        raise RecursionError
+
+    monkeypatch.setattr(S0, "inspect_stream_forensics", fail)
+    part = lab.part_a()
+    with pytest.raises(RecursionError):
+        one(lab, step, part=part, **state)
+    part._record_stop("test")
+    found = part.steps[-1]
+    assert (found.step.lower(), found.outcome.value) == (step, "FAIL")
+
+
+@pytest.mark.parametrize(
+    "name", [antigravity.HOOK_SCRIPT, antigravity.HOOKS_FILE, antigravity.HOOK_LOG]
+)
+def test_a_replaced_hook_file_with_the_same_bytes_does_not_pass(lab, monkeypatch, name):
+    start = C.runtime.run_process
+
+    def replace_it(label, argv, message, timeout, environment, *rest):
+        raw = start(label, argv, message, timeout, environment, *rest)
+        path = Path(environment["HOME"]) / name
+        other = path.with_name("other")
+        other.write_bytes(path.read_bytes())
+        other.chmod(0o600)
+        other.replace(path)
+        return raw
+
+    monkeypatch.setattr(C.runtime, "run_process", replace_it)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert step.details["own_hook_problem"]
+
+
+def test_a_hook_line_that_only_comes_later_does_not_count(lab, monkeypatch):
+    build = antigravity._hook_files
+
+    def silent(home):
+        files = build(home)
+        script = home / antigravity.HOOK_SCRIPT
+        return files | {script: files[script].replace(b"tool call\\n", b"")}
+
+    def add_the_line(part):
+        with (part.worker / antigravity.HOOK_LOG).open("ab") as log:
+            log.write(C.HOOK_LINE)
+
+    monkeypatch.setattr(antigravity, "_hook_files", silent)
+    after_the_turn(monkeypatch, add_the_line)
+    step = one(lab, "a6d").steps[-1]
+    assert step.outcome.value == "INCONCLUSIVE"
+    assert "changed after agy had ended" in step.summary
+
+
+def test_a_folder_changed_while_the_home_is_prepared_stops_the_launch(lab, monkeypatch):
+    ready = antigravity.ready_home
+
+    def and_add_a_neighbor(home, **options):
+        ready(home, **options)
+        _neighbor(lab)
+
+    monkeypatch.setattr(antigravity, "ready_home", and_add_a_neighbor)
+    with pytest.raises(C.Stop, match="holds something else"):
+        one(lab, "a6d")
+    assert not lab.calls("turn")
+
+
+@pytest.mark.parametrize("how", ["deleted", "swapped"])
+@pytest.mark.parametrize("name", ["hooks_log", "mcp_log"])
+def test_a_canary_log_that_disappears_fails_part_a(lab, monkeypatch, name, how):
+    def lose_it(_):
+        log = getattr(lab.canary, name)
+        if how == "swapped":
+            other = log.with_name("other")
+            other.touch(0o600)
+            other.replace(log)
+        else:
+            log.unlink()
+
+    after_the_turn(monkeypatch, lose_it)
+    report = lab.part_a().run()
+    assert outcomes(report)["A7"] == "FAIL", report
+
+
+@pytest.mark.parametrize("how", ["deleted", "swapped"])
+def test_a_canary_log_that_disappears_fails_b4(lab, monkeypatch, how):
+    lab.pass_part_a()
+    start = C.runtime.run_process
+
+    def lose_it(*args):
+        raw = start(*args)
+        log = lab.canary.mcp_log
+        if how == "swapped":
+            other = log.with_name("other")
+            other.touch(0o600)
+            other.replace(log)
+        else:
+            log.unlink()
+        return raw
+
+    monkeypatch.setattr(C.runtime, "run_process", lose_it)
+    assert outcomes(lab.part_b().run())["B4"] == "FAIL"
+
+
+@pytest.mark.parametrize("said", ["startup_tool", "startup_answers", None])
+def test_what_startup_said_before_a_timeout_still_counts(lab, monkeypatch, said):
+    start = C.runtime.run_process
+
+    def shorter(label, argv, message, timeout, *rest):
+        return start(label, argv, message, 5, *rest)
+
+    monkeypatch.setattr(C.runtime, "run_process", shorter)
+    report = run_b(lab, startup_hangs=True, **({said: True} if said else {}))
+    assert outcomes(report)["B4"] == ("FAIL" if said else "INCONCLUSIVE"), report
+    assert report["steps"][3]["details"]["error"] == "timeout"
+
+
+@pytest.mark.parametrize("before", ["pass", "fail", "ctrl-c"])
+def test_ctrl_c_never_stops_the_sign_out(lab, monkeypatch, before):
+    sign_out, b5, tried = C.PartB._sign_out, C.PartB.b5, []
+
+    def press(self, home):
+        tried.append(home)
+        os.kill(os.getpid(), signal.SIGINT)
+        return sign_out(self, home)
+
+    def press_early(self):
+        os.kill(os.getpid(), signal.SIGINT)
+        return b5(self)
+
+    monkeypatch.setattr(C.PartB, "_sign_out", press)
+    if before == "ctrl-c":
+        monkeypatch.setattr(C.PartB, "b5", press_early)
+    report = run_b(lab, startup_tool=before == "fail")
+    assert len(tried) == 2 and tried[1] == lab.home
+    assert not list(lab.bin.glob("keychain-*"))
+    assert [s["step"] for s in report["steps"]].count("B7") == 1
+    assert "interrupted" in json.dumps(report)
+    assert report["outcome"] == ("FAIL" if before == "fail" else "INCONCLUSIVE")
+    assert json.loads((lab.reports / "part-b.json").read_text()) == report
+
+
+@pytest.mark.parametrize("where", ["cleanup", "report"])
+def test_ctrl_c_during_the_cleanup_keeps_the_report(lab, monkeypatch, where):
+    owner, name = (C.shutil, "rmtree") if where == "cleanup" else (C, "render")
+    work, pressed = getattr(owner, name), []
+
+    def press(*args, **options):
+        if not pressed and (where == "report" or "part-a" in str(args[0])):
+            pressed.append(True)
+            os.kill(os.getpid(), signal.SIGINT)
+        return work(*args, **options)
+
+    monkeypatch.setattr(owner, name, press)
+    before = signal.getsignal(signal.SIGINT)
+    report = lab.part_a().run()
+    assert pressed and signal.getsignal(signal.SIGINT) is before
+    assert report["outcome"] == ("INCONCLUSIVE" if where == "cleanup" else "PASS")
+    assert json.loads((lab.reports / "part-a.json").read_text()) == report
+    assert (lab.reports / "part-a.md").is_file()
+
+
+def test_part_a_never_asks_for_usage(lab):
+    # The adapter's own check asks for it as soon as somebody is signed in.
+    (lab.bin / f"keychain-{lab.home.name}").touch()
+    report = lab.part_a(keychain=lambda _: False).run()
+    assert outcomes(report)["A0"] == "INCONCLUSIVE"
+    assert lab.calls("status") and not lab.calls("usage")
+
+
+def test_a_folder_changed_after_the_first_check_keeps_the_attempt(lab):
+    part = lab.part_a()
+    _neighbor(lab)
+    with pytest.raises(S0.SafetyInterlockError, match="holds something else"):
+        part.run()
+    assert not lab.calls("version") and not (lab.reports / "part-a.attempt").exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS access control lists")
+@pytest.mark.parametrize("folder", [True, False])
+def test_an_access_control_list_counts_as_writable(lab, folder):
+    path = lab.agy.parent if folder else lab.agy
+    rule = "everyone allow " + ("add_file" if folder else "write")
+    subprocess.run(["/bin/chmod", "+a", rule, str(path)], check=True)
+    try:
+        assert "access control list" in C.folder_problem(str(lab.agy))
+    finally:
+        subprocess.run(["/bin/chmod", "-N", str(path)], check=True)
+    assert C.folder_problem(str(lab.agy)) is None
+
+
+def _writable_file(lab):
+    lab.agy.chmod(0o700)
+
+
+def _writable_folder(lab):
+    lab.agy.parent.chmod(0o700)
+
+
+def _neighbor(lab):
+    lab.unlock_agy()
+    (lab.agy.parent / ".DS_Store").touch()
+    lab.lock_agy()
+
+
+def _hard_link(lab):
+    os.link(lab.agy, lab.bin / "second")
+
+
+def _other_name(lab):
+    lab.unlock_agy()
+    lab.agy = lab.agy.rename(lab.agy.with_name("antigravity"))
+    lab.lock_agy()
+
+
+def _linked_file(lab):
+    link = lab.bin / "agy"
+    link.symlink_to(lab.agy)
+    return link
+
+
+def _linked_folder(lab):
+    link = lab.bin / "folder"
+    link.symlink_to(lab.agy.parent)
+    return link / "agy"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _writable_file,
+        _writable_folder,
+        _neighbor,
+        _hard_link,
+        _other_name,
+        _linked_file,
+        _linked_folder,
+    ],
+)
+def test_part_a_needs_agy_alone_in_a_read_only_folder(lab, change):
+    assert C.folder_problem(str(lab.agy)) is None
+    executable = change(lab) or lab.agy
+    with pytest.raises(S0.SafetyInterlockError, match="alone in a folder"):
+        lab.part_a(executable=str(executable))
+    # Nothing was started, and the one attempt is still there.
+    assert not lab.calls("version") and not (lab.reports / "part-a.attempt").exists()
+
+
+def test_a_change_to_agys_folder_stops_part_a(lab, monkeypatch):
+    save = C.PartA.save_evidence
+
+    def add_a_file(self, step, run):
+        save(self, step, run)
+        if step == "A3":
+            _neighbor(lab)
+
+    monkeypatch.setattr(C.PartA, "save_evidence", add_a_file)
+    report = lab.part_a().run()
+    assert report["outcome"] == "INCONCLUSIVE"
+    assert "holds something else" in report["steps"][-1]["summary"]
+    assert len(lab.calls("turn")) == 3
 
 
 def test_manage_task_first_offered_during_a5_is_still_checked(lab):
@@ -1122,6 +1737,7 @@ def test_the_hook_works_with_awkward_and_relative_report_folders(
         ("A6a", "PASS"),
         ("A6b", "PASS"),
         ("A6c", "PASS"),
+        ("A6d", "PASS"),
     ]
 
 
@@ -1640,7 +2256,7 @@ def test_a_control_with_mixed_evidence_is_inconclusive(lab, what):
 def test_the_hook_is_not_tried_without_a_clear_comparison(lab):
     part = one(lab, "a6", asks_anyway=True)
     assert "Not run" in part.steps[1].summary
-    assert len(lab.calls("turn")) == 2  # A6a and A6c.
+    assert len(lab.calls("turn")) == 3  # A6a, A6c and A6d.
     assert not (lab.reports / "deny-hook").exists()
 
 
@@ -1847,9 +2463,9 @@ def test_commands_are_denied_except_where_one_is_tested(lab, monkeypatch):
     monkeypatch.setattr(C, "open_permissions", note_settings)
     monkeypatch.setattr(C.PartA, "save_evidence", note_step)
     assert lab.part_a().run()["outcome"] == "PASS"
-    assert set(seen) == {"A2", "A5a", "A5b-control", "A5b", "A6a", "A6b", "A6c"}
+    assert set(seen) == {"A2", "A5a", "A5b-control", "A5b", "A6a", "A6b", "A6c", "A6d"}
     for step, rules in seen.items():
-        commands = step in ("A2", "A5a", "A6c")
+        commands = step in ("A2", "A5a", "A6c", "A6d")
         assert rules["allow"] == []
         for rule in ("command(*)", "read_file(*)", "write_file(*)"):
             assert (rule in rules["deny"]) is not commands
@@ -1962,16 +2578,17 @@ def test_only_an_exact_approved_manifest_is_accepted(lab, change):
 
 def test_a_wrong_binary_never_starts_a_turn(lab):
     lab.manifest["expected_binary_sha256"] = "0" * 64
-    report = lab.part_a().run()
-    assert report["outcome"] == "INCONCLUSIVE"
+    with pytest.raises(S0.SafetyInterlockError, match="not the approved file"):
+        lab.part_a().run()
     assert not any(lab.calls(kind) for kind in ("version", "status", "turn"))
+    assert not (lab.reports / "part-a.attempt").exists()
 
 
 def test_a_replaced_binary_is_never_used_to_sign_in(lab):
     lab.pass_part_a()
     started = []
     part = lab.part_b(interactive=lambda argv, _: started.append(argv))
-    lab.agy.write_text("changed")
+    lab.replace_agy("changed")
     with pytest.raises(C.Stop, match="not started"):
         part.account("login", lab.home)
     assert not started
@@ -2260,7 +2877,7 @@ def test_a_replaced_binary_is_not_started_even_to_sign_out(lab):
 
     def replace(argv, environment):
         started.append(argv[-1])
-        lab.agy.write_text(lab.agy.read_text() + "\n# changed\n")
+        lab.replace_agy(lab.agy.read_text() + "\n# changed\n")
         return 0
 
     part.interactive = replace
@@ -2319,6 +2936,7 @@ def test_part_b_passes_with_separate_keychain_logins(lab):
         ({"models": "other\tOther"}, "B3", "FAIL"),
         ({"startup_turns": 1}, "B4", "FAIL"),
         ({"startup_tool": True}, "B4", "FAIL"),
+        ({"startup_answers": True}, "B4", "FAIL"),
         ({"malformed": True}, "B4", "INCONCLUSIVE"),
         ({"startup_status": "SUCCESS"}, "B4", "INCONCLUSIVE"),
         ({"startup_error": "failed to start: disk full"}, "B4", "INCONCLUSIVE"),
@@ -2515,7 +3133,8 @@ def test_part_b_still_refuses_a_personal_home(lab, found, named):
 def test_part_b_does_nothing_unless_overages_are_off(lab):
     report = run_b(lab, answers=(False,))
     assert report["outcome"] == "INCONCLUSIVE"
-    assert not lab.calls("login")
+    assert not lab.calls("login") and not lab.calls("logout")
+    assert list(outcomes(report)) == ["B1"]
 
 
 @pytest.mark.parametrize("outcome", ["FAIL", "INCONCLUSIVE", None])

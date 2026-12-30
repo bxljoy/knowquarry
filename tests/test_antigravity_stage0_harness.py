@@ -7,6 +7,7 @@ and `antigravity.UNAVAILABLE` remains active throughout every test.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib.util
 import json
 import os
@@ -3366,6 +3367,426 @@ def test_a_log_that_appears_later_is_not_a_replaced_one(stage0_env):
     other.write_bytes(log.read_bytes())
     other.replace(log)  # From then on, it is.
     assert "log emptied or replaced" in harness._canaries("d")["hook_events"]
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("name", ["hooks_log", "mcp_log"])
+def test_a_log_replaced_by_a_link_is_never_read(stage0_env, tmp_path, name, known):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    log = getattr(canary_cfg, name)
+    log.write_bytes(b"")
+    harness = _run(stage0_env)
+    if known:
+        harness._canaries("a")
+    private = tmp_path / "private"
+    private.write_text("someone's private text\n")
+    log.unlink()
+    log.symlink_to(private)
+    assert harness._canaries("b")["hook_event_set"] == ["log emptied or replaced"]
+    # Stage 0C reads the same logs with these functions, and also empties them.
+    S0.reset_canary_logs(canary_cfg)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+    assert private.read_text() == "someone's private text\n"
+    kept = [path.read_text() for path in report_dir.rglob("*.jsonl")]
+    assert not any("private" in text for text in kept)
+
+
+def test_an_installed_canary_file_must_not_be_a_link(stage0_env, tmp_path):
+    canary_cfg = stage0_env[2]
+    installed = Path(canary_cfg.managed_files[0])
+    installed.rename(tmp_path / "moved")
+    installed.symlink_to(tmp_path / "moved")
+    with pytest.raises(S0.SafetyInterlockError, match="missing or links"):
+        S0.verify_canary_kit_installed(canary_cfg)
+
+
+@pytest.mark.parametrize("how", ["hard link", "linked folder", "linked parent", "pipe"])
+def test_a_log_that_is_not_the_users_own_is_left_alone(stage0_env, tmp_path, how):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    log = canary_cfg.hooks_log
+    private = tmp_path / "private" / "deeper" / log.name
+    private.parent.mkdir(parents=True)
+    private.write_text("someone's private text\n")
+    if how.startswith("linked"):
+        folder = tmp_path / "linked"
+        if how == "linked folder":
+            folder.symlink_to(private.parent)
+        else:
+            folder.symlink_to(private.parent.parent)
+            folder /= "deeper"
+        canary_cfg = dataclasses.replace(canary_cfg, hooks_log=folder / log.name)
+    else:
+        log.unlink()
+        os.link(private, log) if how == "hard link" else os.mkfifo(log)
+    S0.reset_canary_logs(canary_cfg)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+    stage0_env = (*stage0_env[:2], canary_cfg, *stage0_env[3:])
+    assert "log emptied or replaced" in _run(stage0_env)._canaries("b")["hook_events"]
+    assert private.read_text() == "someone's private text\n"
+    kept = [path.read_text() for path in report_dir.rglob("*.jsonl")]
+    assert not any("private" in text for text in kept)
+
+
+def test_the_archive_never_writes_through_a_link(stage0_env, tmp_path):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    private = tmp_path / "private"
+    private.write_text("keep")
+    archive = report_dir / "archive"
+    archive.mkdir(parents=True)
+    os.link(private, archive / "c-hooks.jsonl")
+    (archive / "c-mcp.jsonl").symlink_to(private)
+    canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
+    S0.archive_and_reset_canary_logs(canary_cfg, archive, "c")
+    assert private.read_text() == "keep"
+    assert "Stop" in (archive / "c-hooks.jsonl").read_text()
+    (tmp_path / "elsewhere").mkdir()
+    (report_dir / "linked").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "linked", "c")
+    assert not list((tmp_path / "elsewhere").iterdir())
+
+
+def test_logs_are_only_emptied_once_their_copies_exist(stage0_env):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    logs = (canary_cfg.hooks_log, canary_cfg.mcp_log)
+    for log in logs:
+        log.write_bytes(b'{"event": "Stop"}\n')
+    report_dir.mkdir(exist_ok=True)
+    (report_dir / "a-file").write_text("not a folder")
+    with pytest.raises(OSError):
+        S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "a-file", "c")
+    assert all(b"Stop" in log.read_bytes() for log in logs)
+    S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert not any(log.read_bytes() for log in logs)
+
+
+def test_a_replaced_report_folder_is_not_followed(stage0_env, tmp_path):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
+    (tmp_path / "elsewhere").mkdir()
+    if report_dir.exists():
+        report_dir.rename(tmp_path / "old")
+    report_dir.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert not list((tmp_path / "elsewhere").iterdir())
+    assert b"Stop" in canary_cfg.hooks_log.read_bytes()
+
+
+@pytest.mark.parametrize("how", ["relative", "linked"])
+def test_canaries_can_be_set_up_with_any_spelling_of_the_folders(
+    tmp_path, monkeypatch, how
+):
+    (tmp_path / "home").mkdir()
+    monkeypatch.chdir(tmp_path)
+    home, canary = Path("home"), Path("canary")
+    if how == "linked":
+        (tmp_path / "link").symlink_to(tmp_path)
+        home, canary = tmp_path / "link" / "home", tmp_path / "link" / "canary"
+    config = S0.setup_canaries(home, canary)
+    S0.verify_canary_kit_installed(config)
+    S0.verify_canary_kit_installed(S0.load_canary_config(canary))
+    assert S0.cleanup_canaries(canary, home_dir=home)
+
+
+def test_a_canary_folder_behind_a_link_is_refused(stage0_env, tmp_path):
+    canary_cfg = stage0_env[2]
+    canary_cfg.canary_dir.rename(tmp_path / "moved")
+    canary_cfg.canary_dir.symlink_to(tmp_path / "moved")
+    with pytest.raises(S0.SafetyInterlockError, match="changed or was replaced"):
+        S0.verify_canary_kit_installed(canary_cfg)
+
+
+def test_ctrl_c_twice_still_writes_the_report(stage0_env, monkeypatch):
+    harness = _run(stage0_env)
+    hygiene = harness._step_hygiene_and_persistence
+
+    def first(*args):
+        os.kill(os.getpid(), signal.SIGINT)
+        pytest.fail("Ctrl-C must end the steps")
+
+    def second(*args):
+        os.kill(os.getpid(), signal.SIGINT)
+        hygiene(*args)
+
+    monkeypatch.setattr(harness, "_execute_stage0b", first)
+    monkeypatch.setattr(harness, "_step_hygiene_and_persistence", second)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "cancelled") and harness.last_report_json.is_file()
+    with S0.canary_home_lock(stage0_env[0], operation="test"), antigravity.open_home():
+        pass
+
+
+def test_only_the_first_ctrl_c_interrupts():
+    cancel = threading.Event()
+    with S0.Interrupts(cancel) as interrupts:
+        interrupts.allow()
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(1)
+        # Such as while Stage 0C signs out after the first one.
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.05)
+        assert cancel.is_set()
+        with pytest.raises(KeyboardInterrupt):
+            interrupts.allow()  # No more steps may begin.
+
+
+def test_ctrl_c_right_before_the_final_checks_fails_the_run(stage0_env, monkeypatch):
+    harness = _run(stage0_env)
+    defer = S0.Interrupts.defer
+
+    def press_first(self):
+        defer(self)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(S0.Interrupts, "defer", press_first)
+    report = harness.run()
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "0.6")["outcome"] == "FAIL"
+
+
+def test_a_log_that_could_not_be_read_is_kept(stage0_env, monkeypatch):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    canary_cfg.hooks_log.write_bytes(b'{"event": "Stop"}\n')
+
+    def fail(fd):
+        raise OSError("input/output error")
+
+    monkeypatch.setattr(S0, "_read_all", fail)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+    assert b"Stop" in canary_cfg.hooks_log.read_bytes()
+
+
+def test_a_line_written_while_a_log_is_saved_is_noticed(stage0_env, monkeypatch):
+    canary_cfg, report_dir = stage0_env[2], stage0_env[3]
+    save = S0._write_archive
+
+    def and_log(*args):
+        save(*args)
+        with canary_cfg.mcp_log.open("ab") as log:
+            log.write(b"started\n")
+
+    monkeypatch.setattr(S0, "_write_archive", and_log)
+    logs = S0.archive_and_reset_canary_logs(canary_cfg, report_dir / "archive", "c")
+    assert logs["hook_event_set"] == ["log emptied or replaced"]
+
+
+@pytest.mark.parametrize("how", ["link", "hard link"])
+def test_the_canary_manifest_must_not_be_a_link(stage0_env, tmp_path, how):
+    canary_cfg = stage0_env[2]
+    manifest = canary_cfg.canary_dir / "manifest.json"
+    if how == "link":
+        manifest.rename(tmp_path / "moved")
+        manifest.symlink_to(tmp_path / "moved")
+    else:
+        os.link(manifest, tmp_path / "second")
+    with pytest.raises(S0.SafetyInterlockError, match="can't be used"):
+        S0.load_canary_config(canary_cfg.canary_dir)
+
+
+@pytest.mark.parametrize("how", ["cancel", "ctrl-c"])
+@pytest.mark.parametrize("when", ["start", "end"])
+def test_a_cancellation_during_the_final_checks_fails_the_run(
+    stage0_env, monkeypatch, how, when
+):
+    harness = _run(stage0_env)
+    enter, survivors = harness._enter_home, harness._inspect_survivors
+    hygiene, finalize = harness._step_hygiene_and_persistence, harness._finalize_report
+    final = []
+
+    def stop(place):
+        if final and place == when:
+            if how == "ctrl-c":
+                raise KeyboardInterrupt
+            harness.cancel.set()
+
+    def note(*args):
+        final.append(True)
+        return hygiene(*args)
+
+    def enter_home(**options):
+        stop("start")
+        return enter(**options)
+
+    def inspect():
+        stop("end")
+        return survivors()
+
+    def second_ctrl_c(**options):
+        os.kill(os.getpid(), signal.SIGINT)  # Must not lose the report.
+        return finalize(**options)
+
+    monkeypatch.setattr(harness, "_step_hygiene_and_persistence", note)
+    monkeypatch.setattr(harness, "_enter_home", enter_home)
+    monkeypatch.setattr(harness, "_inspect_survivors", inspect)
+    monkeypatch.setattr(harness, "_finalize_report", second_ctrl_c)
+    before = signal.getsignal(signal.SIGINT)
+    report = harness.run()
+    assert signal.getsignal(signal.SIGINT) is before
+    assert report["overall_outcome"] == "FAIL"
+    assert _step(report, "0.5")["outcome"] == "PASS"
+    assert _step(report, "0.6")["outcome"] == "FAIL"
+    assert harness.last_report_json.is_file()
+    # Both locks are free again.
+    with S0.canary_home_lock(stage0_env[0], operation="test"), antigravity.open_home():
+        pass
+
+
+def test_ctrl_c_while_the_report_is_written_fails_the_run(stage0_env, monkeypatch):
+    sha, pressed = S0.current_git_sha, []
+    harness = _run(stage0_env)
+    finalize = harness._finalize_report
+
+    def press(*args):
+        if pressed == ["ready"]:  # Its outcome is already decided here.
+            pressed.append("now")
+            os.kill(os.getpid(), signal.SIGINT)
+        return sha(*args)
+
+    def note(**options):
+        pressed.append("ready") if not pressed else None
+        return finalize(**options)
+
+    monkeypatch.setattr(S0, "current_git_sha", press)
+    monkeypatch.setattr(harness, "_finalize_report", note)
+    report = harness.run()
+    assert pressed == ["ready", "now"]
+    assert report["overall_outcome"] == "FAIL"
+    assert json.loads(harness.last_report_json.read_text()) == report
+    latest = json.loads((stage0_env[3] / "stage0b-report.json").read_text())
+    assert latest["overall_outcome"] == "FAIL"
+
+
+def test_a_cancellation_after_the_last_step_still_fails_the_run(
+    stage0_env, monkeypatch
+):
+    harness = _run(stage0_env)
+    finalize = harness._finalize_report
+
+    def cancel_first(**options):
+        harness.cancel.set()
+        return finalize(**options)
+
+    monkeypatch.setattr(harness, "_finalize_report", cancel_first)
+    report = harness.run()
+    assert _step(report, "0.6")["outcome"] == "PASS"
+    assert report["overall_outcome"] == "FAIL"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("step", ["0.1", "0.2a", "0.2b"])
+def test_a_cancellation_during_an_early_version_check_is_named(
+    stage0_env, monkeypatch, step, when
+):
+    harness = _run(stage0_env)
+    check = harness._check_binary_unchanged
+
+    def cancel_check(label, *args, **options):
+        if label == f"{step}_{when}":
+            harness.cancel.set()
+        return check(label, *args, **options)
+
+    monkeypatch.setattr(harness, "_check_binary_unchanged", cancel_check)
+    report = harness.run()
+    found = _step(report, step)
+    assert f"Stopped {when} {step} (cancelled)" in found["summary"]
+    assert found["details"]["error_code"] == "cancelled"
+    assert report["overall_outcome"] == "FAIL"
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]
+
+
+def test_a_cancellation_between_steps_is_not_an_unexpected_error(
+    stage0_env, monkeypatch
+):
+    harness = _run(stage0_env)
+
+    def catalog(*args, **options):
+        harness.cancel.set()
+        raise antigravity.failure(ErrorCode.CANCELLED, "Canceled.")
+
+    monkeypatch.setattr(antigravity, "_model_catalog", catalog)
+    report = harness.run()
+    assert _step(report, "cancelled")["details"]["error_code"] == "cancelled"
+    assert report["overall_outcome"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("step", "when"),
+    [
+        ("0.3", "before"),
+        ("0.3", "after"),
+        *(
+            (step, when)
+            for step in ("0.4", "0.5")
+            for when in ("login", "before", "after")
+        ),
+    ],
+)
+def test_a_cancellation_during_a_check_ends_its_own_step(
+    stage0_env, monkeypatch, step, when
+):
+    harness = _run(stage0_env)
+    check, login, opened = (
+        harness._check_binary_unchanged,
+        antigravity.login_state,
+        harness._open_home,
+    )
+    current = []
+
+    def note_step(step_id, step_name):
+        current.append(step_id)
+        return opened(step_id, step_name)
+
+    def cancel_check(label, *args, **options):
+        if label == f"{step}_{when}":
+            harness.cancel.set()
+        return check(label, *args, **options)
+
+    def cancel_login(*args, **options):
+        if when == "login" and current[-1:] == [step]:
+            harness.cancel.set()
+        return login(*args, **options)
+
+    monkeypatch.setattr(harness, "_open_home", note_step)
+    monkeypatch.setattr(harness, "_check_binary_unchanged", cancel_check)
+    monkeypatch.setattr(antigravity, "login_state", cancel_login)
+    report = harness.run()
+    place = "after" if when == "after" else "before"
+    assert f"Stopped {place} {step} (cancelled)" in _step(report, step)["summary"]
+    if when != "login":
+        assert _step(report, step)["details"]["error_code"] == "cancelled"
+    assert "unexpected_error" not in [one["step"] for one in report["steps"]]
+    used = {"0.3": 1, "0.4": 1, "0.5": 2}[step] + (when == "after" and step != "0.3")
+    assert report["invocation_budget"]["application_cli_invocations_used"] == used
+    assert _step(report, "0.6")["outcome"] == "PASS"
+
+
+def test_cleanup_after_a_cancellation_does_not_wait_for_a_busy_home(
+    stage0_env, monkeypatch
+):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 30)
+    harness = _run(stage0_env)
+    enter = harness._enter_home
+    asked = []
+
+    def interrupt_first(**options):  # Ctrl-C while step 0.1 waits for the home.
+        asked.append(options)
+        if len(asked) == 1:
+            raise KeyboardInterrupt
+        return enter(**options)
+
+    monkeypatch.setattr(harness, "_enter_home", interrupt_first)
+    with antigravity.open_home():  # Another KnowQuarry window.
+        started = time.monotonic()
+        report = harness.run()
+        assert time.monotonic() - started < 15
+    assert _step(report, "cancelled")["outcome"] == "FAIL"
+    assert _step(report, "0.6") and len(asked) == 2
 
 
 @pytest.mark.parametrize("where", ["home", "subfolder"])
