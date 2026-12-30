@@ -260,6 +260,26 @@ def test_unreadable_access_rules_are_refused(fake, monkeypatch, error):
     assert "can't be read" in antigravity.file_problem(antigravity.CLI)
 
 
+@pytest.mark.parametrize("lines, refused", [(2, False), (3, True)])
+def test_access_rules_are_read_strictly(monkeypatch, lines, refused):
+    """Any failure of `ls` counts, and the user's environment can't change its output."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, b"line\n" * lines, b"")
+
+    monkeypatch.setattr(antigravity.sys, "platform", "darwin")
+    monkeypatch.setattr(antigravity.subprocess, "run", run)
+    assert antigravity._has_access_rules(Path("/a"), Path("/b")) == refused
+    assert seen[0]["check"] is True and seen[0]["env"] == {} and seen[0]["timeout"]
+
+
+def test_root_is_refused(fake, monkeypatch):
+    monkeypatch.setattr(antigravity.os, "geteuid", lambda: 0)
+    never_started(fake, "runs as root")
+
+
 @pytest.mark.parametrize("which", ["file", "folder"])
 def test_a_file_or_folder_of_another_user_is_refused(fake, monkeypatch, which):
     foreign = fake.path if which == "file" else fake.path.parent
@@ -340,7 +360,7 @@ def test_setup_reports_a_file_that_was_refused_only_for_a_moment(
 
     monkeypatch.setattr(antigravity, "_require_file", refuse_once)
     found = antigravity.detect()
-    assert "changed for a moment" in found["problem"]
+    assert "failed for a moment" in found["problem"]
     assert found["login"] == "unavailable" and fake.calls == []
 
 

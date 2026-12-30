@@ -745,6 +745,8 @@ def _location_problem(executable: str) -> str:
     Its folder comes first on the PATH that `agy` sees, so nothing else may be in there.
     """
     path = Path(executable)
+    if os.geteuid() == 0:
+        return "KnowQuarry runs as root, which can change even a read-only file"
     try:
         if os.path.normpath(executable) != executable or path.name != "agy":
             return "its path isn't a plain full path that ends in `/agy`"
@@ -1891,7 +1893,7 @@ def detect() -> dict:
         # The file was checked again before each start, and no longer passed.
         problem = file_problem(CLI)
         if not problem and exc.code in FILE_REFUSED:
-            problem = "it changed for a moment while it was being checked"
+            problem = "one of the checks failed for a moment. Try again"
         if problem:
             return found | {"installed": os.path.lexists(CLI), "problem": problem}
         raise

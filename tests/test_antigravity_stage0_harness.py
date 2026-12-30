@@ -2043,7 +2043,7 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
             ppid = 100 if pid == 999 else 1
             raw = bytearray(136)
             raw[16:20] = ppid.to_bytes(4, sys.byteorder)
-            raw[40:47] = b"sleeper"
+            raw[48:55] = b"sleeper"
             bsd_buf.raw = bytes(raw)
             return 136
 
@@ -2054,17 +2054,17 @@ def test_review_quick_wins_02b_isolation_usage_validation_and_process_inspection
         mp.setattr(
             S0.ctypes,
             "CDLL",
-            lambda _path: _FakeLib([1, 2, 3, 4, 5, 999]),
+            lambda _path: _FakeLib([1, 2, 3, 4, 100, 999]),
         )
         found = S0._scan_processes_macos_libproc(100, ())
-        assert [p["pid"] for p in found] == [999]
+        assert [(p["pid"], p["comm"]) for p in found] == [(999, "sleeper")]
 
         mp.setattr(
             S0.ctypes,
             "CDLL",
             lambda _path: _FakeLib([], fail_probe=True),
         )
-        with pytest.raises(RuntimeError, match="proc_listallpids"):
+        with pytest.raises(RuntimeError, match="could not be listed"):
             S0._scan_processes_macos_libproc(100, ())
 
     with monkeypatch.context() as mp:
