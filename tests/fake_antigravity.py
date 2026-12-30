@@ -350,6 +350,18 @@ if "--input-format" in args and "--output-format" in args:
         "hook_replies": call_tools(call_cfg["tool_calls"]) if call_cfg["tool_calls"] else [],
     }})
 
+    # As the real one in `stage1-001`: it saves each request in two places.
+    saved = Path(os.environ["HOME"]) / ".gemini/antigravity-cli"
+    logs = saved / "brain" / "conv-fake-0001" / ".system_generated/logs"
+    for copy in (
+        logs / "transcript.jsonl",
+        logs / "chunks/transcript/00000000.jsonl",
+        saved / "conversations/conv-fake-0001.db",
+        saved / "conversation_summaries.db",
+    ):
+        copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        copy.write_text(raw_stdin)
+
     if call_cfg["break_hook"]:
         hook_file = Path(os.environ["HOME"]) / call_cfg["break_hook"]
         hook_file.unlink()

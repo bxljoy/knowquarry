@@ -45,6 +45,7 @@ import platform
 import re
 import selectors
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -101,6 +102,8 @@ HOME_WAIT = 10
 # The app runs its own checks side by side. They take turns here, so that none of them takes
 # another for a run or sign-in. During a real one, a check still says so at once.
 _CHECKS = threading.Lock()
+# Runs of this app that wait for the home. Checks that start meanwhile let them go first.
+_WAITING_RUNS: list[object] = []
 HOME_BUSY = "Another Antigravity run or sign-in is active. Nothing was sent."
 # Only names and permissions of these files are ever read. `stage0c-005` found the sign-in
 # in one of them, with mode 0600.
@@ -136,6 +139,15 @@ CUSTOMIZATIONS = (
 CREDIT_SETTINGS = (
     (".gemini/antigravity-cli/settings.json", ("useG1Credits",)),
     (".gemini/config/config.json", ("userSettings", "useAiCredits")),
+)
+# Where `agy` 1.6.4 keeps the text of requests and answers (`stage1-001`), and its index of
+# them. `agy conversations clean` leaves the first folder, so KnowQuarry deletes them all.
+SAVED_COPIES = (
+    "brain",
+    "conversations",
+    "conversation_summaries.db",
+    "conversation_summaries.db-shm",
+    "conversation_summaries.db-wal",
 )
 HOOKS_FILE = ".gemini/config/hooks.json"
 HOOK_SCRIPT = "knowquarry-hook/deny.sh"
@@ -1125,19 +1137,60 @@ def _turn_credits_off(home: Path) -> None:
 
 @contextmanager
 def _home_lock(folder: Path, wait: float, cancel) -> Iterator[None]:
+    """Only a run waits. It waits for this app's own checks as long as they need."""
+    if not wait and _WAITING_RUNS:
+        raise failure(ErrorCode.BUSY, HOME_BUSY)
     deadline = monotonic() + wait
+    turn = object()
     with ExitStack() as held:
-        while True:
-            try:
-                held.enter_context(exclusive_run(folder, LABEL, HOME_LOCK, HOME_BUSY))
-                break
-            except RuntimeFailure:
-                if monotonic() >= deadline:
-                    raise
-            if cancel is not None and cancel.is_set():
-                raise failure(ErrorCode.CANCELLED, "Canceled.")
-            sleep(CANCEL_POLL)
+        if wait:
+            _WAITING_RUNS.append(turn)
+        try:
+            while True:
+                try:
+                    held.enter_context(
+                        exclusive_run(folder, LABEL, HOME_LOCK, HOME_BUSY)
+                    )
+                    break
+                except RuntimeFailure:
+                    if monotonic() >= deadline and not (wait and _CHECKS.locked()):
+                        raise
+                if cancel is not None and cancel.is_set():
+                    raise failure(ErrorCode.CANCELLED, "Canceled.")
+                sleep(CANCEL_POLL)
+        finally:
+            if wait:
+                _WAITING_RUNS.remove(turn)
         yield
+
+
+def delete_copies(home: Path) -> bool:
+    """Delete the requests and answers that `agy` saved. Only while the home is locked.
+
+    Everything in this home comes from KnowQuarry's own runs. The sign-in stays.
+    """
+    folder = home / ".gemini/antigravity-cli"
+    deleted = True
+    try:
+        for parent in (home, folder.parent, folder):
+            if not os.path.lexists(parent):
+                return True
+            if not stat.S_ISDIR(parent.lstat().st_mode):
+                return False  # A link could lead to files that aren't KnowQuarry's.
+    except OSError:
+        return False
+    for name in SAVED_COPIES:
+        path = folder / name
+        try:
+            if not os.path.lexists(path):
+                continue
+            if stat.S_ISDIR(path.lstat().st_mode):
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError:
+            deleted = False  # Still delete the others.
+    return deleted
 
 
 def ready_home(home: Path, *, recheck: bool = False) -> None:
@@ -1169,6 +1222,8 @@ def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator
     """KnowQuarry's `agy` home, checked, and locked against any other run or sign-in.
 
     The lock must cover writing the hook, running `agy` and reading the hook's log.
+    `agy`'s copies of requests are deleted at the end, however the work ended. If that
+    failed or KnowQuarry was killed, the next start deletes them or refuses to go on.
     """
     home = worker_home()
     if not create and not os.path.lexists(home):
@@ -1184,8 +1239,13 @@ def open_home(*, create: bool = False, wait: float = 0, cancel=None) -> Iterator
             if create and not os.path.lexists(home):
                 home.mkdir(mode=0o700)
             ready_home(home)
+            if not delete_copies(home):
+                raise _home_failure("copies of earlier requests can't be deleted.")
             ready = True
-            yield home
+            try:
+                yield home
+            finally:
+                delete_copies(home)
     except RuntimeFailure:
         raise
     except (Failure, OSError):
@@ -1893,8 +1953,7 @@ def detect() -> dict:
     if problem := file_problem(CLI):
         return found | {"installed": os.path.lexists(CLI), "problem": problem}
     try:
-        with _CHECKS:
-            return found | _detect(CLI)
+        return found | _detect(CLI)
     except RuntimeFailure as exc:
         # The file was checked again before each start, and no longer passed.
         problem = file_problem(CLI)
@@ -1909,7 +1968,7 @@ def _detect(executable: str) -> dict:
     with task_directory("knowquarry-antigravity-") as root:
         work = root / "work"
         try:
-            with open_home() as home:
+            with _CHECKS, open_home() as home:
                 environment = environment_for(executable, root, home)
                 version = _version_string(executable, environment, work)
                 settings_path = _write_settings(root)

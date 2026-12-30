@@ -91,12 +91,15 @@ RELEASED = {
 # maintainer's switch and checks it before every start. The request, the environment and
 # the answer checks stay the same, so the identity stays. The other identities and
 # fingerprints are unchanged. Previous fingerprint: 68f63027…89c9b7.
+# 2026-12-30, XIA-120 deleted copies: `open_home` deletes the requests and answers that `agy`
+# saved. The request and the answer checks stay the same, so the identity stays. The other
+# identities and fingerprints are unchanged. Previous fingerprint: 56b881f4…59aa78d.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "56b881f4916497b60bc3a916116378e50d8045ef5f9462216226560ae59aa78d",
+    "antigravity/1": "ebb7c964627708f35731f420b7d1d13a2dd2da944658ed3091e2f730470be75c",
 }
 
 

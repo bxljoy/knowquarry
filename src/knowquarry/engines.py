@@ -108,7 +108,8 @@ ENGINES = {
             "though the Antigravity CLI may retry transient requests internally and update "
             "itself in the background. Antigravity saves each run locally in its CLI "
             "conversation history (not ephemeral), in a separate folder that only "
-            "KnowQuarry uses. Its Google sign-in may be a private file there."
+            "KnowQuarry uses. KnowQuarry deletes these copies on your computer after each run. "
+            "Its Google sign-in may be a private file there."
         ),
         models=(),
         default_model="",
@@ -120,8 +121,9 @@ ENGINES = {
             "apply, AI credit overages may apply if enabled in your account, KnowQuarry never "
             "retries automatically (though the Antigravity CLI may retry internally and "
             "self-update), and Antigravity saves each run locally in its CLI conversation "
-            "history, in a separate folder that only KnowQuarry uses. Its Google sign-in may "
-            "be a private file there."
+            "history, in a separate folder that only KnowQuarry uses. KnowQuarry deletes these "
+            "copies on your computer after each run. Its Google sign-in may be a private file "
+            "there."
         ),
         sign_in_button="Sign in with Google (for KnowQuarry)",
         # No `sign_in_command`: `antigravity.sign_in` uses KnowQuarry's own home.
@@ -218,7 +220,8 @@ ANTIGRAVITY = {
     "unsafe_home": Readiness(
         False,
         "KnowQuarry's own Antigravity folder isn't safe to use.",
-        "It must be private and hold no rules, skills, plugins or MCP servers. "
+        "It must be private and hold no rules, skills, plugins or MCP servers, and "
+        "KnowQuarry must be able to delete Antigravity's copies of earlier requests. "
         "See docs/ANTIGRAVITY_ADAPTER.md.",
     ),
 }

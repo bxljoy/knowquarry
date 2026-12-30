@@ -138,6 +138,14 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 
 **Still open:** KnowQuarry's complete run path, including Setup, batches and Ask, hasn't used the real `agy` (Stage 1). There is no tested way to delete the saved conversations. Which transcripts may go to Google is undecided (Stage 2).
 
+## Amendment (2026-12-30 — KnowQuarry deletes the saved copies, XIA-120)
+
+**What happened:** Stage 1 passed on the real `agy` 1.6.4 (`stage1-001`, 4 calls with synthetic text). Afterwards, `agy conversations clean` deleted the conversation databases but left the full text of every request in `brain/`.
+
+**The maintainer's decision:** KnowQuarry deletes these copies itself after each run, only in its own `agy` home. The sign-in stays. If that fails, KnowQuarry says so at its next check and sends nothing more until the copies are gone. This changes decision 3 and closes the open point about deleting saved conversations. Consent texts still say that `agy` saves each run, because the copies exist during the run.
+
+**Still open:** the deletion has been tested only with a fake `agy`, and which transcripts may go to Google is undecided (Stage 2).
+
 ## Blockers before Stage 0B (closed on 2026-12-29)
 
 This table shows the state before `stage0b-004` and is kept as a record.

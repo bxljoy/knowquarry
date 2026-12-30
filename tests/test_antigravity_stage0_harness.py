@@ -3139,7 +3139,8 @@ def test_new_conversations_with_real_ids_are_counted_one_by_one(stage0_env):
         old.mkdir(parents=True)
     report = _run(stage0_env).run()
     found = _step(report, "0.6")["details"]["local_persistence_is05"]
-    assert (found["brain_entries_before"], found["brain_entries_after"]) == (2, 5)
+    # Opening the separate home deletes its old copies, and only there.
+    assert (found["brain_entries_before"], found["brain_entries_after"]) == (2, 4)
     assert found["new_brain_entry_count"] == 3
     assert found["new_brain_entry_ids"] == ["[ID]"] * 3
 

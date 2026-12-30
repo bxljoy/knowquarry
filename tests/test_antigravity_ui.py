@@ -1460,6 +1460,7 @@ def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch
     """Its checks overlap in the app and share one lock, which the stand-in above lacks."""
     agy = FakeAgy(tmp_path / "agy-bin")
     agy.switch_on(monkeypatch)
+    agy.set(login_status_seconds=0.3)
     root = tmp_path / "workspace"
     services.prepare_workspace(root)
     source = store(root, "Caches", ["Leases prevent stale fills."], video="vid1")
@@ -1471,9 +1472,23 @@ def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch
     async def steps(app, pilot):
         listed = services.list_sources(root)[0]
         assert listed.source_id == source
+        passage = evidence.Passage(
+            source_id=source,
+            title="Caches",
+            channel="",
+            published_on=None,
+            from_note=False,
+            text="Leases prevent stale fills.",
+            truncated=False,
+            terms=("leases",),
+            ref=evidence.TranscriptRef(source, "s0001", "s0001", None),
+            note=None,
+        )
+        packet = answers.pack(root, "What do leases prevent?", [passage])
         for screen, button in (
             (ConfirmAnalysis(listed, cfg), "#consent-send"),
             (ReviewBatch(cfg, (source,)), "#review-send"),
+            (ConfirmAsk(packet, cfg), "#ask-send"),
         ):
             # Again on every screen, together with a check of the Dashboard's kind.
             other = asyncio.create_task(asyncio.to_thread(antigravity.detect))

@@ -5,12 +5,14 @@ Offline, with the fake `agy` only. `tests/conftest.py` moves the home to a tempo
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import sleep
 
 import pytest
 from fake_antigravity import REAL_TOOL_LIST, FakeAgy, on_path
@@ -384,6 +386,162 @@ def test_the_lock_is_held_until_the_hook_log_is_read(fake, monkeypatch):
             "hook_failure",
         )
     ]
+
+
+def test_a_run_goes_before_queued_checks(fake, monkeypatch):
+    """Checks that follow each other at once would use up the time a run waits."""
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0.6)
+    fake.set(login_status_seconds=0.5)
+    with ThreadPoolExecutor(5) as pool:
+        checks = [pool.submit(antigravity.detect) for _ in range(4)]
+        while not antigravity._CHECKS.locked():
+            sleep(0.01)
+        run = pool.submit(ask)
+        while not antigravity._WAITING_RUNS:
+            assert not run.done(), run.result()
+            sleep(0.01)
+        assert run.result()["answer"]
+        found = [check.result()["login"] for check in checks]
+    assert found.count("google_ai_plan") >= 1
+    assert set(found) <= {"google_ai_plan", "in_use"}
+    assert antigravity._WAITING_RUNS == []
+    assert antigravity.detect()["login"] == "google_ai_plan"
+
+
+def test_a_run_waits_for_a_slow_check_but_not_for_another_run(fake, monkeypatch):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0.1)
+    fake.set(login_status_seconds=1)
+    with ThreadPoolExecutor(1) as pool:
+        check = pool.submit(antigravity.detect)
+        while not antigravity._CHECKS.locked():
+            sleep(0.01)
+        assert ask()["answer"]
+        assert check.result()["login"] == "google_ai_plan"
+    with antigravity.open_home():
+        refused(ErrorCode.BUSY, "Nothing was sent")
+    assert antigravity._WAITING_RUNS == []
+
+
+# The copies that `agy` saves
+
+
+def copies(home):
+    """Every file with text from the request. The fake saves them as the real one does."""
+    return [
+        path
+        for path in home.rglob("*")
+        if path.is_file() and b"What is BM25?" in path.read_bytes()
+    ]
+
+
+def keep_copies(monkeypatch):
+    monkeypatch.setattr(antigravity, "delete_copies", lambda home: True)
+
+
+def test_the_fake_saves_copies_like_the_real_one(fake, monkeypatch):
+    keep_copies(monkeypatch)
+    ask()
+    assert len(copies(fake.home)) == 4
+
+
+def test_a_run_leaves_no_copies_and_keeps_the_sign_in(fake):
+    token = put(fake.home, ".gemini/antigravity-cli/antigravity-oauth-token-unified")
+    other = put(fake.home, ".gemini/antigravity-cli/log/cli.log")
+    assert ask()["answer"]
+    assert copies(fake.home) == []
+    for name in antigravity.SAVED_COPIES:
+        assert not (fake.home / ".gemini/antigravity-cli" / name).exists()
+    assert token.read_text() == other.read_text() == "x"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"exit_code": 3},
+        {"raw_stdout": ""},
+        {"tool_calls": 1},
+        {"answer": "no JSON"},
+        {"seconds": 30},
+    ],
+)
+def test_a_failed_run_leaves_no_copies(fake, changes):
+    fake.set(**changes)
+    with pytest.raises(RuntimeFailure):
+        ask(timeout=2)
+    assert len(fake.sent) == 1
+    assert copies(fake.home) == []
+
+
+def test_a_canceled_run_leaves_no_copies(fake):
+    fake.set(seconds=30)
+    cancel = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        record = RunDiagnostics(cancel=cancel)
+        run = pool.submit(antigravity.call, OPTIONS, TASK, 20, record)
+        while not copies(fake.home):
+            assert not run.done(), run.result()
+            sleep(0.01)
+        cancel.set()
+        assert run.exception().code is ErrorCode.CANCELLED
+    assert copies(fake.home) == []
+
+
+@pytest.mark.parametrize("start", ["detect", "model_catalog"])
+def test_copies_of_a_killed_run_are_deleted_by_the_next_check(fake, monkeypatch, start):
+    with monkeypatch.context() as patched:
+        keep_copies(patched)
+        ask()
+    assert copies(fake.home)
+    assert getattr(antigravity, start)()
+    assert copies(fake.home) == []
+
+
+def test_copies_that_stay_keep_the_answer_but_stop_the_next_run(fake, monkeypatch):
+    delete = shutil.rmtree
+
+    def broken(path, *args, **kwargs):
+        if Path(path).name == "brain":
+            raise PermissionError("no")
+        delete(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(antigravity.shutil, "rmtree", broken)
+        assert ask()["answer"]
+        # The others are still deleted.
+        assert {"brain"} == {
+            path.relative_to(fake.home / ".gemini/antigravity-cli").parts[0]
+            for path in copies(fake.home)
+        }
+        found = antigravity.detect()
+        assert found["login"] == "unsafe_home"
+        state = engines.readiness("antigravity", found)
+        assert not state.ready and "delete" in state.hint
+        refused(ErrorCode.AUTH_MISMATCH, "can't be deleted", "Nothing was sent")
+        assert len(fake.sent) == 1
+    assert ask()["answer"]
+    assert copies(fake.home) == []
+
+
+@pytest.mark.parametrize("name", ["", ".gemini", ".gemini/antigravity-cli"])
+def test_deleting_copies_never_follows_a_link(tmp_path, name):
+    real, home = tmp_path / "real", tmp_path / "home"
+    kept = put(real, "x/.gemini/antigravity-cli/brain/own.txt")
+    link = home / name if name else home
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real / "x" / name)
+    assert not antigravity.delete_copies(home)
+    assert kept.read_text() == "x"
+
+
+def test_a_linked_copy_is_removed_without_its_target(tmp_path):
+    kept = put(tmp_path, "own/file.txt")
+    folder = tmp_path / "home/.gemini/antigravity-cli"
+    (folder / "conversations").mkdir(parents=True)
+    (folder / "brain").symlink_to(kept.parent)
+    (folder / "conversations/a.db").symlink_to(kept)
+    assert antigravity.delete_copies(tmp_path / "home")
+    assert kept.read_text() == "x"
+    assert list(folder.iterdir()) == []
 
 
 # The hook
