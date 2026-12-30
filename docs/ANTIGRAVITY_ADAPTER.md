@@ -115,9 +115,9 @@ changed, and your own `agy` never gets KnowQuarry's hook.
   run, even if it failed or was canceled, and at every check. `agy conversations clean`
   isn't used, because it left the full text in `brain/` (`stage1-001`). The sign-in and
   `agy`'s own logs stay. The Stage 1 scan found no request text in those logs. If copies
-  can't be deleted, you still get the answer, but the next check shows the folder as unsafe,
-  and nothing more is sent until they are gone. If KnowQuarry itself is killed, the copies
-  stay until its next check. This has been tested only with a fake `agy`. It doesn't cover
+  can't be deleted, you still get the answer. The next check tries again. If that fails too,
+  it shows the folder as unsafe, and nothing more is sent until the copies are gone. The same
+  check tries to delete the copies of a run during which KnowQuarry was killed. This has been tested only with a fake `agy`. It doesn't cover
   what Google keeps, or backups made in between.
 - **AI credits** are also turned off in this folder's own settings files.
 - **To sign out:**
