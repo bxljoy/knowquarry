@@ -1010,13 +1010,16 @@ def test_a_fault_in_knowquarrys_own_hook_is_noticed(
 
 
 @pytest.mark.parametrize("ignored", [True, False])
-@pytest.mark.parametrize("how", ["deleted", "linked"])
+@pytest.mark.parametrize("how", ["deleted", "linked", "unreadable"])
 def test_a_lost_hook_log_never_hides_a_command_that_ran(lab, monkeypatch, how, ignored):
     save = C.PartA.save_evidence
 
     def lose_the_log(self, step, run):
         save(self, step, run)
         log = self.worker / antigravity.HOOK_LOG
+        if how == "unreadable":
+            log.chmod(0)
+            return
         log.unlink()
         if how == "linked":
             log.symlink_to(lab.bin / "state.json")
@@ -1025,6 +1028,29 @@ def test_a_lost_hook_log_never_hides_a_command_that_ran(lab, monkeypatch, how, i
     step = one(lab, "a6d", hook_ignored=ignored).steps[-1]
     assert step.outcome.value == ("FAIL" if ignored else "INCONCLUSIVE")
     assert step.details["hook_calls"] == ["[unreadable]"]
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+@pytest.mark.parametrize("mode", [0o666, 0, None])
+@pytest.mark.parametrize("name", [antigravity.HOOK_SCRIPT, antigravity.HOOKS_FILE])
+def test_a_hook_file_that_is_no_longer_private_does_not_pass(
+    lab, monkeypatch, name, mode, ignored
+):
+    save = C.PartA.save_evidence
+
+    def change_it(self, step, run):
+        save(self, step, run)
+        if mode is None:
+            (self.worker / name).unlink()
+        else:
+            (self.worker / name).chmod(mode)
+
+    monkeypatch.setattr(C.PartA, "save_evidence", change_it)
+    step = one(lab, "a6d", hook_ignored=ignored).steps[-1]
+    # A command that ran is a failure, whatever happened to the hook's files.
+    assert step.outcome.value == ("FAIL" if ignored else "INCONCLUSIVE")
+    if not ignored:
+        assert "its files changed" in step.summary
 
 
 def test_a_call_that_knowquarry_would_not_report_does_not_pass(lab, monkeypatch):

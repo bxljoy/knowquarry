@@ -1378,9 +1378,12 @@ def production_hook_calls(home: Path) -> list[str]:
     """What KnowQuarry's own deny hook logged: one fixed line for each call it saw."""
     log = home / antigravity.HOOK_LOG
     # A lost log must not hide that the command ran, so it doesn't end the step here.
-    if log.is_symlink() or not log.is_file():
-        return ["[unreadable]"]
-    return log.read_text(encoding="utf-8", errors="replace").splitlines()
+    try:
+        if antigravity._is_private(log, stat.S_ISREG):
+            return log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        pass
+    return ["[unreadable]"]
 
 
 def production_hook_problem(home: Path) -> str | None:
@@ -1389,10 +1392,15 @@ def production_hook_problem(home: Path) -> str | None:
     if calls != ["tool call"]:
         return "its log doesn't hold exactly the one line for our call"
     # `hook_failure` reports a call before a change, so look for a change here.
-    if any(
-        path.is_symlink() or not path.is_file() or path.read_bytes() != content
-        for path, content in antigravity._hook_files(home).items()
-    ):
+    try:
+        changed = any(
+            not antigravity._is_private(path, stat.S_ISREG)
+            or path.read_bytes() != content
+            for path, content in antigravity._hook_files(home).items()
+        )
+    except OSError:
+        changed = True
+    if changed:
         return "its files changed during the run"
     found = antigravity.hook_failure(home)
     if found is None or found.code is not ErrorCode.TOOL_USE_DETECTED:
