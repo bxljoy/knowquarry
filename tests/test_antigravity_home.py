@@ -496,6 +496,24 @@ def test_copies_of_a_killed_run_are_deleted_by_the_next_check(fake, monkeypatch,
     assert copies(fake.home) == []
 
 
+@pytest.mark.parametrize("what", ["changed", "missing"])
+def test_copies_are_deleted_even_if_the_file_is_refused(fake, monkeypatch, what):
+    with monkeypatch.context() as patched:
+        keep_copies(patched)
+        ask()
+    assert copies(fake.home)
+    fake.unlock()
+    if what == "missing":
+        fake.path.unlink()
+    else:
+        fake.path.write_text("#!/bin/sh\nexit 1\n")
+    calls = len(fake.calls)
+    found = antigravity.detect()
+    assert found["problem"] and found["installed"] is (what == "changed")
+    assert copies(fake.home) == []
+    assert len(fake.calls) == calls
+
+
 def test_copies_that_stay_keep_the_answer_but_stop_the_next_run(fake, monkeypatch):
     delete = shutil.rmtree
 

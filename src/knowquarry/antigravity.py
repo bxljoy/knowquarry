@@ -52,7 +52,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -1951,6 +1951,9 @@ def detect() -> dict:
     if UNAVAILABLE:
         return found
     if problem := file_problem(CLI):
+        # Opening the home deletes copies of an earlier run. This starts no `agy`.
+        with suppress(RuntimeFailure), _CHECKS, open_home():
+            pass
         return found | {"installed": os.path.lexists(CLI), "problem": problem}
     try:
         return found | _detect(CLI)
