@@ -1,7 +1,7 @@
 # Staged Live Verification Protocol for Antigravity Runtime (XIA-108 / XIA-118)
 
 > [!IMPORTANT]
-> **Zero live diagnostics or inference are authorized by this document.** `antigravity.UNAVAILABLE` remains active across every production dispatch surface. The **Stage 0A / Stage 0B split** is implemented: **Stage 0A** (`stage0a_diagnostics.py`, 4 reviewed non-inference diagnostics, `COLLECTED` / `INCOMPLETE` only — never `PASS`) reached **`COLLECTED`** on `agy 1.6.3` (`stage0a-002`) and `agy 1.6.4` (`stage0a-003`), PR #67 (Stage 0B harness) is merged at `52cf878`, and the **2026-12-25 ADR 0009 personal-use amendment (XIA-120)** lifted the Stage 0B hold for the maintainer's personal account. **Stage 0B** (`stage0_harness.py`) targets `agy 1.6.4`. Its first run (`stage0b-002`, 2026-12-26, 1 of 3 calls) ended in **`FAIL`** at Step `0.2b` because the control test contradicted itself, so the isolated turns never ran. The second (`stage0b-003`) ended in **`FAIL`** because a global MCP server started. Isolated steps now run in KnowQuarry's separate home, with a hook that denies every tool. The third (`stage0b-004`, 2026-12-29, 3 calls) ended in **`PASS`**, and the production deny hook passed offline on 2026-12-30 (`stage0c-006`). **Stage 1 is next** and needs its own kit, review and approval. The Stage 0 tools refuse to run while `KNOWQUARRY_ANTIGRAVITY_CLI` is set.
+> **Zero live diagnostics or inference are authorized by this document.** Without the maintainer's switch (`KNOWQUARRY_ANTIGRAVITY_CLI`), `antigravity.UNAVAILABLE` remains active across every production dispatch surface. The **Stage 0A / Stage 0B split** is implemented: **Stage 0A** (`stage0a_diagnostics.py`, 4 reviewed non-inference diagnostics, `COLLECTED` / `INCOMPLETE` only — never `PASS`) reached **`COLLECTED`** on `agy 1.6.3` (`stage0a-002`) and `agy 1.6.4` (`stage0a-003`), PR #67 (Stage 0B harness) is merged at `52cf878`, and the **2026-12-25 ADR 0009 personal-use amendment (XIA-120)** lifted the Stage 0B hold for the maintainer's personal account. **Stage 0B** (`stage0_harness.py`) targets `agy 1.6.4`. Its first run (`stage0b-002`, 2026-12-26, 1 of 3 calls) ended in **`FAIL`** at Step `0.2b` because the control test contradicted itself, so the isolated turns never ran. The second (`stage0b-003`) ended in **`FAIL`** because a global MCP server started. Isolated steps now run in KnowQuarry's separate home, with a hook that denies every tool. The third (`stage0b-004`, 2026-12-29, 3 calls) ended in **`PASS`**, and the production deny hook passed offline on 2026-12-30 (`stage0c-006`). **Stage 1 is next** and needs its own kit, review and approval. The Stage 0 tools refuse to run while `KNOWQUARRY_ANTIGRAVITY_CLI` is set.
 
 ---
 
@@ -211,17 +211,19 @@ Before generating or approving any live Stage 0B manifest:
 **Stage 1.1 explicit binary & platform verification command (run before Step 1.2, 0 model calls):**
 ```sh
 AGY=/full/path/to/agy
-shasum -a 256 "$AGY"
-env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true "$AGY" --version
+APPROVED=13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926
+echo "$APPROVED  $AGY" | shasum -a 256 -c - &&
+  env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true "$AGY" --version
 uname -sm
 ```
-Start `--version` only if the hash is right. Confirm all three outputs match `binary_fingerprint.version`, `binary_fingerprint.binary_sha256`, and `provenance.platform` / `provenance.machine` recorded in the approved Stage 0B report before spending the first Stage 1 call.
+A file with another hash prints `FAILED` and is not started: stop there. `uname -sm` must print `Darwin arm64`, which the Stage 0B report records as `darwin` and `arm64`. Confirm all three outputs match `binary_fingerprint.version`, `binary_fingerprint.binary_sha256`, and `provenance.platform` / `provenance.machine` recorded in the approved Stage 0B report before spending the first Stage 1 call.
 
 **After the last call and its checks, before signing out:** test how `agy`'s own cleanup deletes the saved conversations in KnowQuarry's `agy` home. Afterwards, no file there may still contain the synthetic text, KnowQuarry must still accept the home, and the ordinary home and the `agy` file must be unchanged. No real transcript is sent (Stage 2) before this result is documented.
 
 **To sign out of KnowQuarry's `agy` home:**
 ```sh
-env -i HOME="${XDG_DATA_HOME:-$HOME/.local/share}/knowquarry/antigravity-home" \
+case "$XDG_DATA_HOME" in /*) DATA="$XDG_DATA_HOME" ;; *) DATA="$HOME/.local/share" ;; esac
+env -i HOME="$DATA/knowquarry/antigravity-home" \
   USER="$USER" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true \
   /full/path/to/agy --no-server logout
 ```

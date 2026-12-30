@@ -107,13 +107,15 @@ changed, and your own `agy` never gets KnowQuarry's hook.
 - **To sign out:**
 
   ```sh
-  env -i HOME="${XDG_DATA_HOME:-$HOME/.local/share}/knowquarry/antigravity-home" \
+  case "$XDG_DATA_HOME" in /*) DATA="$XDG_DATA_HOME" ;; *) DATA="$HOME/.local/share" ;; esac
+  env -i HOME="$DATA/knowquarry/antigravity-home" \
     USER="$USER" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true \
     /full/path/to/agy --no-server logout
   ```
 
-  Use the tested file. Don't write `~` after `HOME=`: the shell would pass it on unchanged, and
-  the command would miss this folder.
+  The first line finds the folder as KnowQuarry does, which ignores a relative
+  `XDG_DATA_HOME`. Use the tested file. Don't write `~` after `HOME=`: the shell would pass
+  it on unchanged, and the command would miss this folder.
 
   `agy` also keeps its conversations in this folder. They include the transcripts you sent.
 
