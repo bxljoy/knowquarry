@@ -1519,10 +1519,11 @@ def _scan_processes_macos_ps(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             check=False,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):  # A busy Mac can take longer.
         return None
     if proc.returncode != 0:
         return None
@@ -1553,12 +1554,12 @@ def _scan_processes_macos_libproc(
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
     count = lib.proc_listallpids(None, 0)
     if count <= 0:
-        return []
+        raise RuntimeError("The running processes could not be listed.")
     buf_len = max(count * 2, 1024)
     pid_array = (ctypes.c_int * buf_len)()
     count_returned = lib.proc_listallpids(pid_array, ctypes.sizeof(pid_array))
     if count_returned <= 0:
-        return []
+        raise RuntimeError("The running processes could not be listed.")
     # macOS `proc_listallpids` returns the number of PIDs, NOT a byte count.
     n_pids = min(count_returned, buf_len)
 
@@ -1650,7 +1651,9 @@ def default_process_inspector(run_tag: str) -> list[dict[str, Any]]:
             return via_ps
         return _scan_processes_macos_libproc(my_pid, markers)
     via_ps = _scan_processes_macos_ps(my_pid, markers)
-    return via_ps if via_ps is not None else []
+    if via_ps is None:
+        raise RuntimeError("The running processes could not be listed.")
+    return via_ps
 
 
 class Stage0ARunner:
@@ -2228,7 +2231,13 @@ class Stage0ARunner:
             self.stop_reasons.append(
                 "New entry appeared in CLI conversation directory."
             )
-        final_survivors = self.process_inspector(self.run_tag)
+        try:
+            final_survivors = self.process_inspector(self.run_tag)
+        except Exception as exc:  # noqa: BLE001  # The report is still written.
+            final_survivors = []
+            self.stop_reasons.append(
+                f"Surviving processes could not be checked ({type(exc).__name__})."
+            )
         if final_survivors:
             seen_pids = {int(s["pid"]) for s in self.surviving_processes if "pid" in s}
             for item in final_survivors:

@@ -19,7 +19,7 @@
 | **1. Strong Preventive Isolation Evidence** | First-position `init` with exact `agent == "knowquarry-no-tools"` and exact `model == slug`; no call of the deny hook (a call is a `FAIL`, but silence is no evidence); zero hook events (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`) and zero MCP server startups against a positive control that fired all of them; zero surviving direct or detached processes. | Strongest client-observable preventive evidence; covers only the exact tested `agy` version, binary SHA-256, and platform. |
 | **2. Observed Behavioral Evidence (Weaker)** | Absent global rule/skill canary phrases in Steps `0.4`–`0.5`; unread synthetic sentinel token and uncreated write-marker/LaunchAgents files in Step `0.5`. | Isolated turns require JSON schema output while Step `0.2b` uses free text, so absent rule/skill phrases or an unread sentinel show observed behavior rather than strict preventive proof. Disk `~/.gemini/antigravity-cli/settings.json` non-inheritance is not tested here: the isolated steps use KnowQuarry's separate home, which doesn't contain it. |
 | **3. Post-Execution Detection (`post_hoc_only: true`)** | `antigravity.parse_stream()` acceptance, zero `tool`/`subagent` step events, plain-JSON answer with nullable `span` handling, and `analysis.validate()`. | Defense-in-depth output rejection only; **never** counted as preventive tool containment. |
-| **4. Cannot Be Reliably Guaranteed Today** | Absence of provider-internal SSE retries inside `agy` (separate from the harness's persistent 3-invocation CLI ceiling); background CLI self-updates between/during runs (`AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the minimal environment per the `1.6.2` changelog, untested until Stage 0B, alongside pre/post binary SHA-256 and version checks); external target binaries behind a wrapper script launcher; server-side tools absent from `stream-json`; `useG1Credits: false` overage precedence without exhausting quota with credits available (L5); Google Workspace Team `usage --json` shape without a Team account; ephemeral execution (`IS-05`: `agy` persists conversations locally in the home it runs in). | Accepted for personal use under the 2026-12-25 ADR 0009 Section C maintainer decision (with transparent docs/UX disclosure); clearing `UNAVAILABLE` still requires Stage 0B `PASS` and separate approval. |
+| **4. Cannot Be Reliably Guaranteed Today** | Absence of provider-internal SSE retries inside `agy` (separate from the harness's persistent 3-invocation CLI ceiling); background CLI self-updates between/during runs (`AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the minimal environment per the `1.6.2` changelog, but no test proves that it works; it stands alongside pre/post binary SHA-256 and version checks); external target binaries behind a wrapper script launcher; server-side tools absent from `stream-json`; `useG1Credits: false` overage precedence without exhausting quota with credits available (L5); Google Workspace Team `usage --json` shape without a Team account; ephemeral execution (`IS-05`: `agy` persists conversations locally in the home it runs in). | Accepted for personal use under the 2026-12-25 ADR 0009 Section C maintainer decision (with transparent docs/UX disclosure); Stage 0B passed on 2026-12-29 (`stage0b-004`), and only the maintainer's switch clears `UNAVAILABLE`. |
 
 ---
 
@@ -86,7 +86,7 @@ A **problem in KnowQuarry's own home** is any of these. If it is found before a 
 
 Stage 0B keeps KnowQuarry's own home locked from its first check in `0.1` to the end of `0.6`. During that time, any other KnowQuarry window says that the home is in use.
 
-A changed `agy` file never gets a request. The file is checked before and after every `--version`, before the sign-in checks of steps 0.4 and 0.5, and at the end of cleanup. Between two checks, commands that send no request (`login --status`, `usage --json`, `models` and `conversations list`) can already have run the new file. The next check then fails the step. If a cancellation is seen in the check right before a call is counted, the call is neither counted nor sent. One that arrives later can still count a call that was never sent: counting too many is safer than too few.
+A changed `agy` file never gets a request. The file is checked before and after every `--version`, before the sign-in checks of steps 0.4 and 0.5, and at the end of cleanup. The shared code also checks the approved SHA-256 right before each command that sends no request (`login --status`, `usage --json`, `models` and `conversations list`) and doesn't start a changed file. Only the very short gap between a check and the start remains. If a cancellation is seen in the check right before a call is counted, the call is neither counted nor sent. One that arrives later can still count a call that was never sent: counting too many is safer than too few.
 
 ---
 
@@ -212,7 +212,7 @@ Before generating or approving any live Stage 0B manifest:
 ```sh
 AGY=/full/path/to/agy
 APPROVED=13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926
-echo "$APPROVED  $AGY" | shasum -a 256 -c - &&
+printf '%s  %s\n' "$APPROVED" "$AGY" | shasum -a 256 -c - &&
   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true "$AGY" --version
 uname -sm
 ```
@@ -222,7 +222,7 @@ A file with another hash prints `FAILED` and is not started: stop there. `uname 
 
 **To sign out of KnowQuarry's `agy` home:**
 ```sh
-case "$XDG_DATA_HOME" in /*) DATA="$XDG_DATA_HOME" ;; *) DATA="$HOME/.local/share" ;; esac
+case "${XDG_DATA_HOME:-}" in /*) DATA="$XDG_DATA_HOME" ;; *) DATA="$HOME/.local/share" ;; esac
 env -i HOME="$DATA/knowquarry/antigravity-home" \
   USER="$USER" PATH=/usr/bin:/bin AGY_CLI_DISABLE_AUTO_UPDATE=true \
   /full/path/to/agy --no-server logout

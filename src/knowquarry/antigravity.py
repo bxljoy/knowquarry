@@ -718,6 +718,27 @@ def _executable_fingerprint(executable: str) -> tuple[str, str] | None:
         return None
 
 
+def _has_access_rules(*paths: Path) -> bool:
+    """Whether macOS has an access control list here, which the mode bits don't show.
+
+    `os.access` isn't enough: it misses a rule that only allows to append to a file or to
+    add one to a folder, and every rule for another user.
+    """
+    if sys.platform != "darwin":
+        return False
+    listing = subprocess.run(
+        ["/bin/ls", "-lde", "-q", *map(str, paths)],  # One line, whatever the name.
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=10,
+        check=True,
+        env={},
+    )
+    return len(listing.stdout.splitlines()) != len(
+        paths
+    )  # One more line for each rule.
+
+
 def _location_problem(executable: str) -> str:
     """Why KnowQuarry's own `agy` may not stay where it is, or an empty string.
 
@@ -736,14 +757,13 @@ def _location_problem(executable: str) -> str:
             return "it isn't a regular file, or it has a second hard link"
         if any(one.st_uid not in (0, os.getuid()) for one in (file, folder)):
             return "it or its folder belongs to another user"
-        # `os.access` also sees what an access control list allows this user.
-        if (file.st_mode | folder.st_mode) & 0o222 or any(
-            os.access(one, os.W_OK) for one in (path, path.parent)
-        ):
+        if (file.st_mode | folder.st_mode) & 0o222:
             return "it or its folder isn't read-only"
+        if _has_access_rules(path, path.parent):
+            return "it or its folder has an access control list (`chmod -N` removes it)"
         if os.listdir(path.parent) != ["agy"]:
             return "its folder holds something else too"
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return "it or its folder can't be read"
     return ""
 
@@ -764,13 +784,18 @@ def file_problem(executable: str, approved_sha256: str | None = None) -> str:
     else:
         if not UNAVAILABLE:
             return "a hash approved for a test doesn't count while the engine is on"
-        if not SHA256_HEX.fullmatch(approved_sha256):
+        if not isinstance(approved_sha256, str) or not SHA256_HEX.fullmatch(
+            approved_sha256
+        ):
             return "the approved hash isn't a SHA-256"
         expected = approved_sha256
     found = _executable_fingerprint(executable)
     if found is None:
         return "it can't be read"
     return "" if found[1] == expected else "its SHA-256 isn't the approved one"
+
+
+FILE_REFUSED = (ErrorCode.EXECUTABLE_MISSING, ErrorCode.ENGINE_UNAVAILABLE)
 
 
 def _require_file(executable: str, approved_sha256: str | None = None) -> None:
@@ -1862,9 +1887,12 @@ def detect() -> dict:
         return found | {"installed": os.path.lexists(CLI), "problem": problem}
     try:
         return found | _detect(CLI)
-    except RuntimeFailure:
+    except RuntimeFailure as exc:
         # The file was checked again before each start, and no longer passed.
-        if problem := file_problem(CLI):
+        problem = file_problem(CLI)
+        if not problem and exc.code in FILE_REFUSED:
+            problem = "it changed for a moment while it was being checked"
+        if problem:
             return found | {"installed": os.path.lexists(CLI), "problem": problem}
         raise
 
@@ -1879,6 +1907,8 @@ def _detect(executable: str) -> dict:
                 settings_path = _write_settings(root)
                 login = login_state(executable, environment, work, settings_path)
         except RuntimeFailure as exc:
+            if exc.code in FILE_REFUSED:
+                raise  # The file was refused, which says nothing about the home.
             if exc.code is ErrorCode.BUSY:
                 login = "in_use"
             else:
