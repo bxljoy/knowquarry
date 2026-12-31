@@ -94,12 +94,15 @@ RELEASED = {
 # 2026-12-30, XIA-120 deleted copies: `open_home` deletes the requests and answers that `agy`
 # saved. The request and the answer checks stay the same, so the identity stays. The other
 # identities and fingerprints are unchanged. Previous fingerprint: 56b881f4…59aa78d.
+# 2026-12-31, XIA-120 cached copy: `open_home` also deletes `cache/conversation_metadata.json`.
+# The request and the answer checks stay the same, so the identity stays. The other
+# identities and fingerprints are unchanged. Previous fingerprint: b050eb89…e605676.
 CONTRACTS = {
     RELEASED[
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "b050eb896167f0ce35668b4d9e0a72580fefe5c3c347b6fce8da29712e605676",
+    "antigravity/1": "fa6d37a0cb0ddb3b81170e9f37e7e5f5aea2c4ded48302fc18d938bf4122b248",
 }
 
 

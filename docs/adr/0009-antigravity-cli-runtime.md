@@ -146,7 +146,11 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 
 **How it is built:** if deleting fails, KnowQuarry says so beside the result and in `run.json`. It tries again at its next check, even with the switch off, and sends nothing more until the copies are gone.
 
-**Still open:** the deletion has been tested only with a fake `agy`, and which transcripts may go to Google is undecided (Stage 2).
+**Tested on 2026-12-31:** the deletion passed on the real `agy` 1.6.4 (`stage1-002`, 3 calls with synthetic text, one of them canceled). No text was found afterwards, and the sign-in and the next run still worked.
+
+**Added after that test:** KnowQuarry also deletes `cache/conversation_metadata.json`. It was there after `stage1-001`, but never appeared in `stage1-002`, so what it holds is unknown. `agy` worked without it in `stage1-002`, so this needs no new run.
+
+**Still open:** which transcripts may go to Google (Stage 2).
 
 ## Blockers before Stage 0B (closed on 2026-12-29)
 
