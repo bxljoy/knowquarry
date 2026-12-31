@@ -2139,6 +2139,7 @@ class Stage0Harness:
             None  # KnowQuarry's own `agy` home, once it is locked.
         )
         self._home_lock = contextlib.ExitStack()
+        self.home_record = RunDiagnostics()  # Told if copies stay in that home.
         self.worker_was_ready = False  # Set once step 0.1 has passed.
 
     def _open_home(self, step_id: str, step_name: str) -> Path | None:
@@ -2169,8 +2170,17 @@ class Stage0Harness:
         if self._home is None:
             # As the adapter does, wait for a short check by another window.
             self._home = self._home_lock.enter_context(
-                antigravity.open_home(wait=antigravity.HOME_WAIT, cancel=cancel)
+                antigravity.open_home(
+                    wait=antigravity.HOME_WAIT, cancel=cancel, record=self.home_record
+                )
             )
+            # Opening it deleted the copies of earlier runs, so count from here.
+            if self.local_persistence_before is not None:
+                self.local_persistence_before |= {
+                    home: listed
+                    for home, listed in self._persistence().items()
+                    if home == "worker"
+                }
         else:
             antigravity.ready_home(self._home, recheck=self.worker_was_ready)
         return self._home
@@ -4336,11 +4346,16 @@ class Stage0Harness:
                     # Canceled while it was written, so write it again as a failure.
                     report = self._finalize_report(update_latest_alias=alias)
             finally:
-                self._home_lock.close()
-                if self._home_lock_fd is not None:
-                    self._owns_canary_home_lock = False
-                    _release_canary_home_lock(self._home_lock_fd)
-                    self._home_lock_fd = None
+                try:
+                    self._home_lock.close()
+                finally:
+                    if self._home_lock_fd is not None:
+                        self._owns_canary_home_lock = False
+                        _release_canary_home_lock(self._home_lock_fd)
+                        self._home_lock_fd = None
+                if self.home_record.notice:
+                    with contextlib.suppress(OSError):  # The report matters more.
+                        print(self.home_record.notice, file=sys.stderr)
             return report
 
     def _finalize_report(self, *, update_latest_alias: bool = True) -> dict[str, Any]:

@@ -20,6 +20,7 @@ from .archive import Failure, ingest
 
 
 def doctor(root, args):
+    left = engines.antigravity.clean_up()
     with tempfile.TemporaryFile(dir=root) as probe:
         probe.write(b"ok")
     return {
@@ -37,7 +38,7 @@ def doctor(root, args):
         },
         "youtube": youtube.detect().as_dict(),
         "search": search.available(),
-    }
+    } | ({"antigravity_copies": left} if left else {})
 
 
 def acquire(root, args):
@@ -423,6 +424,8 @@ def main():
     except sqlite3.Error:
         print("Workspace database operation failed", file=sys.stderr)
         return 2
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         print("Invalid data or inaccessible workspace", file=sys.stderr)
+        if notice := getattr(exc, "notice", ""):
+            print(notice, file=sys.stderr)
         return 2

@@ -8,6 +8,8 @@ switches from one engine to another.
 from dataclasses import dataclass
 
 from . import antigravity, claude_code, claude_plan, codex, config
+from .archive import Failure
+from .runtime import ErrorCode
 
 # A saved effort of None means Medium wherever the model supports it.
 PROVIDER_DEFAULT = "default"  # Saved when the user prefers the provider's own effort.
@@ -108,7 +110,10 @@ ENGINES = {
             "though the Antigravity CLI may retry transient requests internally and update "
             "itself in the background. Antigravity saves each run locally in its CLI "
             "conversation history (not ephemeral), in a separate folder that only "
-            "KnowQuarry uses. Its Google sign-in may be a private file there."
+            "KnowQuarry uses. KnowQuarry deletes these copies on your computer after each run. "
+            "If that fails or KnowQuarry is killed, it tries again at its next check and "
+            "sends nothing more until they are gone. "
+            "Its Google sign-in may be a private file there."
         ),
         models=(),
         default_model="",
@@ -120,8 +125,10 @@ ENGINES = {
             "apply, AI credit overages may apply if enabled in your account, KnowQuarry never "
             "retries automatically (though the Antigravity CLI may retry internally and "
             "self-update), and Antigravity saves each run locally in its CLI conversation "
-            "history, in a separate folder that only KnowQuarry uses. Its Google sign-in may "
-            "be a private file there."
+            "history, in a separate folder that only KnowQuarry uses. KnowQuarry deletes these "
+            "copies on your computer after each run. If that fails or KnowQuarry is killed, "
+            "it tries again at its next check and sends nothing more until they are gone. Its "
+            "Google sign-in may be a private file there."
         ),
         sign_in_button="Sign in with Google (for KnowQuarry)",
         # No `sign_in_command`: `antigravity.sign_in` uses KnowQuarry's own home.
@@ -218,7 +225,8 @@ ANTIGRAVITY = {
     "unsafe_home": Readiness(
         False,
         "KnowQuarry's own Antigravity folder isn't safe to use.",
-        "It must be private and hold no rules, skills, plugins or MCP servers. "
+        "It must be private and hold no rules, skills, plugins or MCP servers, and "
+        "KnowQuarry must be able to delete Antigravity's copies of earlier requests. "
         "See docs/ANTIGRAVITY_ADAPTER.md.",
     ),
 }
@@ -367,6 +375,16 @@ def probe_models(probes, key):
     if not has_model_catalog(key):
         return None
     return probes.models(key)
+
+
+def unless_busy(probe, *args):
+    """What a probe found, or why it couldn't look: another run or sign-in is active."""
+    try:
+        return probe(*args), None
+    except Failure as exc:
+        if getattr(exc, "code", None) is not ErrorCode.BUSY:
+            raise
+        return None, ANTIGRAVITY["in_use"]
 
 
 def recommended_model(key, listed=None):

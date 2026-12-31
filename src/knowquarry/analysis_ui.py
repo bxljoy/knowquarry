@@ -11,7 +11,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Input, Label, Select
+from textual.widgets import Button, Input, Label, Select
 
 from . import engines, services
 
@@ -30,6 +30,7 @@ class AnalysisChoice(Vertical):
     AnalysisChoice Horizontal { height: auto; }
     AnalysisChoice Label { width: 8; }
     AnalysisChoice Select { width: 1fr; min-width: 0; }
+    AnalysisChoice Button { display: none; }
     """
     ROWS: ClassVar = (("engine", "Engine"), ("model", "Model"), ("effort", "Effort"))
 
@@ -75,6 +76,7 @@ class AnalysisChoice(Vertical):
                     compact=True,
                     id="analysis-custom",
                 )
+        yield Button("Check again", compact=True, id="analysis-again")
 
     def on_mount(self):
         self.refresh_choice()
@@ -191,6 +193,18 @@ class AnalysisChoice(Vertical):
         event.stop()
         self.post_message(self.Changed())
 
+    @on(Button.Pressed, "#analysis-again")
+    def check_again(self, event):
+        event.stop()
+        self.checked = self.wanted = self.readiness = None
+        self.refresh_choice()
+
+    def show_again(self):
+        """Offer another check only when the last one found a problem with the engine."""
+        self.query_one("#analysis-again").display = (
+            self.checked == self.engine and not self.readiness.ready
+        )
+
     def saved_model(self):
         return self.config.model if self.engine == self.config.runtime else None
 
@@ -208,6 +222,7 @@ class AnalysisChoice(Vertical):
         if wanted != self.wanted:
             self.wanted, self.loaded = wanted, None
             self.query_one("#analysis-effort-row").display = False
+            self.query_one("#analysis-again").display = False
             self.load(*wanted)
         self.post_message(self.Changed())
 
@@ -219,14 +234,18 @@ class AnalysisChoice(Vertical):
             return
         if self.checked != engine:
             # Asked again for every change of engine, so a new sign-in is noticed.
-            found, listed = await asyncio.gather(
+            found, (listed, busy) = await asyncio.gather(
                 asyncio.to_thread(probes.readiness, engine),
-                asyncio.to_thread(engines.probe_models, probes, engine),
+                asyncio.to_thread(
+                    engines.unless_busy, engines.probe_models, probes, engine
+                ),
             )
-            self.readiness, self.checked, self.listed = found, engine, listed
+            self.readiness, self.checked = busy or found, engine
+            self.listed = listed
             self.show_models(self.value("model"))
             model = self.model
             self.wanted = engine, model
+        self.show_again()
         if engine_info.explicit_effort and not self.readiness.ready:
             self.query_one("#analysis-effort-row").display = False
             self.loaded = engine, model
@@ -238,7 +257,15 @@ class AnalysisChoice(Vertical):
             return
         levels = ()
         if not self.custom:
-            levels = await asyncio.to_thread(probes.efforts, engine, model)
+            levels, busy = await asyncio.to_thread(
+                engines.unless_busy, probes.efforts, engine, model
+            )
+            if busy:
+                self.readiness = busy
+                self.show_again()
+                self.loaded = engine, model
+                self.post_message(self.Changed())
+                return
         same = (engine, model) == (self.config.runtime, self.config.model)
         allow_default = not engine_info.explicit_effort
         options, value, self.effort_note = engines.effort_choice(

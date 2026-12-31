@@ -5,17 +5,19 @@ Offline, with the fake `agy` only. `tests/conftest.py` moves the home to a tempo
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 from fake_antigravity import REAL_TOOL_LIST, FakeAgy, on_path
 
-from knowquarry import antigravity, engines
+from knowquarry import antigravity, engines, services
 from knowquarry.runtime import ErrorCode, RunDiagnostics, RuntimeFailure, Task
 
 OPTIONS = antigravity.Options("gemini-4-neon", "medium")
@@ -311,7 +313,9 @@ def test_setup_shows_that_the_home_is_in_use(fake):
     with antigravity.open_home():
         found = antigravity.detect()
         assert (found["version"], found["login"]) == ("1.6.4", "in_use")
-        assert antigravity.model_catalog() == {}
+        with pytest.raises(RuntimeFailure) as caught:
+            antigravity.model_catalog()  # Not an empty list: nothing was looked up.
+        assert caught.value.code is ErrorCode.BUSY
         assert str(fake.home) not in {call["env"]["HOME"] for call in fake.calls}
     state = engines.readiness("antigravity", found)
     assert not state.ready and "busy" in str(state)
@@ -384,6 +388,445 @@ def test_the_lock_is_held_until_the_hook_log_is_read(fake, monkeypatch):
             "hook_failure",
         )
     ]
+
+
+def in_check(monkeypatch):
+    """Events that say when a check holds the home, and that let it go on."""
+    entered, leave = threading.Event(), threading.Event()
+    real = antigravity.login_state
+
+    def login_state(*args, **kwargs):
+        if antigravity._CHECKS.locked() and not entered.is_set():
+            entered.set()
+            assert leave.wait(20)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(antigravity, "login_state", login_state)
+    return entered, leave
+
+
+def until_waiting():
+    until = monotonic() + 20
+    while not antigravity._WAITING_RUNS:
+        assert monotonic() < until
+        sleep(0.01)
+
+
+def test_a_run_goes_before_queued_checks(fake, monkeypatch):
+    """Checks that follow each other at once would use up the time a run waits."""
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0)
+    entered, leave = in_check(monkeypatch)
+    order, real = [], antigravity.run_process
+
+    def run_process(*args, **kwargs):
+        order.append("run")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(antigravity, "run_process", run_process)
+
+    def check():
+        login = antigravity.detect()["login"]
+        order.append(login)
+        return login
+
+    with ThreadPoolExecutor(5) as pool:
+        first = pool.submit(check)
+        assert entered.wait(20)
+        run = pool.submit(ask)
+        until_waiting()
+        queued = [pool.submit(check) for _ in range(3)]
+        leave.set()
+        assert run.result()["answer"]
+        assert first.result() == "google_ai_plan"
+        # None of them held the home while the run waited or worked.
+        assert "google_ai_plan" not in order[1 : order.index("run")]
+        assert "in_use" in [one.result() for one in queued]
+    assert antigravity._WAITING_RUNS == []
+    assert antigravity.detect()["login"] == "google_ai_plan"
+
+
+def test_a_check_gives_way_to_a_waiting_run(fake, monkeypatch):
+    monkeypatch.setattr(antigravity, "_WAITING_RUNS", [object()])
+    assert antigravity.detect()["login"] == "in_use"
+    for probe in (antigravity.model_catalog, antigravity.list_models):
+        with pytest.raises(RuntimeFailure) as caught:
+            probe()
+        assert caught.value.code is ErrorCode.BUSY
+
+
+def test_a_busy_check_doesnt_hold_up_the_others(fake, monkeypatch):
+    """Reading only the version needs no home, so other checks don't wait for it."""
+    held, real = [], antigravity._version_string
+
+    def version(*args, **kwargs):
+        held.append(antigravity._CHECKS.locked())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(antigravity, "_version_string", version)
+    with antigravity.open_home():
+        assert antigravity.detect()["login"] == "in_use"
+    assert held == [False]
+
+
+@pytest.mark.parametrize("start", ["run", "sign_in"])
+def test_a_run_or_sign_in_waits_for_a_check_but_not_for_another_run(
+    fake, monkeypatch, start
+):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 0)
+    begin = ask
+    if start == "sign_in":
+        signing_in(fake, monkeypatch)
+        begin = antigravity.sign_in
+    entered, leave = in_check(monkeypatch)
+    with ThreadPoolExecutor(2) as pool:
+        check = pool.submit(antigravity.detect)
+        assert entered.wait(20)
+        run = pool.submit(begin)
+        until_waiting()
+        sleep(0.3)  # Longer than one look at the lock.
+        assert not run.done()
+        leave.set()
+        run.result()
+        assert check.result()["login"] == "google_ai_plan"
+    with antigravity.open_home(), pytest.raises(RuntimeFailure) as caught:
+        begin()
+    assert caught.value.code is ErrorCode.BUSY
+    assert antigravity._WAITING_RUNS == []
+
+
+def test_a_run_waits_no_longer_than_its_time_limit(fake, monkeypatch):
+    entered, leave = in_check(monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        check = pool.submit(antigravity.detect)
+        assert entered.wait(20)
+        with pytest.raises(RuntimeFailure) as caught:
+            ask(timeout=0.3)
+        assert caught.value.code is ErrorCode.BUSY
+        leave.set()
+        check.result()
+    assert antigravity._WAITING_RUNS == [] and fake.sent == []
+
+
+def test_canceling_while_waiting_leaves_nothing_behind(fake, monkeypatch):
+    monkeypatch.setattr(antigravity, "HOME_WAIT", 20)
+    cancel = threading.Event()
+    with antigravity.open_home(), ThreadPoolExecutor(1) as pool:
+        record = RunDiagnostics(cancel=cancel)
+        run = pool.submit(antigravity.call, OPTIONS, TASK, 20, record)
+        until_waiting()
+        cancel.set()
+        assert run.exception().code is ErrorCode.CANCELLED
+    assert antigravity._WAITING_RUNS == []
+
+
+def test_a_run_canceled_before_it_starts_changes_nothing(fake):
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(RuntimeFailure) as caught:
+        antigravity.call(OPTIONS, TASK, 20, RunDiagnostics(cancel=cancel))
+    assert caught.value.code is ErrorCode.CANCELLED
+    assert fake.calls == [] and not (fake.home / antigravity.HOOKS_FILE).exists()
+
+
+# The copies that `agy` saves
+
+
+def copies(home):
+    """Every file with text from the request. The fake saves them as the real one does."""
+    found = []
+    for path in home.rglob("*"):
+        try:
+            if path.is_file() and b"What is BM25?" in path.read_bytes():
+                found.append(path)
+        except FileNotFoundError:
+            pass  # KnowQuarry replaces its own files while a run starts.
+    return found
+
+
+def keep_copies(monkeypatch):
+    monkeypatch.setattr(antigravity, "delete_copies", lambda home: True)
+
+
+def test_the_fake_saves_copies_like_the_real_one(fake, monkeypatch):
+    keep_copies(monkeypatch)
+    ask()
+    assert len(copies(fake.home)) == 4
+
+
+def test_a_run_leaves_no_copies_and_keeps_the_sign_in(fake):
+    token = put(fake.home, ".gemini/antigravity-cli/antigravity-oauth-token-unified")
+    other = put(fake.home, ".gemini/antigravity-cli/log/cli.log")
+    assert ask()["answer"]
+    assert copies(fake.home) == []
+    for name in antigravity.SAVED_COPIES:
+        assert not (fake.home / ".gemini/antigravity-cli" / name).exists()
+    assert token.read_text() == other.read_text() == "x"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"exit_code": 3},
+        {"raw_stdout": ""},
+        {"tool_calls": 1},
+        {"answer": "no JSON"},
+        {"seconds": 30},
+    ],
+)
+def test_a_failed_run_leaves_no_copies(fake, changes):
+    fake.set(**changes)
+    with pytest.raises(RuntimeFailure):
+        ask(timeout=2)
+    assert len(fake.sent) == 1
+    assert copies(fake.home) == []
+
+
+def test_a_canceled_run_leaves_no_copies(fake):
+    fake.set(seconds=30)
+    cancel = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        record = RunDiagnostics(cancel=cancel)
+        run = pool.submit(antigravity.call, OPTIONS, TASK, 20, record)
+        while not copies(fake.home):
+            assert not run.done(), run.result()
+            sleep(0.01)
+        cancel.set()
+        assert run.exception().code is ErrorCode.CANCELLED
+    assert copies(fake.home) == []
+
+
+@pytest.mark.parametrize("start", ["detect", "model_catalog"])
+def test_copies_of_a_killed_run_are_deleted_by_the_next_check(fake, monkeypatch, start):
+    with monkeypatch.context() as patched:
+        keep_copies(patched)
+        ask()
+    assert copies(fake.home)
+    assert getattr(antigravity, start)()
+    assert copies(fake.home) == []
+
+
+@pytest.mark.parametrize("what", ["changed", "missing"])
+def test_copies_are_deleted_even_if_the_file_is_refused(fake, monkeypatch, what):
+    with monkeypatch.context() as patched:
+        keep_copies(patched)
+        ask()
+    assert copies(fake.home)
+    fake.unlock()
+    if what == "missing":
+        fake.path.unlink()
+    else:
+        fake.path.write_text("#!/bin/sh\nexit 1\n")
+    calls = len(fake.calls)
+    found = antigravity.detect()
+    assert found["problem"] and found["installed"] is (what == "changed")
+    assert copies(fake.home) == []
+    assert len(fake.calls) == calls
+
+
+def test_copies_that_stay_keep_the_answer_but_stop_the_next_run(fake, monkeypatch):
+    delete = shutil.rmtree
+
+    def broken(path, *args, **kwargs):
+        if Path(path).name == "brain":
+            raise PermissionError("no")
+        delete(path, *args, **kwargs)
+
+    record = RunDiagnostics()
+    with monkeypatch.context() as patched:
+        patched.setattr(antigravity.shutil, "rmtree", broken)
+        assert antigravity.call(OPTIONS, TASK, 20, record)["answer"]
+        assert record.notice == antigravity.COPIES_LEFT
+        # The others are still deleted.
+        assert {"brain"} == {
+            path.relative_to(fake.home / ".gemini/antigravity-cli").parts[0]
+            for path in copies(fake.home)
+        }
+        found = antigravity.detect()
+        assert found["login"] == "unsafe_home"
+        state = engines.readiness("antigravity", found)
+        assert not state.ready and "delete" in state.hint
+        assert antigravity.model_catalog() == {}
+        with pytest.raises(RuntimeFailure, match="can't be deleted"):
+            antigravity.sign_in()
+        assert antigravity.clean_up() == antigravity.COPIES_LEFT
+        refused(ErrorCode.AUTH_MISMATCH, "can't be deleted", "Nothing was sent")
+        assert len(fake.sent) == 1
+    assert ask()["answer"]
+    assert copies(fake.home) == []
+
+
+def saved_text(home):
+    return put(home, ".gemini/antigravity-cli/brain/own/text.jsonl")
+
+
+@pytest.mark.parametrize(
+    "name", ["", ".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/brain"]
+)
+def test_deleting_copies_never_follows_a_link(tmp_path, name):
+    real, home = tmp_path / "real", tmp_path / "home"
+    kept = saved_text(real / "x")
+    link = home / name if name else home
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real / "x" / name)
+    assert not antigravity.delete_copies(home)
+    assert kept.read_text() == "x" and link.is_symlink()
+
+
+def test_copies_behind_a_linked_parent_or_in_the_users_home_stay(tmp_path, monkeypatch):
+    kept = saved_text(tmp_path / "real/home")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert not antigravity.delete_copies(tmp_path / "link/home")
+    monkeypatch.setenv("HOME", str(tmp_path / "real/home"))
+    assert not antigravity.delete_copies(tmp_path / "real/home")
+    assert kept.read_text() == "x"
+
+
+def test_copies_are_deleted_even_if_the_users_home_is_missing(tmp_path, monkeypatch):
+    kept = saved_text(tmp_path / "home")
+    monkeypatch.setenv("HOME", str(tmp_path / "missing"))
+    assert antigravity.delete_copies(tmp_path / "home")
+    assert not kept.exists()
+
+
+@pytest.mark.parametrize("name", ["parent", ".gemini", ".gemini/antigravity-cli"])
+def test_a_folder_replaced_by_a_link_during_the_run(fake, tmp_path, name):
+    """What the link leads to stays, and the user is told that copies may be left."""
+    outside = tmp_path / "outside"
+    kept = saved_text(outside / fake.home.name)
+    record = RunDiagnostics()
+    with antigravity.open_home(wait=0, record=record) as home:
+        path = home.parent if name == "parent" else home / name
+        path.mkdir(exist_ok=True)
+        path.rename(tmp_path / "moved")
+        path.symlink_to(outside if name == "parent" else outside / home.name / name)
+    assert record.notice == antigravity.COPIES_LEFT
+    assert kept.read_text() == "x"
+
+
+@pytest.mark.parametrize("name", [".gemini", ".gemini/antigravity-cli"])
+@pytest.mark.parametrize("mode", [0o600, 0o400, 0o000])
+def test_a_folder_that_cant_be_opened_is_no_success(tmp_path, name, mode):
+    kept = saved_text(tmp_path)
+    (tmp_path / name).chmod(mode)
+    try:
+        assert not antigravity.delete_copies(tmp_path)
+    finally:
+        (tmp_path / name).chmod(0o700)
+    assert kept.exists()
+
+
+def test_one_locked_copy_doesnt_save_the_others(tmp_path):
+    brain = tmp_path / ".gemini/antigravity-cli/brain"
+    for number in range(10):
+        put(brain, f"{number}/text.jsonl")
+    (brain / "5").chmod(0o500)
+    try:
+        assert not antigravity.delete_copies(tmp_path)
+        assert [path.name for path in brain.iterdir()] == ["5"]
+    finally:
+        (brain / "5").chmod(0o700)
+    assert antigravity.delete_copies(tmp_path) and not brain.exists()
+
+
+def test_every_file_of_the_index_is_deleted(tmp_path, monkeypatch):
+    folder = tmp_path / ".gemini/antigravity-cli"
+    for end in ("", "-journal", "-shm", "-wal"):
+        put(folder, f"conversation_summaries.db{end}")
+    (folder / "conversations").mkdir()
+    (folder / "conversations/a.db").symlink_to(put(tmp_path, "own.txt"))
+    with monkeypatch.context() as patched:
+
+        def broken(*args, **kwargs):
+            raise PermissionError("no")
+
+        patched.setattr(antigravity.os, "unlink", broken)
+        assert not antigravity.delete_copies(tmp_path)
+    assert antigravity.delete_copies(tmp_path)
+    assert list(folder.iterdir()) == [] and (tmp_path / "own.txt").exists()
+
+
+def killed(fake, monkeypatch):
+    """The state after KnowQuarry was killed during a run."""
+    with monkeypatch.context() as patched:
+        keep_copies(patched)
+        ask()
+    assert copies(fake.home)
+
+
+@pytest.mark.parametrize("name", [".gemini/GEMINI.md", "brain"])
+def test_an_unsafe_home_doesnt_keep_the_copies(fake, monkeypatch, name):
+    killed(fake, monkeypatch)
+    if name == "brain":  # It looks like a sign-in file that others can read.
+        name = ".gemini/antigravity-cli/brain/x/my-token.txt"
+        put(fake.home, name, mode=0o644)
+        assert antigravity.detect()["login"] == "google_ai_plan"
+    else:
+        put(fake.home, name)
+        assert antigravity.detect()["login"] == "unsafe_home"
+    assert copies(fake.home) == []
+
+
+@pytest.mark.parametrize("start", ["run", "off"])
+def test_copies_are_deleted_without_a_usable_engine(fake, monkeypatch, start):
+    killed(fake, monkeypatch)
+    calls = len(fake.calls)
+    if start == "off":
+        monkeypatch.setattr(antigravity, "UNAVAILABLE", "It is off.")
+        hook = (fake.home / antigravity.HOOKS_FILE).stat().st_mtime_ns
+        checks, _ = services.environment_checks()
+        assert "Antigravity copies" not in [check.name for check in checks]
+        assert (fake.home / antigravity.HOOKS_FILE).stat().st_mtime_ns == hook
+    else:
+        fake.unlock()
+        fake.path.unlink()
+        with pytest.raises(RuntimeFailure):
+            ask()
+    assert copies(fake.home) == [] and len(fake.calls) == calls
+
+
+def test_a_failed_cleanup_is_reported_even_if_the_engine_is_off(fake, monkeypatch):
+    killed(fake, monkeypatch)
+    monkeypatch.setattr(antigravity, "delete_copies", lambda home: False)
+    with monkeypatch.context() as patched:
+        patched.setattr(antigravity, "UNAVAILABLE", "It is off.")
+        rows = {one.name: one for one in services.environment_checks()[0]}
+        assert rows["Antigravity copies"].status == "warning"
+        assert "couldn't be deleted" in rows["Antigravity copies"].detail
+        assert not rows["Antigravity copies"].detail.endswith(
+            "."
+        )  # The screen adds it.
+    fake.unlock()
+    fake.path.unlink()
+    assert "couldn't be deleted" in antigravity.detect()["problem"]
+    record = RunDiagnostics()
+    with pytest.raises(RuntimeFailure):
+        antigravity.call(OPTIONS, TASK, 20, record)
+    assert record.notice == antigravity.COPIES_LEFT
+
+
+def test_cleaning_up_leaves_an_active_run_alone_and_makes_nothing(fake):
+    with antigravity.open_home() as home:
+        kept = saved_text(home)
+        assert antigravity.clean_up() == "" and kept.exists()
+    shutil.rmtree(fake.home.parent)
+    assert antigravity.clean_up() == "" and not fake.home.parent.exists()
+
+
+def test_a_check_that_leaves_copies_isnt_a_success(fake, monkeypatch):
+    results = iter([True, False])
+    monkeypatch.setattr(antigravity, "delete_copies", lambda home: next(results))
+    assert antigravity.detect()["login"] == "unsafe_home"
+
+
+def test_a_failed_run_keeps_its_error_and_adds_the_notice(fake, monkeypatch):
+    fake.set(exit_code=1)
+    results = iter([True, False])
+    monkeypatch.setattr(antigravity, "delete_copies", lambda home: next(results))
+    record = RunDiagnostics()
+    with pytest.raises(RuntimeFailure) as caught:
+        antigravity.call(OPTIONS, TASK, 20, record)
+    assert caught.value.code is ErrorCode.PROCESS_FAILED
+    assert record.notice == antigravity.COPIES_LEFT
 
 
 # The hook

@@ -273,6 +273,7 @@ class SetupScreen(Screen):
                         )
                 yield Plain("", id="engine-status")
                 yield Button("Sign in", id="sign-in")
+                yield Button("Check again", id="check-engine")
             with VerticalScroll(id="model"):
                 yield Label("Which model?", classes="title")
                 yield Plain("", id="model-help")
@@ -346,18 +347,22 @@ class SetupScreen(Screen):
         self.query_one("#model-effort").display = False
         self.query_one("#model-effort-label").display = False
         self.update_step_indicator()
+        self.query_one("#check-engine").display = False
         self.update_youtube()
         self.load_checks()
 
     @work(thread=True, exclusive=True, group="checks")
     def load_checks(self):
         checks, found = self.app.probes.checks()
-        states = engines.states(found)
-        models = {
-            key: engines.probe_models(self.app.probes, key)
-            for key, state in states.items()
-            if state.ready and engines.has_model_catalog(key)
-        }
+        models = {}
+        for key, state in engines.states(found).items():
+            if not state.ready or not engines.has_model_catalog(key):
+                continue
+            models[key], busy = engines.unless_busy(
+                engines.probe_models, self.app.probes, key
+            )
+            if busy:
+                found = found | {key: found[key] | {"login": "in_use"}}
         tooling = found.get("youtube_tooling") or self.app.probes.youtube()
         plan = self.app.probes.install_plan(tooling)
         self.app.call_from_thread(
@@ -378,6 +383,8 @@ class SetupScreen(Screen):
         )
         self.query_one("#checks", Static).update("\n".join(lines))
         self.query_one("#next").disabled = False
+        for name in ("#sign-in", "#check-engine"):
+            self.query_one(name).disabled = False
         self.update_engine(initial=True)
         self.update_models()
         self.update_step_indicator()
@@ -480,6 +487,11 @@ class SetupScreen(Screen):
         button.display = key is not None
         if key is not None:
             button.label = engines.ENGINES[key].sign_in_button
+        self.query_one("#check-engine").display = (
+            chosen in states
+            and not states[chosen].ready
+            and not engines.ENGINES[chosen].unavailable
+        )
 
     def sign_in_engine(self):
         """The engine whose sign-in would help now, or None."""
@@ -488,7 +500,9 @@ class SetupScreen(Screen):
             facts, done = self.found.get(chosen, {}), ("pro", "max")
             needed = facts.get("supported")
         elif chosen == "antigravity":
-            facts, done = self.found.get(chosen, {}), ("google_ai_plan",)
+            # A sign-in doesn't help while the folder is in use or unsafe.
+            done = ("google_ai_plan", "in_use", "unsafe_home")
+            facts = self.found.get(chosen, {})
             needed = not engines.ENGINES[chosen].unavailable and bool(
                 facts.get("supported")
             )
@@ -514,7 +528,13 @@ class SetupScreen(Screen):
         key = self.sign_in_engine()
         self.app.probes.sign_in(self.app, key)
         self.signing_in = key
-        self.query_one("#engine-status", Static).update("Checking the sign-in again…")
+        self.check_again()
+
+    @on(Button.Pressed, "#check-engine")
+    def check_again(self):
+        for name in ("#sign-in", "#check-engine"):
+            self.query_one(name).disabled = True
+        self.query_one("#engine-status", Static).update("Checking the engine again…")
         self.load_checks()
 
     # Model
@@ -537,6 +557,7 @@ class SetupScreen(Screen):
             )
         )
         listed = self.models.get(engine)
+        state = engines.states(self.found)[engine]
         options, value = engines.model_options(engine, listed, chosen)
         self.model_engine = engine
         if not same:
@@ -548,7 +569,9 @@ class SetupScreen(Screen):
             help_text = f"{facts.name} reported these models. Availability can vary by plan or workspace."
         elif facts.explicit_effort:
             help_text = (
-                f"{facts.name} didn't report any supported models. Sign in with a personal "
+                str(state)
+                if not state.ready
+                else f"{facts.name} didn't report any supported models. Sign in with a personal "
                 "Google AI plan and try again."
             )
         else:
@@ -575,21 +598,27 @@ class SetupScreen(Screen):
         for selector in ("#model-effort", "#model-effort-label"):
             self.query_one(selector).display = False
         self.effort_levels = ()
-        self.effort_loaded = None
+        self.effort_loaded = self.effort_busy = None
         if (engine, model) != self.effort_for:
             self.effort_for = engine, model
             same = saved and (saved.runtime, saved.model) == self.effort_for
             self.effort = saved.reasoning_effort if same else None
-        if engine in engines.ENGINES and model and not custom:
+        # An engine that has to be asked can't answer while it isn't ready.
+        asks = engine in engines.ENGINES and engines.ENGINES[engine].explicit_effort
+        ready = not asks or engines.states(self.found)[engine].ready
+        if engine in engines.ENGINES and model and not custom and ready:
             self.load_efforts(engine, model)
 
     @work(thread=True, exclusive=True, group="efforts")
     def load_efforts(self, engine, model):
-        levels = self.app.probes.efforts(engine, model)
-        self.app.call_from_thread(self.show_efforts, (engine, model), levels)
+        levels, busy = engines.unless_busy(self.app.probes.efforts, engine, model)
+        self.app.call_from_thread(self.show_efforts, (engine, model), levels, busy)
 
-    def show_efforts(self, chosen, levels):
+    def show_efforts(self, chosen, levels, busy=None):
         if chosen != self.effort_for:
+            return
+        self.effort_busy = busy
+        if busy:
             return
         self.effort_levels = tuple(levels)
         self.effort_loaded = chosen
@@ -723,6 +752,9 @@ class SetupScreen(Screen):
                             f"{engines.ENGINES[engine].name}'s supported model catalog. "
                             "Choose another model."
                         )
+                    if busy := self.effort_busy:
+                        self.update_effort()  # Next asks again.
+                        return str(busy)
                     if self.effort_loaded != (engine, model):
                         return f"Checking {engines.ENGINES[engine].name} effort levels…"
                     if not self.effort_levels:
@@ -1159,9 +1191,12 @@ class KnowQuarryApp(App):
             and not session.running
             and not isinstance(self.screen, BatchScreen)
         ):
+            message = session.error or brief(session.batch) or "Batch finished."
+            notice = session.control.notice
             self.notify(
-                session.error or brief(session.batch) or "Batch finished.",
+                f"{message} {notice}".rstrip(),
                 title="Batch analysis",
+                severity="warning" if notice else "information",
             )
 
     def quit_batch(self, choice):

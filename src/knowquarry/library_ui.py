@@ -1147,14 +1147,16 @@ class LibraryScreen(Screen):
             outcome = services.analyze_source(self.config.workspace, request)
         except Failure as exc:
             outcome, message = None, str(exc)
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-            outcome, message = None, "Invalid data or inaccessible workspace."
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            message = "Invalid data or inaccessible workspace."
+            outcome, message = None, f"{message} {getattr(exc, 'notice', '')}".rstrip()
         else:
             message = "Study note ready. Choose Open note to read it."
             if outcome.coverage == "partial":
                 message = (
                     "Partial note — some material may be missing. See Evidence details."
                 )
+            message = f"{message} {outcome.notice}".rstrip()
         self.app.call_from_thread(
             self.analysis_finished, request.source_id, outcome, message
         )

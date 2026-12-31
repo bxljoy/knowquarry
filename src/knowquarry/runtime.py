@@ -204,6 +204,7 @@ class RunDiagnostics:
     runtime_version: str | None = None
     stderr_limit: int = STDERR_LIMIT
     cancel: object | None = None  # An optional threading.Event that stops the task.
+    notice: str = ""  # Something the user must know, whether the task worked or not.
 
     def capture_stderr(self, raw, secret, total):
         self.stderr, truncated = redact(raw, secret, self.stderr_limit)
@@ -484,10 +485,15 @@ def record_run(
         state = "published"
     except Failure as exc:
         state = getattr(exc, "code", "rejected")
-        error = Failure(f"{exc} Private diagnostics: {directory.relative_to(root)}")
+        text = f"{exc} {record.notice}".rstrip()
+        error = Failure(f"{text} Private diagnostics: {directory.relative_to(root)}")
+        error.notice = record.notice
         # Callers may need to tell causes apart.
         error.code = getattr(exc, "code", None)
         raise error from None
+    except Exception as exc:
+        exc.notice = record.notice
+        raise
     finally:
         if state != "published" and record.stderr:
             (directory / "stderr.txt").write_bytes(
@@ -504,4 +510,5 @@ def record_run(
             if record.telemetry is not None
             else empty_telemetry,
             stderr_truncated=record.stderr_truncated,
+            **({"notice": record.notice} if record.notice else {}),
         )

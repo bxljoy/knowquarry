@@ -2813,6 +2813,33 @@ def _step(report, name):
     return found
 
 
+@pytest.mark.parametrize("problem", ["notice", "close"])
+def test_the_canary_lock_is_released_whatever_happens_at_the_end(
+    stage0_env, monkeypatch, problem
+):
+    harness, released = _run(stage0_env), []
+    real = S0._release_canary_home_lock
+
+    def release(fd):
+        released.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(S0, "_release_canary_home_lock", release)
+
+    def broken(*args, **kwargs):
+        raise OSError("broken pipe")
+
+    if problem == "notice":
+        harness.home_record.notice = "Copies stay."
+        monkeypatch.setattr(S0, "print", broken, raising=False)
+        assert harness.run()["overall_outcome"] == "PASS"
+    else:
+        harness._home_lock.callback(broken)
+        with pytest.raises(OSError, match="broken pipe"):
+            harness.run()
+    assert len(released) == 1 and harness._home_lock_fd is None
+
+
 @pytest.mark.parametrize("what", PROBLEMS)
 def test_a_problem_during_the_first_worker_sign_in_check_stops_the_run(
     stage0_env, what
@@ -3137,10 +3164,15 @@ def test_new_conversations_with_real_ids_are_counted_one_by_one(stage0_env):
     for one in (home, fake.worker):
         old = one / ".gemini" / "antigravity-cli" / "brain" / str(uuid.uuid4())
         old.mkdir(parents=True)
+        for number in range(10):
+            (old / f"{number}.jsonl").write_text("old")
     report = _run(stage0_env).run()
     found = _step(report, "0.6")["details"]["local_persistence_is05"]
-    assert (found["brain_entries_before"], found["brain_entries_after"]) == (2, 5)
+    # Opening the separate home deletes its old copies, and only there. The count starts
+    # after that, so the deleted files don't hide the new ones.
+    assert (found["brain_entries_before"], found["brain_entries_after"]) == (1, 4)
     assert found["new_brain_entry_count"] == 3
+    assert found["brain_file_count_delta"] >= 3
     assert found["new_brain_entry_ids"] == ["[ID]"] * 3
 
 

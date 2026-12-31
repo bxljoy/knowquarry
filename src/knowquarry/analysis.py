@@ -229,7 +229,8 @@ def _analyze(root, args, adapter, options):
             args.timeout,
             run,
         )
-        return _save(*parts, candidate)
+        outcome = _save(*parts, candidate)
+        return outcome | ({"notice": run.notice} if run.notice else {})
 
 
 def _save(target, meta, rows, manifest, candidate):

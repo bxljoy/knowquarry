@@ -5,6 +5,7 @@ zero personal workspace access, and zero edits to adapter-owned files.
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from knowquarry import (
     answers,
     antigravity,
     batch,
+    cli,
     config,
     engines,
     evidence,
@@ -39,7 +41,7 @@ from knowquarry import (
 from knowquarry.archive import Failure
 from knowquarry.ask_ui import AnswerReader, AskScreen, ConfirmAsk
 from knowquarry.batch import Policy
-from knowquarry.batch_ui import ReviewBatch
+from knowquarry.batch_ui import BatchScreen, ReviewBatch
 from knowquarry.library_ui import ConfirmAnalysis, LibraryScreen
 from knowquarry.runtime import ErrorCode, RuntimeFailure
 from knowquarry.services import Check
@@ -1460,6 +1462,7 @@ def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch
     """Its checks overlap in the app and share one lock, which the stand-in above lacks."""
     agy = FakeAgy(tmp_path / "agy-bin")
     agy.switch_on(monkeypatch)
+    agy.set(login_status_seconds=0.3)
     root = tmp_path / "workspace"
     services.prepare_workspace(root)
     source = store(root, "Caches", ["Leases prevent stale fills."], video="vid1")
@@ -1471,9 +1474,23 @@ def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch
     async def steps(app, pilot):
         listed = services.list_sources(root)[0]
         assert listed.source_id == source
+        passage = evidence.Passage(
+            source_id=source,
+            title="Caches",
+            channel="",
+            published_on=None,
+            from_note=False,
+            text="Leases prevent stale fills.",
+            truncated=False,
+            terms=("leases",),
+            ref=evidence.TranscriptRef(source, "s0001", "s0001", None),
+            note=None,
+        )
+        packet = answers.pack(root, "What do leases prevent?", [passage])
         for screen, button in (
             (ConfirmAnalysis(listed, cfg), "#consent-send"),
             (ReviewBatch(cfg, (source,)), "#review-send"),
+            (ConfirmAsk(packet, cfg), "#ask-send"),
         ):
             # Again on every screen, together with a check of the Dashboard's kind.
             other = asyncio.create_task(asyncio.to_thread(antigravity.detect))
@@ -1486,3 +1503,340 @@ def test_the_review_screens_can_send_with_the_real_adapter(tmp_path, monkeypatch
 
     asyncio.run(drive(app, steps))
     assert agy.sent == []
+
+
+# 8. What the user learns when copies stay, or when Antigravity is busy
+
+NOTICE = antigravity.COPIES_LEFT
+
+
+def leaves_copies(monkeypatch, adapter, error=None):
+    """Runs of this stand-in end as usual, but the copies of the request stay."""
+    for name in ("analyze", "run_task"):
+        real = getattr(adapter, name)
+
+        def run(*args, real=real):
+            args[-1].notice = NOTICE
+            if error:
+                raise adapter.failure(error, "It ended.")
+            return real(*args)
+
+        monkeypatch.setattr(adapter, name, run)
+
+
+def joined(app, selector):
+    return " ".join(text(app, selector).split())
+
+
+@pytest.mark.parametrize("error", [None, ErrorCode.TIMEOUT, ErrorCode.CANCELLED])
+def test_copies_that_stay_are_reported_after_an_analysis(
+    three_engines, tmp_path, monkeypatch, error
+):
+    three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter, error)
+
+    async def steps(app, pilot):
+        app.screen.action_library()
+        await pilot.pause()
+        await press(app, pilot, "#library-analyze")
+        await settled(app, pilot)
+        await press(app, pilot, "#consent-send")
+        await settled(app, pilot)
+        shown = joined(app, "#library-status")
+        assert shown.count(NOTICE) == 1
+        assert ("note" in shown.lower()) is (error is None)
+
+    asyncio.run(drive(app, steps))
+    (record,) = cfg.workspace.glob(".knowquarry/antigravity/run-*/run.json")
+    assert json.loads(record.read_text())["notice"] == NOTICE
+
+
+@pytest.mark.parametrize("error", [None, ErrorCode.CANCELLED])
+def test_copies_that_stay_are_reported_after_a_batch(
+    three_engines, tmp_path, monkeypatch, error
+):
+    ids = three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter, error)
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+
+    async def steps(app, pilot):
+        app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+        app.push_screen(BatchScreen(cfg))
+        await settled(app, pilot)
+        assert joined(app, "#batch-notice") == NOTICE
+
+    asyncio.run(drive(app, steps))
+
+
+def test_the_notice_of_a_batch_is_never_cut_off(three_engines, tmp_path, monkeypatch):
+    ids = three_engines.add(*"abcdef")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(
+        monkeypatch, engines.ENGINES["antigravity"].adapter, ErrorCode.AUTH_MISMATCH
+    )
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+    long = " · ".join(f"{n} words that wrap" for n in range(20))
+    monkeypatch.setattr(BatchScreen, "summary", lambda self: f"Paused. {long}")
+
+    async def steps(app, pilot):
+        app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+        app.push_screen(BatchScreen(cfg))
+        await settled(app, pilot)
+        notice = app.screen.query_one("#batch-notice")
+        lines = notice.get_content_height(app.size, app.size, notice.region.width)
+        assert joined(app, "#batch-notice") == NOTICE
+        assert notice.region.height == lines and notice.region.bottom <= 20
+        assert app.screen.query_one("#batch-items").region.height >= 6
+        for button in app.screen.query(Button):
+            assert not button.display or 0 < button.region.bottom <= 20
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+
+
+@pytest.mark.parametrize("start", ["library", "batch", "command"])
+def test_copies_that_stay_are_reported_if_the_note_cant_be_saved(
+    three_engines, tmp_path, monkeypatch, capsys, start
+):
+    ids = three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter)
+
+    def broken(*args):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(analysis, "_save", broken)
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+
+    async def steps(app, pilot):
+        if start == "batch":
+            app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+            app.push_screen(BatchScreen(cfg))
+            await settled(app, pilot)
+            assert joined(app, "#batch-notice") == NOTICE
+            assert app.batch_session.batch.items[0].reason
+            return
+        app.screen.action_library()
+        await pilot.pause()
+        await press(app, pilot, "#library-analyze")
+        await settled(app, pilot)
+        await press(app, pilot, "#consent-send")
+        await settled(app, pilot)
+        expected = f"Invalid data or inaccessible workspace. {NOTICE}"
+        assert expected in joined(app, "#library-status")
+
+    if start != "command":
+        asyncio.run(drive(app, steps))
+        return
+
+    def run(root, args):
+        return analysis.analyze(root, settings.request(ids[0]))
+
+    monkeypatch.setattr(cli, "doctor", run)
+    argv = ["knowquarry", "--workspace", str(cfg.workspace), "doctor"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert cli.main() == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "Invalid data or inaccessible workspace",
+        NOTICE,
+    ]
+
+
+def test_check_again_stays_after_a_change_of_model(three_engines, tmp_path):
+    three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    busy = engines.ANTIGRAVITY["in_use"]
+    app.probes = replace(app.probes, readiness=lambda key: busy)
+
+    async def steps(app, pilot):
+        (source,) = services.list_sources(three_engines.root)
+        await opened(app, pilot, ConfirmAnalysis(source, cfg))
+        await settled(app, pilot)
+        assert app.screen.query_one("#analysis-again").display
+        await pick(app, pilot, "model", CARBON)
+        await settled(app, pilot)
+        assert app.screen.query_one("#analysis-again").display
+
+    asyncio.run(drive(app, steps))
+
+
+def test_copies_that_stay_are_reported_if_the_batch_screen_is_closed(
+    three_engines, tmp_path, monkeypatch
+):
+    ids = three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter)
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+    shown = []
+    monkeypatch.setattr(
+        app, "notify", lambda text, **more: shown.append((text, more["severity"]))
+    )
+
+    async def steps(app, pilot):
+        app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+        await settled(app, pilot)
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(app, steps))
+    assert shown[-1] == (f"Batch finished. {NOTICE}", "warning")
+
+
+@pytest.mark.parametrize("error", [None, ErrorCode.CANCELLED])
+def test_copies_that_stay_are_reported_after_a_question(
+    three_engines, tmp_path, monkeypatch, error
+):
+    store(three_engines.root, "Retrieval", ["BM25 ranks passages."], video="vid1")
+    app, _ = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter, error)
+
+    async def steps(app, pilot):
+        await pilot.press("a")
+        await pilot.pause()
+        question = app.screen.query_one("#evidence-question", Input)
+        question.focus()
+        question.value = "What does BM25 rank?"
+        await pilot.press("enter")
+        await settled(app, pilot)
+        app.screen.query_one("#evidence-passages").focus()
+        await pilot.press("g")
+        await settled(app, pilot)
+        await press(app, pilot, "#ask-send")
+        await settled(app, pilot)
+        if error is None:
+            assert isinstance(app.screen, AnswerReader)
+            assert joined(app, "#answer-status") == NOTICE
+            await pilot.press("escape")
+            await pilot.pause()
+        assert isinstance(app.screen, AskScreen)
+        assert joined(app, "#evidence-status").count(NOTICE) == 1
+
+    asyncio.run(drive(app, steps))
+
+
+def busy_once(monkeypatch, adapter, name):
+    """This probe finds a waiting run the first time, although the check just passed."""
+    real, calls = getattr(adapter, name), []
+
+    def probe(*args):
+        calls.append(name)
+        if len(calls) == 1:
+            raise adapter.failure(ErrorCode.BUSY, antigravity.HOME_BUSY)
+        return real(*args)
+
+    monkeypatch.setattr(adapter, name, probe)
+
+
+@pytest.mark.parametrize("name", ["list_models", "model_efforts"])
+@pytest.mark.parametrize("size", [(100, 36), (60, 20)])
+def test_a_busy_engine_isnt_reported_as_missing_models(
+    three_engines, tmp_path, monkeypatch, name, size
+):
+    three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    busy_once(monkeypatch, engines.ENGINES["antigravity"].adapter, name)
+
+    async def steps(app, pilot):
+        (source,) = services.list_sources(three_engines.root)
+        screen = ConfirmAnalysis(source, cfg)
+        await opened(app, pilot, screen)
+        await settled(app, pilot)
+        assert "busy" in joined(app, "#consent-status")
+        assert "didn't report" not in joined(app, "#consent-status")
+        assert screen.query_one("#consent-send", Button).disabled
+        again = screen.query_one("#analysis-again", Button)
+        assert again.display and again.region.height and again.region.right <= size[0]
+        again.press()
+        await settled(app, pilot)
+        assert not again.display
+        assert not screen.query_one("#consent-send", Button).disabled
+        assert picker(app, "effort").value == "medium"
+
+    asyncio.run(drive(app, steps, size=size))
+    assert three_engines.sent() == (0, 0, 0)
+
+
+def test_a_paused_batch_can_check_its_engine_again(three_engines, tmp_path):
+    ids = three_engines.add("a", "b")
+    settings = batch.Settings("codex", "codex-test", "medium", "general", "source", 600)
+    three_engines.plan(a="quota")
+    three_engines.run(batch.review(three_engines.root, ids, settings))
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    states = [engines.ANTIGRAVITY["in_use"], engines.Readiness(True, "Ready.")]
+    app.probes = replace(app.probes, readiness=lambda key: states.pop(0))
+
+    async def steps(app, pilot):
+        await opened(app, pilot, ReviewBatch(cfg, paused=three_engines.saved()))
+        await settled(app, pilot)
+        again = app.screen.query_one("#review-again", Button)
+        assert again.display and "busy" in joined(app, "#review-status")
+        again.press()
+        await settled(app, pilot)
+        assert not again.display and "busy" not in joined(app, "#review-status")
+
+    asyncio.run(drive(app, steps))
+
+
+@pytest.mark.parametrize("login", ["in_use", "unsafe_home", "busy models"])
+def test_setup_offers_another_check_instead_of_a_sign_in(tmp_path, monkeypatch, login):
+    adapter = unlock_antigravity(monkeypatch)
+    facts = dict(READY_FACTS)
+    fake, calls = make_probes()
+    if login == "busy models":
+        busy_once(monkeypatch, adapter, "list_models")
+    else:
+        facts["login"] = login
+    checks = fake.checks
+
+    def with_facts():
+        rows, found = checks()
+        return rows, found | {"antigravity": dict(facts)}
+
+    fake = replace(fake, checks=with_facts)
+    app = KnowQuarryApp(config_path=tmp_path / "config.toml", probes=fake)
+
+    async def steps(app, pilot):
+        await settled(app, pilot)
+        app.screen.query_one("#engine-antigravity", RadioButton).value = True
+        await settled(app, pilot)
+        again = app.screen.query_one("#check-engine", Button)
+        assert again.display and not app.screen.query_one("#sign-in").display
+        facts["login"] = "google_ai_plan"
+        again.press()
+        await settled(app, pilot)
+        assert not again.display and not again.disabled
+        assert "signed in with Google" in text(app, "#engine-status")
+        assert app.screen.models["antigravity"]
+
+    asyncio.run(drive(app, steps))
+    assert calls == []
+
+
+def test_setup_asks_again_when_the_efforts_were_busy(tmp_path, monkeypatch):
+    adapter = unlock_antigravity(monkeypatch)
+    busy_once(monkeypatch, adapter, "model_efforts")
+    fake, _ = make_probes()
+    app = KnowQuarryApp(config_path=tmp_path / "config.toml", probes=fake)
+
+    async def steps(app, pilot):
+        await fill(tmp_path)(app, pilot)
+        await next_step(app, pilot)
+        await settled(app, pilot)
+        assert app.screen.query_one("#steps").current == "model"
+        if not app.screen.effort_levels:
+            await next_step(app, pilot)
+            assert "busy" in text(app, "#error")
+            await settled(app, pilot)
+        assert app.screen.effort_levels
+        await next_step(app, pilot)
+        assert app.screen.query_one("#steps").current == "profile"
+
+    asyncio.run(drive(app, steps))
