@@ -99,7 +99,7 @@ CONTRACTS = {
         "codex"
     ]: "13f6786fb065cd5a25182deca451f214d5a3b6b54da5dccdc883a8463704286c",
     "claude-plan/1": "7ff35231b9aee59dcd04c0f82acc1ed716a178e1124f759c430261fcc8eea125",
-    "antigravity/1": "0881b0a92e68db4b6a9b5e3a00ce3dbda6303c8ef82a7eb7aaceebf0b3432286",
+    "antigravity/1": "b050eb896167f0ce35668b4d9e0a72580fefe5c3c347b6fce8da29712e605676",
 }
 
 
@@ -142,6 +142,7 @@ def contract(adapter):
             adapter.CREDIT_SETTINGS,
             inspect.getsource(adapter.open_home),
             inspect.getsource(adapter.delete_copies),
+            inspect.getsource(adapter._is_users_home),
             inspect.getsource(adapter._delete_copy),
             adapter.SAVED_COPIES,
             inspect.getsource(adapter.ready_home),

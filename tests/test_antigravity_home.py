@@ -681,6 +681,13 @@ def test_copies_behind_a_linked_parent_or_in_the_users_home_stay(tmp_path, monke
     assert kept.read_text() == "x"
 
 
+def test_copies_are_deleted_even_if_the_users_home_is_missing(tmp_path, monkeypatch):
+    kept = saved_text(tmp_path / "home")
+    monkeypatch.setenv("HOME", str(tmp_path / "missing"))
+    assert antigravity.delete_copies(tmp_path / "home")
+    assert not kept.exists()
+
+
 @pytest.mark.parametrize("name", ["parent", ".gemini", ".gemini/antigravity-cli"])
 def test_a_folder_replaced_by_a_link_during_the_run(fake, tmp_path, name):
     """What the link leads to stays, and the user is told that copies may be left."""
@@ -785,6 +792,9 @@ def test_a_failed_cleanup_is_reported_even_if_the_engine_is_off(fake, monkeypatc
         rows = {one.name: one for one in services.environment_checks()[0]}
         assert rows["Antigravity copies"].status == "warning"
         assert "couldn't be deleted" in rows["Antigravity copies"].detail
+        assert not rows["Antigravity copies"].detail.endswith(
+            "."
+        )  # The screen adds it.
     fake.unlock()
     fake.path.unlink()
     assert "couldn't be deleted" in antigravity.detect()["problem"]

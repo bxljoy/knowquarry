@@ -203,7 +203,7 @@ def environment_checks():
     )
     # Also when another engine is used, or when Antigravity is off.
     if left := engines.antigravity.clean_up():
-        checks.append(Check("Antigravity copies", "warning", left))
+        checks.append(Check("Antigravity copies", "warning", left.rstrip(".")))
     tooling = youtube.detect()
     checks.extend(Check(*row) for row in youtube.checks(tooling))
     return checks, found | {

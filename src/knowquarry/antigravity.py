@@ -1195,7 +1195,7 @@ def delete_copies(home: Path) -> bool:
             if (
                 home.resolve() != home
                 or not os.path.samestat(os.fstat(folder), home.lstat())
-                or home.samefile(Path.home())
+                or _is_users_home(folder)
             ):
                 return False
             for name in (".gemini", "antigravity-cli"):
@@ -1207,6 +1207,13 @@ def delete_copies(home: Path) -> bool:
         return True  # `agy` never ran here.
     except (OSError, RuntimeError):  # RuntimeError: links in a circle.
         return False
+
+
+def _is_users_home(folder: int) -> bool:
+    try:
+        return os.path.samestat(os.fstat(folder), Path.home().stat())
+    except FileNotFoundError:
+        return False  # The user's home doesn't exist, so this folder is another one.
 
 
 def _delete_copy(folder: int, name: str) -> bool:

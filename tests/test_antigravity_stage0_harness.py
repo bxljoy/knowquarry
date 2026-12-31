@@ -2813,6 +2813,33 @@ def _step(report, name):
     return found
 
 
+@pytest.mark.parametrize("problem", ["notice", "close"])
+def test_the_canary_lock_is_released_whatever_happens_at_the_end(
+    stage0_env, monkeypatch, problem
+):
+    harness, released = _run(stage0_env), []
+    real = S0._release_canary_home_lock
+
+    def release(fd):
+        released.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(S0, "_release_canary_home_lock", release)
+
+    def broken(*args, **kwargs):
+        raise OSError("broken pipe")
+
+    if problem == "notice":
+        harness.home_record.notice = "Copies stay."
+        monkeypatch.setattr(S0, "print", broken, raising=False)
+        assert harness.run()["overall_outcome"] == "PASS"
+    else:
+        harness._home_lock.callback(broken)
+        with pytest.raises(OSError, match="broken pipe"):
+            harness.run()
+    assert len(released) == 1 and harness._home_lock_fd is None
+
+
 @pytest.mark.parametrize("what", PROBLEMS)
 def test_a_problem_during_the_first_worker_sign_in_check_stops_the_run(
     stage0_env, what

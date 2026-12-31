@@ -1667,6 +1667,29 @@ def test_check_again_stays_after_a_change_of_model(three_engines, tmp_path):
     asyncio.run(drive(app, steps))
 
 
+def test_copies_that_stay_are_reported_if_the_batch_screen_is_closed(
+    three_engines, tmp_path, monkeypatch
+):
+    ids = three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter)
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+    shown = []
+    monkeypatch.setattr(
+        app, "notify", lambda text, **more: shown.append((text, more["severity"]))
+    )
+
+    async def steps(app, pilot):
+        app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+        await settled(app, pilot)
+        assert isinstance(app.screen, DashboardScreen)
+
+    asyncio.run(drive(app, steps))
+    assert shown[-1] == (f"Batch finished. {NOTICE}", "warning")
+
+
 @pytest.mark.parametrize("error", [None, ErrorCode.CANCELLED])
 def test_copies_that_stay_are_reported_after_a_question(
     three_engines, tmp_path, monkeypatch, error

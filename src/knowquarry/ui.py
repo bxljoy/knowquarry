@@ -1191,9 +1191,12 @@ class KnowQuarryApp(App):
             and not session.running
             and not isinstance(self.screen, BatchScreen)
         ):
+            message = session.error or brief(session.batch) or "Batch finished."
+            notice = session.control.notice
             self.notify(
-                session.error or brief(session.batch) or "Batch finished.",
+                f"{message} {notice}".rstrip(),
                 title="Batch analysis",
+                severity="warning" if notice else "information",
             )
 
     def quit_batch(self, choice):

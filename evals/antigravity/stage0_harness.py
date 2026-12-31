@@ -4346,13 +4346,16 @@ class Stage0Harness:
                     # Canceled while it was written, so write it again as a failure.
                     report = self._finalize_report(update_latest_alias=alias)
             finally:
-                self._home_lock.close()
+                try:
+                    self._home_lock.close()
+                finally:
+                    if self._home_lock_fd is not None:
+                        self._owns_canary_home_lock = False
+                        _release_canary_home_lock(self._home_lock_fd)
+                        self._home_lock_fd = None
                 if self.home_record.notice:
-                    print(self.home_record.notice, file=sys.stderr)
-                if self._home_lock_fd is not None:
-                    self._owns_canary_home_lock = False
-                    _release_canary_home_lock(self._home_lock_fd)
-                    self._home_lock_fd = None
+                    with contextlib.suppress(OSError):  # The report matters more.
+                        print(self.home_record.notice, file=sys.stderr)
             return report
 
     def _finalize_report(self, *, update_latest_alias: bool = True) -> dict[str, Any]:
