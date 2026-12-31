@@ -491,6 +491,9 @@ def record_run(
         # Callers may need to tell causes apart.
         error.code = getattr(exc, "code", None)
         raise error from None
+    except Exception as exc:
+        exc.notice = record.notice
+        raise
     finally:
         if state != "published" and record.stderr:
             (directory / "stderr.txt").write_bytes(

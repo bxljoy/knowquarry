@@ -551,6 +551,8 @@ class BatchScreen(Screen):
     DEFAULT_CSS = """
     BatchScreen > Vertical { padding: 0 1; }
     BatchScreen #batch-summary { height: auto; max-height: 7; }
+    BatchScreen #batch-summary.short { max-height: 5; }
+    BatchScreen #batch-notice { height: auto; }
     BatchScreen DataTable { height: 1fr; overflow-x: hidden; }
     BatchScreen #batch-detail { height: auto; max-height: 2; }
     BatchScreen #batch-actions { height: auto; }
@@ -570,6 +572,7 @@ class BatchScreen(Screen):
         yield Header()
         with Vertical():
             yield Static("", id="batch-summary", markup=False)
+            yield Static("", id="batch-notice", markup=False)
             yield DataTable(id="batch-items", cursor_type="row")
             yield Static("", id="batch-detail", markup=False)
             with Horizontal(id="batch-actions"):
@@ -655,7 +658,15 @@ class BatchScreen(Screen):
         )
 
     def show_summary(self):
-        self.query_one("#batch-summary", Static).update(self.summary())
+        notice = self.session.control.notice if self.session else ""
+        shown = self.query_one("#batch-notice", Static)
+        shown.update(notice)
+        shown.display = bool(notice)
+        # The notice is always shown in full. In a small terminal, the last lines of the
+        # summary make room for it, so that the list and the buttons stay on screen.
+        summary = self.query_one("#batch-summary", Static)
+        summary.set_class(bool(notice), "short")
+        summary.update(self.summary())
 
     def summary(self):
         current, session = self.batch, self.session
@@ -691,11 +702,9 @@ class BatchScreen(Screen):
             " · ".join(f"{n} {word}" for n, word in counts if n or word in always)
         )
         elapsed = session.elapsed if self.running else current.elapsed_s
-        lines.append(f"Elapsed: {duration(elapsed)}")
         if error:
             lines.append(error)
-        if session and session.control.notice:
-            lines.append(session.control.notice)
+        lines.append(f"Elapsed: {duration(elapsed)}")
         return "\n".join(lines)
 
     def selection(self):

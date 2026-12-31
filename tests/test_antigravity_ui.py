@@ -30,6 +30,7 @@ from knowquarry import (
     answers,
     antigravity,
     batch,
+    cli,
     config,
     engines,
     evidence,
@@ -1566,7 +1567,102 @@ def test_copies_that_stay_are_reported_after_a_batch(
         app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
         app.push_screen(BatchScreen(cfg))
         await settled(app, pilot)
-        assert joined(app, "#batch-summary").count(NOTICE) == 1
+        assert joined(app, "#batch-notice") == NOTICE
+
+    asyncio.run(drive(app, steps))
+
+
+def test_the_notice_of_a_batch_is_never_cut_off(three_engines, tmp_path, monkeypatch):
+    ids = three_engines.add(*"abcdef")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(
+        monkeypatch, engines.ENGINES["antigravity"].adapter, ErrorCode.AUTH_MISMATCH
+    )
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+    long = " · ".join(f"{n} words that wrap" for n in range(20))
+    monkeypatch.setattr(BatchScreen, "summary", lambda self: f"Paused. {long}")
+
+    async def steps(app, pilot):
+        app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+        app.push_screen(BatchScreen(cfg))
+        await settled(app, pilot)
+        notice = app.screen.query_one("#batch-notice")
+        lines = notice.get_content_height(app.size, app.size, notice.region.width)
+        assert joined(app, "#batch-notice") == NOTICE
+        assert notice.region.height == lines and notice.region.bottom <= 20
+        assert app.screen.query_one("#batch-items").region.height >= 6
+        for button in app.screen.query(Button):
+            assert not button.display or 0 < button.region.bottom <= 20
+
+    asyncio.run(drive(app, steps, size=(60, 20)))
+
+
+@pytest.mark.parametrize("start", ["library", "batch", "command"])
+def test_copies_that_stay_are_reported_if_the_note_cant_be_saved(
+    three_engines, tmp_path, monkeypatch, capsys, start
+):
+    ids = three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    leaves_copies(monkeypatch, engines.ENGINES["antigravity"].adapter)
+
+    def broken(*args):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(analysis, "_save", broken)
+    settings = batch.Settings(
+        "antigravity", NEON, "medium", "general", cfg.output_language, 600
+    )
+
+    async def steps(app, pilot):
+        if start == "batch":
+            app.start_batch(cfg.workspace, batch.review(cfg.workspace, ids, settings))
+            app.push_screen(BatchScreen(cfg))
+            await settled(app, pilot)
+            assert joined(app, "#batch-notice") == NOTICE
+            assert app.batch_session.batch.items[0].reason
+            return
+        app.screen.action_library()
+        await pilot.pause()
+        await press(app, pilot, "#library-analyze")
+        await settled(app, pilot)
+        await press(app, pilot, "#consent-send")
+        await settled(app, pilot)
+        expected = f"Invalid data or inaccessible workspace. {NOTICE}"
+        assert expected in joined(app, "#library-status")
+
+    if start != "command":
+        asyncio.run(drive(app, steps))
+        return
+
+    def run(root, args):
+        return analysis.analyze(root, settings.request(ids[0]))
+
+    monkeypatch.setattr(cli, "doctor", run)
+    argv = ["knowquarry", "--workspace", str(cfg.workspace), "doctor"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert cli.main() == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "Invalid data or inaccessible workspace",
+        NOTICE,
+    ]
+
+
+def test_check_again_stays_after_a_change_of_model(three_engines, tmp_path):
+    three_engines.add("a")
+    app, cfg = make_tri_app(three_engines, tmp_path, runtime="antigravity", model=NEON)
+    busy = engines.ANTIGRAVITY["in_use"]
+    app.probes = replace(app.probes, readiness=lambda key: busy)
+
+    async def steps(app, pilot):
+        (source,) = services.list_sources(three_engines.root)
+        await opened(app, pilot, ConfirmAnalysis(source, cfg))
+        await settled(app, pilot)
+        assert app.screen.query_one("#analysis-again").display
+        await pick(app, pilot, "model", CARBON)
+        await settled(app, pilot)
+        assert app.screen.query_one("#analysis-again").display
 
     asyncio.run(drive(app, steps))
 

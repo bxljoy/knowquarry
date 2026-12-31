@@ -424,6 +424,8 @@ def main():
     except sqlite3.Error:
         print("Workspace database operation failed", file=sys.stderr)
         return 2
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         print("Invalid data or inaccessible workspace", file=sys.stderr)
+        if notice := getattr(exc, "notice", ""):
+            print(notice, file=sys.stderr)
         return 2

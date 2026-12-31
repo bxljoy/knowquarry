@@ -732,10 +732,9 @@ def _work(root, batch, reviewed, adapter, options, control, save):
         except Failure as exc:
             control.notice = getattr(exc, "notice", "") or control.notice
             code = getattr(exc, "code", None) or "workspace"
-        except OSError:
-            code = "workspace"
-        except (ValueError, RuntimeError, KeyError, TypeError):
-            code = "unexpected"
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            control.notice = getattr(exc, "notice", "") or control.notice
+            code = "workspace" if isinstance(exc, OSError) else "unexpected"
         _settle(root, item, code)
         fatal_errors = getattr(adapter, "FATAL_BATCH_ERRORS", ())
         if code is None:

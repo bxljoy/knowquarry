@@ -242,10 +242,10 @@ class AnalysisChoice(Vertical):
             )
             self.readiness, self.checked = busy or found, engine
             self.listed = listed
-            self.show_again()
             self.show_models(self.value("model"))
             model = self.model
             self.wanted = engine, model
+        self.show_again()
         if engine_info.explicit_effort and not self.readiness.ready:
             self.query_one("#analysis-effort-row").display = False
             self.loaded = engine, model
