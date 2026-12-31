@@ -49,6 +49,7 @@ STATUS = {
     Status.INSUFFICIENT: "Not enough evidence to answer",
 }
 NONE_VERIFIED = "No verified answer: see Unverified below"
+NO_STATEMENTS = "No answer: it has no statements"
 SUPPORT = {
     Support.SOURCES: "From passages",
     Support.INFERENCE: "Inference — not stated by the sources",
@@ -505,6 +506,13 @@ class ConfirmAsk(ModalScreen[answers.Reviewed | None]):
         self.dismiss(self.reviewed)
 
 
+def _headline(answer):
+    """The engine's own status, unless there is nothing verified to go with it."""
+    if answer.status is Status.INSUFFICIENT or answer.any_verified:
+        return STATUS[answer.status]
+    return NONE_VERIFIED if answer.unverified else NO_STATEMENTS
+
+
 def _chip_label(cite_id, state):
     if state is Freshness.CHANGED:
         return f"[{cite_id} · changed]"
@@ -776,7 +784,7 @@ class AnswerReader(Screen):
             count = len(answer.unverified)
             noun = "statement" if count == 1 else "statements"
             lines.append(
-                f"! {count} {noun} listed under Unverified (no valid citation)."
+                f"! {count} {noun} listed under Unverified (problems with citations)."
             )
         lines.extend(f"! {notice}" for notice in answer.notices)
         return lines
@@ -785,9 +793,7 @@ class AnswerReader(Screen):
         saved, answer = self.saved, self.saved.answer
         return " · ".join(
             (
-                NONE_VERIFIED
-                if answer.none_verified and answer.status is not Status.INSUFFICIENT
-                else STATUS[answer.status],
+                _headline(answer),
                 engines.maker(saved.engine),
                 saved.model or "provider default",
                 engines.effort_label(saved.effort),
@@ -819,7 +825,7 @@ class AnswerReader(Screen):
         ]
         if marked:
             yield Static(
-                f"Not from the source, says the note: {', '.join(marked)}",
+                f"Doesn't count as a source: {', '.join(marked)}",
                 classes="claim-meta",
                 markup=False,
             )
@@ -879,7 +885,7 @@ class AnswerReader(Screen):
                     yield Static(f"• {gap}", classes="claim-text", markup=False)
             if answer.unverified:
                 yield Static(
-                    "Unverified: not backed by valid citations",
+                    "Unverified: problems with citations",
                     classes="section-unverified",
                     markup=False,
                 )

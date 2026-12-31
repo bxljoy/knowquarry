@@ -11,6 +11,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from fake_claude import FakeClaude
@@ -279,6 +280,33 @@ def test_a_marked_statement_alone_never_counts_as_a_source(marked, kind):
     found = sides(cite, stated)
     assert not found.verified and found.sides[0].problem == answers.NOT_STATED
     assert sides(stated, other).verified
+
+
+def test_the_one_source_notice_counts_only_what_sources_say(marked):
+    _, packet, ids = marked
+    stated, outside, other = ids["source_claim"], ids["background"], ids["transcript"]
+    raw = answer(
+        summary=[claim("x", [stated, outside])],
+        points=[claim("y", [stated]), claim("z", [other], "inference")],
+    )
+    (notice,) = validate(raw, packet).notices
+    assert notice.startswith("Only one source backs what is said to come from passages")
+    raw["points"][0]["cites"] = [other]
+    assert not validate(raw, packet).notices
+
+
+def test_an_answer_saved_by_an_earlier_version_opens_unchanged(tmp_path):
+    """The file was written by the version before marks were kept (`a3f8877`)."""
+    fixture = Path(__file__).parent / "fixtures/answers/20261230T000000Z-5a6134b5.json"
+    target = answers.folder(tmp_path)
+    target.mkdir(parents=True)
+    path = target / fixture.name
+    path.write_bytes(fixture.read_bytes())
+    saved = answers.read(tmp_path, path.stem)
+    assert path.read_bytes() == fixture.read_bytes()
+    assert [c.verified for c in saved.answer.summary] == [True]
+    assert [c.problem for c in saved.answer.points] == [answers.NOT_STATED]
+    assert json.loads(path.read_text())["validation"]["unverified"] == 0
 
 
 def test_a_saved_answer_is_checked_for_background_again(marked):

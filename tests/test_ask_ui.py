@@ -944,7 +944,7 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
             "Inference — not stated by the sources",
             "Not covered by the evidence",
             "Nothing about dense retrieval.",
-            "Unverified: not backed by valid citations",
+            "Unverified: problems with citations",
             "not provided: E99",
             "not meaning",
         ):
@@ -956,7 +956,7 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
         assert "Ranking talk" not in body_text
         # Unverified statement is separated below the Unverified heading.
         assert body_text.index("Everyone agrees") > body_text.index(
-            "Unverified: not backed"
+            "Unverified: problems"
         )
         # Compact chip shows [E1], and live detail bar reveals full title/origin on demand.
         chips = list(reader.query(CiteChip))
@@ -1150,16 +1150,22 @@ def test_reader_wraps_long_content_many_citations_and_notices_at_small_sizes(app
 
 
 @pytest.mark.parametrize(
-    ("said", "headline"),
+    ("said", "summary", "headline"),
     [
-        ("answered", "No verified answer"),
-        ("partial", "No verified answer"),
-        ("insufficient", "Not enough evidence"),
+        ("answered", [claim("x", ["E1", "E99"])], "No verified answer"),
+        ("partial", [claim("x", ["E99"])], "No verified answer"),
+        ("insufficient", [claim("x", ["E99"])], "Not enough evidence"),
+        ("answered", [], "No answer: it has no statements"),
+        ("partial", [], "No answer: it has no statements"),
+        ("insufficient", [], "Not enough evidence"),
+        ("partial", [claim("x", ["E1"]), claim("y", ["E99"])], "Partly answered"),
     ],
 )
-def test_an_answer_with_nothing_verified_is_not_called_answered(app, said, headline):
+def test_an_answer_with_nothing_verified_is_not_called_answered(
+    app, said, summary, headline
+):
     app, root, _, _ = app
-    raw = answer(status=said, summary=[claim("x", ["E99"])], points=[])
+    raw = answer(status=said, summary=summary, points=[], gaps=["Costs."])
     saved = answers.read(root, save_one(root, raw))
     fresh = {i.id: answers.Freshness.CURRENT for i in saved.packet.items}
 
@@ -1190,7 +1196,7 @@ def test_background_from_a_note_is_named_in_the_answer(app):
         app.push_screen(AnswerReader(root, saved, fresh))
         await settle(app, pilot)
         shown = reader_text(app.screen)
-        line = f"Not from the source, says the note: {first['id']} (outside the source)"
+        line = f"Doesn't count as a source: {first['id']} (outside the source)"
         assert shown.count(line) == 2
         assert f"Unverified: {answers.NOT_STATED}" in shown
         assert "Answered from the evidence" in status(app, "#answer-meta")
@@ -1212,7 +1218,7 @@ def test_the_single_source_notice_is_shown(app):
         raw = answer(summary=[claim("A.", [same[0]])], points=[claim("B.", [same[1]])])
         (fake.folder / "answer.json").write_text(json.dumps(raw))
         await send(app, pilot)
-        assert "relies on one source" in status(app, "#answer-notices")
+        assert "Only one source" in status(app, "#answer-notices")
 
     asyncio.run(drive(app, steps))
 
