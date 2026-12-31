@@ -1149,6 +1149,33 @@ def test_reader_wraps_long_content_many_citations_and_notices_at_small_sizes(app
     asyncio.run(drive(app, steps, size=size))
 
 
+def test_background_from_a_note_is_named_in_the_answer(app):
+    app, root, _, _ = app
+    path = root / ".knowquarry/answers" / f"{save_one(root)}.json"
+    data = json.loads(path.read_text())
+    first, *_, last = data["evidence"]
+    assert first["ref"]["note"] and first["source_id"] != last["source_id"]
+    first["ref"]["kind"] = "background"
+    data["answer"] = answer(
+        summary=[claim("Mixed.", [first["id"], last["id"]])],
+        points=[claim("Alone.", [first["id"]])],
+    )
+    path.write_text(json.dumps(data))
+    saved = answers.read(root, path.stem)
+    fresh = {i.id: answers.Freshness.CURRENT for i in saved.packet.items}
+
+    async def steps(app, pilot):
+        app.push_screen(AnswerReader(root, saved, fresh))
+        await settle(app, pilot)
+        shown = reader_text(app.screen)
+        line = f"Background from a note, outside its source: {first['id']}"
+        assert shown.count(line) == 2
+        assert f"Unverified: {answers.OUTSIDE}" in shown
+        assert "outside the source" in status(app, "#answer-cite-info")
+
+    asyncio.run(drive(app, steps))
+
+
 def test_the_single_source_notice_is_shown(app):
     app, _, _, fake = app
 

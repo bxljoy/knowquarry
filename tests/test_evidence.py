@@ -67,12 +67,14 @@ def store(root, title, paragraphs, *, video=None, language="en", channel="Lab"):
 
 
 def note(root, source_id, statements, tmp):
-    """A valid learning note: one statement per (section, text), citing segment n."""
+    """A valid learning note: one statement per (section, text), citing segment n.
+
+    A third value is the statement's kind."""
     items = []
-    for n, (section, text) in enumerate(statements, 1):
+    for n, (section, text, *kind) in enumerate(statements, 1):
         item = {
             "section": section,
-            "kind": "source_claim",
+            "kind": kind[0] if kind else "source_claim",
             "refs": [f"s{n:04d}"],
             "text": text,
         }

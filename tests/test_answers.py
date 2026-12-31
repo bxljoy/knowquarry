@@ -211,6 +211,78 @@ def test_the_request_is_bounded_by_the_runtime_limit(library, packet):
     assert caught.value.code == ErrorCode.INPUT_TOO_LARGE
 
 
+# What a note marks as not stated by its source keeps that mark.
+
+
+@pytest.fixture
+def marked(tmp_path):
+    """One source per kind of note statement, by kind, and a transcript."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    for kind in analysis.KINDS:
+        source = store(root, f"About {kind}", ["Talk."], video=kind)
+        section = "Check" if kind == "open_question" else "Concepts"
+        note(root, source, [(section, f"BM25 and {kind}.", kind)], tmp_path)
+    store(root, "Raw", ["BM25 came up."], video="raw")
+    index = search.Index(root)
+    evidence = gather(index, ("bm25",))
+    index.close()
+    packet = pack(root, "Is BM25 still useful?", evidence.passages)
+    by_kind = {i.ref.kind if i.from_note else "transcript": i.id for i in packet.items}
+    return root, packet, by_kind
+
+
+def test_each_passage_is_sent_with_what_its_note_marks_it_as(marked):
+    _, packet, ids = marked
+    sent = {e["id"]: e["kind"] for e in packet.payload()["evidence"]}
+    assert {kind: sent[cite] for kind, cite in ids.items()} == {
+        "source_claim": "learning note",
+        "explanation": "learning note",
+        "background": "learning note, outside the source",
+        "assumption": "learning note, unverified premise",
+        "inference": "learning note, interpretation",
+        "open_question": "learning note, open question",
+        "transcript": "transcript, no note",
+    }
+    for kind in answers.NOTE_KINDS.values():  # Each mark is explained.
+        assert kind.removeprefix("learning note, ") in answers.INSTRUCTIONS
+
+
+def test_background_alone_never_counts_as_a_source(marked):
+    _, packet, ids = marked
+    outside, stated, other = ids["background"], ids["source_claim"], ids["transcript"]
+
+    def point(cites, support):
+        return validate(answer(points=[claim("x", cites, support)]), packet).points[0]
+
+    assert point([outside], "sources").problem == answers.OUTSIDE
+    assert "two sources" in point([outside, stated], "conflict").problem
+    assert point([outside, stated], "sources").verified
+    assert point([outside], "inference").verified
+    assert point([stated, other], "conflict").verified
+
+    def sides(*cites):
+        conflict = {"text": "x", "sides": [{"text": "x", "cites": [c]} for c in cites]}
+        return validate(answer(conflicts=[conflict]), packet).conflicts[0]
+
+    found = sides(outside, stated)
+    assert not found.verified and found.sides[0].problem == answers.OUTSIDE
+    assert sides(stated, other).verified
+
+
+def test_a_saved_answer_is_checked_for_background_again(marked):
+    """Answers saved before the mark was kept already hold the kind."""
+    root, packet, ids = marked
+    raw = answer(
+        summary=[claim("x", [ids["background"]])],
+        points=[claim("y", [ids["source_claim"]])],
+    )
+    answer_id = answers.save(root, packet, raw, engine="codex", model=None, effort=None)
+    saved = answers.read(root, answer_id)
+    assert saved.raw == raw and saved.packet == packet
+    assert [c.problem for c in saved.answer.unverified] == [answers.OUTSIDE]
+
+
 # Validation against the packet.
 
 

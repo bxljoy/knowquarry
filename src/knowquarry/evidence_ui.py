@@ -28,7 +28,8 @@ def origin(passage):
     ref = passage.ref
     if isinstance(ref, NoteRef):
         heading = HEADINGS.get(ref.section, ref.section)
-        return f"Note · {heading} · {ref.kind.replace('_', ' ')}"
+        kind = "outside the source" if ref.kind == "background" else ref.kind
+        return f"Note · {heading} · {kind.replace('_', ' ')}"
     where = f"{ref.first}–{ref.last}" if ref.first != ref.last else ref.first
     time = f" · {stamp(ref.start_ms).split('.')[0]}" if ref.start_ms is not None else ""
     return f"Transcript, no note · {where}{time}"

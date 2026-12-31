@@ -809,6 +809,15 @@ class AnswerReader(Screen):
         valid_cites = [
             cite for cite in claim.cites if self.saved.packet.item(cite) is not None
         ]
+        outside = [
+            cite for cite in valid_cites if self.saved.packet.item(cite).outside_source
+        ]
+        if outside:
+            yield Static(
+                f"Background from a note, outside its source: {', '.join(outside)}",
+                classes="claim-meta",
+                markup=False,
+            )
         if valid_cites:
             chips = [
                 CiteChip(cite, self.freshness.get(cite, Freshness.CURRENT))
