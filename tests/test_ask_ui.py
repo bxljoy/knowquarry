@@ -941,10 +941,10 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
             "Summary",
             "BM25 is a lexical baseline.",
             "From passages",
-            "Inference — not stated in passages",
+            "Inference — not stated by the sources",
             "Not covered by the evidence",
             "Nothing about dense retrieval.",
-            "Unverified: references don't hold",
+            "Unverified: problems with citations",
             "not provided: E99",
             "not meaning",
         ):
@@ -956,7 +956,7 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
         assert "Ranking talk" not in body_text
         # Unverified statement is separated below the Unverified heading.
         assert body_text.index("Everyone agrees") > body_text.index(
-            "Unverified: references"
+            "Unverified: problems"
         )
         # Compact chip shows [E1], and live detail bar reveals full title/origin on demand.
         chips = list(reader.query(CiteChip))
@@ -1149,6 +1149,62 @@ def test_reader_wraps_long_content_many_citations_and_notices_at_small_sizes(app
     asyncio.run(drive(app, steps, size=size))
 
 
+@pytest.mark.parametrize(
+    ("said", "summary", "headline"),
+    [
+        ("answered", [claim("x", ["E1", "E99"])], "No verified answer"),
+        ("partial", [claim("x", ["E99"])], "No verified answer"),
+        ("insufficient", [claim("x", ["E99"])], "Not enough evidence"),
+        ("answered", [], "No answer: it has no statements"),
+        ("partial", [], "No answer: it has no statements"),
+        ("insufficient", [], "Not enough evidence"),
+        ("partial", [claim("x", ["E1"]), claim("y", ["E99"])], "Partly answered"),
+    ],
+)
+def test_an_answer_with_nothing_verified_is_not_called_answered(
+    app, said, summary, headline
+):
+    app, root, _, _ = app
+    raw = answer(status=said, summary=summary, points=[], gaps=["Costs."])
+    saved = answers.read(root, save_one(root, raw))
+    fresh = {i.id: answers.Freshness.CURRENT for i in saved.packet.items}
+
+    async def steps(app, pilot):
+        app.push_screen(AnswerReader(root, saved, fresh))
+        await settle(app, pilot)
+        assert status(app, "#answer-meta").startswith(headline)
+
+    asyncio.run(drive(app, steps))
+
+
+def test_background_from_a_note_is_named_in_the_answer(app):
+    app, root, _, _ = app
+    path = root / ".knowquarry/answers" / f"{save_one(root)}.json"
+    data = json.loads(path.read_text())
+    first, *_, last = data["evidence"]
+    assert first["ref"]["note"] and first["source_id"] != last["source_id"]
+    first["ref"]["kind"] = "background"
+    data["answer"] = answer(
+        summary=[claim("Mixed.", [first["id"], last["id"]])],
+        points=[claim("Alone.", [first["id"]])],
+    )
+    path.write_text(json.dumps(data))
+    saved = answers.read(root, path.stem)
+    fresh = {i.id: answers.Freshness.CURRENT for i in saved.packet.items}
+
+    async def steps(app, pilot):
+        app.push_screen(AnswerReader(root, saved, fresh))
+        await settle(app, pilot)
+        shown = reader_text(app.screen)
+        line = f"Doesn't count as a source: {first['id']} (outside the source)"
+        assert shown.count(line) == 2
+        assert f"Unverified: {answers.NOT_STATED}" in shown
+        assert "Answered from the evidence" in status(app, "#answer-meta")
+        assert "outside the source" in status(app, "#answer-cite-info")
+
+    asyncio.run(drive(app, steps))
+
+
 def test_the_single_source_notice_is_shown(app):
     app, _, _, fake = app
 
@@ -1162,7 +1218,7 @@ def test_the_single_source_notice_is_shown(app):
         raw = answer(summary=[claim("A.", [same[0]])], points=[claim("B.", [same[1]])])
         (fake.folder / "answer.json").write_text(json.dumps(raw))
         await send(app, pilot)
-        assert "relies on one source" in status(app, "#answer-notices")
+        assert "Only one source" in status(app, "#answer-notices")
 
     asyncio.run(drive(app, steps))
 

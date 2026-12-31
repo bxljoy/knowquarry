@@ -1,0 +1,77 @@
+{
+  "answer": {
+    "conflicts": [],
+    "gaps": [],
+    "points": [
+      {
+        "cites": [
+          "E2"
+        ],
+        "support": "sources",
+        "text": "Background."
+      }
+    ],
+    "status": "answered",
+    "summary": [
+      {
+        "cites": [
+          "E1"
+        ],
+        "support": "sources",
+        "text": "Stated."
+      }
+    ]
+  },
+  "created": "2026-12-30T00:00:00+00:00",
+  "effort": null,
+  "engine": "codex",
+  "evidence": [
+    {
+      "channel": "Lab",
+      "fingerprint": "adde5c6d22e0fd97fe3bddc30ecda66deede0b5ccc6b951f9e88b7d2ddcba457",
+      "id": "E1",
+      "published_on": "2026-01-02",
+      "ref": {
+        "analysis": "48b4731050aa8934308635f595edc4ed8a51c1fbe0410799c97493858140da7b",
+        "item": 1,
+        "kind": "source_claim",
+        "note": true,
+        "refs": [
+          "s0002"
+        ],
+        "section": "Concepts"
+      },
+      "source_id": "local:23a82054169dd9ded1341ece34550b90c20c83e0f8271a5984bbd83524ae4666",
+      "text": "BM25 comes from information retrieval.",
+      "title": "Caching talk"
+    },
+    {
+      "channel": "Lab",
+      "fingerprint": "745a0bceafb38491681bf759745d14fa6b5003bf1d3494f6e05230fd4950bb4f",
+      "id": "E2",
+      "published_on": "2026-01-02",
+      "ref": {
+        "analysis": "48b4731050aa8934308635f595edc4ed8a51c1fbe0410799c97493858140da7b",
+        "item": 0,
+        "kind": "background",
+        "note": true,
+        "refs": [
+          "s0001"
+        ],
+        "section": "Concepts"
+      },
+      "source_id": "local:23a82054169dd9ded1341ece34550b90c20c83e0f8271a5984bbd83524ae4666",
+      "text": "BM25 is not used for caches.",
+      "title": "Caching talk"
+    }
+  ],
+  "id": "20261230T000000Z-5a6134b5",
+  "model": null,
+  "question": "What is BM25?",
+  "validation": {
+    "notices": [],
+    "status": "answered",
+    "unverified": 0
+  },
+  "version": 1
+}

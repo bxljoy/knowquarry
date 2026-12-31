@@ -48,9 +48,11 @@ STATUS = {
     Status.PARTIAL: "Partly answered: evidence covers part of the question",
     Status.INSUFFICIENT: "Not enough evidence to answer",
 }
+NONE_VERIFIED = "No verified answer: see Unverified below"
+NO_STATEMENTS = "No answer: it has no statements"
 SUPPORT = {
     Support.SOURCES: "From passages",
-    Support.INFERENCE: "Inference — not stated in passages",
+    Support.INFERENCE: "Inference — not stated by the sources",
     Support.CONFLICT: "Disagreement in passages",
 }
 FRESH = {
@@ -504,6 +506,13 @@ class ConfirmAsk(ModalScreen[answers.Reviewed | None]):
         self.dismiss(self.reviewed)
 
 
+def _headline(answer):
+    """The engine's own status, unless there is nothing verified to go with it."""
+    if answer.status is Status.INSUFFICIENT or answer.any_verified:
+        return STATUS[answer.status]
+    return NONE_VERIFIED if answer.unverified else NO_STATEMENTS
+
+
 def _chip_label(cite_id, state):
     if state is Freshness.CHANGED:
         return f"[{cite_id} · changed]"
@@ -775,7 +784,7 @@ class AnswerReader(Screen):
             count = len(answer.unverified)
             noun = "statement" if count == 1 else "statements"
             lines.append(
-                f"! {count} {noun} listed under Unverified (references don't hold)."
+                f"! {count} {noun} listed under Unverified (problems with citations)."
             )
         lines.extend(f"! {notice}" for notice in answer.notices)
         return lines
@@ -784,7 +793,7 @@ class AnswerReader(Screen):
         saved, answer = self.saved, self.saved.answer
         return " · ".join(
             (
-                STATUS[answer.status],
+                _headline(answer),
                 engines.maker(saved.engine),
                 saved.model or "provider default",
                 engines.effort_label(saved.effort),
@@ -809,6 +818,17 @@ class AnswerReader(Screen):
         valid_cites = [
             cite for cite in claim.cites if self.saved.packet.item(cite) is not None
         ]
+        marked = [
+            f"{cite} ({mark})"
+            for cite in valid_cites
+            if (mark := self.saved.packet.item(cite).mark)
+        ]
+        if marked:
+            yield Static(
+                f"Doesn't count as a source: {', '.join(marked)}",
+                classes="claim-meta",
+                markup=False,
+            )
         if valid_cites:
             chips = [
                 CiteChip(cite, self.freshness.get(cite, Freshness.CURRENT))
@@ -865,7 +885,7 @@ class AnswerReader(Screen):
                     yield Static(f"• {gap}", classes="claim-text", markup=False)
             if answer.unverified:
                 yield Static(
-                    "Unverified: references don't hold",
+                    "Unverified: problems with citations",
                     classes="section-unverified",
                     markup=False,
                 )
