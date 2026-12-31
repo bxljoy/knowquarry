@@ -941,10 +941,10 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
             "Summary",
             "BM25 is a lexical baseline.",
             "From passages",
-            "Inference — not stated in passages",
+            "Inference — not stated by the sources",
             "Not covered by the evidence",
             "Nothing about dense retrieval.",
-            "Unverified: references don't hold",
+            "Unverified: not backed by valid citations",
             "not provided: E99",
             "not meaning",
         ):
@@ -956,7 +956,7 @@ def test_the_reader_prioritizes_readable_text_compact_citations_and_details_on_d
         assert "Ranking talk" not in body_text
         # Unverified statement is separated below the Unverified heading.
         assert body_text.index("Everyone agrees") > body_text.index(
-            "Unverified: references"
+            "Unverified: not backed"
         )
         # Compact chip shows [E1], and live detail bar reveals full title/origin on demand.
         chips = list(reader.query(CiteChip))
@@ -1149,6 +1149,28 @@ def test_reader_wraps_long_content_many_citations_and_notices_at_small_sizes(app
     asyncio.run(drive(app, steps, size=size))
 
 
+@pytest.mark.parametrize(
+    ("said", "headline"),
+    [
+        ("answered", "No verified answer"),
+        ("partial", "No verified answer"),
+        ("insufficient", "Not enough evidence"),
+    ],
+)
+def test_an_answer_with_nothing_verified_is_not_called_answered(app, said, headline):
+    app, root, _, _ = app
+    raw = answer(status=said, summary=[claim("x", ["E99"])], points=[])
+    saved = answers.read(root, save_one(root, raw))
+    fresh = {i.id: answers.Freshness.CURRENT for i in saved.packet.items}
+
+    async def steps(app, pilot):
+        app.push_screen(AnswerReader(root, saved, fresh))
+        await settle(app, pilot)
+        assert status(app, "#answer-meta").startswith(headline)
+
+    asyncio.run(drive(app, steps))
+
+
 def test_background_from_a_note_is_named_in_the_answer(app):
     app, root, _, _ = app
     path = root / ".knowquarry/answers" / f"{save_one(root)}.json"
@@ -1168,9 +1190,10 @@ def test_background_from_a_note_is_named_in_the_answer(app):
         app.push_screen(AnswerReader(root, saved, fresh))
         await settle(app, pilot)
         shown = reader_text(app.screen)
-        line = f"Background from a note, outside its source: {first['id']}"
+        line = f"Not from the source, says the note: {first['id']} (outside the source)"
         assert shown.count(line) == 2
-        assert f"Unverified: {answers.OUTSIDE}" in shown
+        assert f"Unverified: {answers.NOT_STATED}" in shown
+        assert "Answered from the evidence" in status(app, "#answer-meta")
         assert "outside the source" in status(app, "#answer-cite-info")
 
     asyncio.run(drive(app, steps))

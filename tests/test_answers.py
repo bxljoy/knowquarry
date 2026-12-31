@@ -244,29 +244,40 @@ def test_each_passage_is_sent_with_what_its_note_marks_it_as(marked):
         "open_question": "learning note, open question",
         "transcript": "transcript, no note",
     }
-    for kind in answers.NOTE_KINDS.values():  # Each mark is explained.
-        assert kind.removeprefix("learning note, ") in answers.INSTRUCTIONS
+    assert set(answers.STATED) | set(answers.MARKS) == set(analysis.KINDS)
+    for mark in (*answers.MARKS.values(), answers.UNKNOWN_MARK):
+        assert f"{mark} " in answers.INSTRUCTIONS  # Each mark is explained.
 
 
-def test_background_alone_never_counts_as_a_source(marked):
+@pytest.mark.parametrize("kind", [*answers.MARKS, "future_kind"])
+def test_a_marked_statement_alone_never_counts_as_a_source(marked, kind):
     _, packet, ids = marked
-    outside, stated, other = ids["background"], ids["source_claim"], ids["transcript"]
+    cite = ids.get(kind, ids["background"])
+    items = [
+        replace(i, ref=replace(i.ref, kind=kind)) if i.id == cite else i
+        for i in packet.items
+    ]
+    packet = replace(packet, items=tuple(items))
+    if kind == "future_kind":
+        assert packet.item(cite).kind == "learning note, unknown kind"
+    stated, other = ids["source_claim"], ids["transcript"]
 
     def point(cites, support):
         return validate(answer(points=[claim("x", cites, support)]), packet).points[0]
 
-    assert point([outside], "sources").problem == answers.OUTSIDE
-    assert "two sources" in point([outside, stated], "conflict").problem
-    assert point([outside, stated], "sources").verified
-    assert point([outside], "inference").verified
+    assert point([cite], "sources").problem == answers.NOT_STATED
+    assert "two sources" in point([cite, stated], "conflict").problem
+    assert point([cite, stated], "sources").verified
+    assert point([cite], "inference").verified
+    assert point([ids["explanation"]], "sources").verified
     assert point([stated, other], "conflict").verified
 
     def sides(*cites):
         conflict = {"text": "x", "sides": [{"text": "x", "cites": [c]} for c in cites]}
         return validate(answer(conflicts=[conflict]), packet).conflicts[0]
 
-    found = sides(outside, stated)
-    assert not found.verified and found.sides[0].problem == answers.OUTSIDE
+    found = sides(cite, stated)
+    assert not found.verified and found.sides[0].problem == answers.NOT_STATED
     assert sides(stated, other).verified
 
 
@@ -280,7 +291,7 @@ def test_a_saved_answer_is_checked_for_background_again(marked):
     answer_id = answers.save(root, packet, raw, engine="codex", model=None, effort=None)
     saved = answers.read(root, answer_id)
     assert saved.raw == raw and saved.packet == packet
-    assert [c.problem for c in saved.answer.unverified] == [answers.OUTSIDE]
+    assert [c.problem for c in saved.answer.unverified] == [answers.NOT_STATED]
 
 
 # Validation against the packet.

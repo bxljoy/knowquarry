@@ -48,9 +48,10 @@ STATUS = {
     Status.PARTIAL: "Partly answered: evidence covers part of the question",
     Status.INSUFFICIENT: "Not enough evidence to answer",
 }
+NONE_VERIFIED = "No verified answer: see Unverified below"
 SUPPORT = {
     Support.SOURCES: "From passages",
-    Support.INFERENCE: "Inference — not stated in passages",
+    Support.INFERENCE: "Inference — not stated by the sources",
     Support.CONFLICT: "Disagreement in passages",
 }
 FRESH = {
@@ -775,7 +776,7 @@ class AnswerReader(Screen):
             count = len(answer.unverified)
             noun = "statement" if count == 1 else "statements"
             lines.append(
-                f"! {count} {noun} listed under Unverified (references don't hold)."
+                f"! {count} {noun} listed under Unverified (no valid citation)."
             )
         lines.extend(f"! {notice}" for notice in answer.notices)
         return lines
@@ -784,7 +785,9 @@ class AnswerReader(Screen):
         saved, answer = self.saved, self.saved.answer
         return " · ".join(
             (
-                STATUS[answer.status],
+                NONE_VERIFIED
+                if answer.none_verified and answer.status is not Status.INSUFFICIENT
+                else STATUS[answer.status],
                 engines.maker(saved.engine),
                 saved.model or "provider default",
                 engines.effort_label(saved.effort),
@@ -809,12 +812,14 @@ class AnswerReader(Screen):
         valid_cites = [
             cite for cite in claim.cites if self.saved.packet.item(cite) is not None
         ]
-        outside = [
-            cite for cite in valid_cites if self.saved.packet.item(cite).outside_source
+        marked = [
+            f"{cite} ({mark})"
+            for cite in valid_cites
+            if (mark := self.saved.packet.item(cite).mark)
         ]
-        if outside:
+        if marked:
             yield Static(
-                f"Background from a note, outside its source: {', '.join(outside)}",
+                f"Not from the source, says the note: {', '.join(marked)}",
                 classes="claim-meta",
                 markup=False,
             )
@@ -874,7 +879,7 @@ class AnswerReader(Screen):
                     yield Static(f"• {gap}", classes="claim-text", markup=False)
             if answer.unverified:
                 yield Static(
-                    "Unverified: references don't hold",
+                    "Unverified: not backed by valid citations",
                     classes="section-unverified",
                     markup=False,
                 )
