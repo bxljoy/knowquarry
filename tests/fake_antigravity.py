@@ -350,7 +350,8 @@ if "--input-format" in args and "--output-format" in args:
         "hook_replies": call_tools(call_cfg["tool_calls"]) if call_cfg["tool_calls"] else [],
     }})
 
-    # As the real one in `stage1-001`: it saves each request in two places.
+    # As the real one in `stage1-001`: it saves each request in two places. What it keeps
+    # in the cache file is unknown, so the worst case stands here.
     saved = Path(os.environ["HOME"]) / ".gemini/antigravity-cli"
     logs = saved / "brain" / "conv-fake-0001" / ".system_generated/logs"
     for copy in (
@@ -358,6 +359,7 @@ if "--input-format" in args and "--output-format" in args:
         logs / "chunks/transcript/00000000.jsonl",
         saved / "conversations/conv-fake-0001.db",
         saved / "conversation_summaries.db",
+        saved / "cache/conversation_metadata.json",
     ):
         copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         copy.write_text(raw_stdin)

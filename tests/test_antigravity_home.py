@@ -550,14 +550,15 @@ def keep_copies(monkeypatch):
 def test_the_fake_saves_copies_like_the_real_one(fake, monkeypatch):
     keep_copies(monkeypatch)
     ask()
-    assert len(copies(fake.home)) == 4
+    assert len(copies(fake.home)) == 5
 
 
 def test_a_run_leaves_no_copies_and_keeps_the_sign_in(fake):
     token = put(fake.home, ".gemini/antigravity-cli/antigravity-oauth-token-unified")
     other = put(fake.home, ".gemini/antigravity-cli/log/cli.log")
+    cached = put(fake.home, ".gemini/antigravity-cli/cache/onboarding.json")
     assert ask()["answer"]
-    assert copies(fake.home) == []
+    assert copies(fake.home) == [] and cached.read_text() == "x"
     for name in antigravity.SAVED_COPIES:
         assert not (fake.home / ".gemini/antigravity-cli" / name).exists()
     assert token.read_text() == other.read_text() == "x"
@@ -670,6 +671,45 @@ def test_deleting_copies_never_follows_a_link(tmp_path, name):
     link.symlink_to(real / "x" / name)
     assert not antigravity.delete_copies(home)
     assert kept.read_text() == "x" and link.is_symlink()
+
+
+def test_a_linked_cache_folder_is_no_success_and_saves_no_other_copy(tmp_path):
+    kept = put(tmp_path / "own", "conversation_metadata.json")
+    copy = saved_text(tmp_path / "home")
+    link = tmp_path / "home/.gemini/antigravity-cli/cache"
+    link.symlink_to(tmp_path / "own")
+    assert not antigravity.delete_copies(tmp_path / "home")
+    assert kept.read_text() == "x" and link.is_symlink() and not copy.exists()
+
+
+@pytest.mark.parametrize("what", ["folder", "file", "link"])
+def test_a_cached_copy_that_cant_be_deleted_is_no_success(tmp_path, what):
+    cache = tmp_path / ".gemini/antigravity-cli/cache"
+    copy = cache / "conversation_metadata.json"
+    if what == "folder":
+        put(copy, "text.json")
+    elif what == "file":
+        put(cache, copy.name)
+    else:
+        cache.mkdir(parents=True)
+        copy.symlink_to(put(tmp_path, "own.txt"))
+    cache.chmod(0o500)
+    try:
+        assert not antigravity.delete_copies(tmp_path)
+        assert os.path.lexists(copy)
+    finally:
+        cache.chmod(0o700)
+    # A link is never removed, because copies could be behind it.
+    assert antigravity.delete_copies(tmp_path) is (what != "link")
+    assert os.path.lexists(copy) is (what == "link")
+
+
+def test_no_open_folder_is_left_behind(tmp_path):
+    put(tmp_path, ".gemini/antigravity-cli/cache/conversation_metadata.json")
+    before = len(os.listdir("/dev/fd"))
+    for _ in range(5):
+        assert antigravity.delete_copies(tmp_path)
+    assert len(os.listdir("/dev/fd")) == before
 
 
 def test_copies_behind_a_linked_parent_or_in_the_users_home_stay(tmp_path, monkeypatch):

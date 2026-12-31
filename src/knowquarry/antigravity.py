@@ -144,6 +144,8 @@ CREDIT_SETTINGS = (
 )
 # Where `agy` 1.6.4 keeps the text of requests and answers (`stage1-001`), and its index of
 # them. `agy conversations clean` leaves the first folder, so KnowQuarry deletes them all.
+# The last file was there after `stage1-001`, but not in `stage1-002`. Nobody has looked
+# whether it holds titles or other short text, so it goes, too.
 SAVED_COPIES = (
     "brain",
     "conversations",
@@ -151,6 +153,7 @@ SAVED_COPIES = (
     "conversation_summaries.db-journal",
     "conversation_summaries.db-shm",
     "conversation_summaries.db-wal",
+    "cache/conversation_metadata.json",
 )
 COPIES_LEFT = (
     "Antigravity's copies of a request couldn't be deleted from this computer. KnowQuarry "
@@ -1219,6 +1222,14 @@ def _is_users_home(folder: int) -> bool:
 def _delete_copy(folder: int, name: str) -> bool:
     """Delete as much as possible of one entry, and look whether it is gone."""
     try:
+        if "/" in name:
+            parent, name = name.split("/", 1)
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            inner = os.open(parent, flags, dir_fd=folder)
+            try:
+                return _delete_copy(inner, name)
+            finally:
+                os.close(inner)
         mode = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
         if stat.S_ISLNK(mode):
             return False  # Copies could be behind it, so it must not just disappear.
