@@ -7,6 +7,9 @@ inputs:
   lint:
     description: Run lint and formatting checks
     default: 'false'
+  workers:
+    description: Number of parallel test workers; 0 runs one test at a time
+    default: '0'
   bundle-id:
     description: ID of the sealed release bundle in this run; empty for ordinary CI
     default: ''
@@ -48,7 +51,9 @@ runs:
         uv run --no-sync ruff check src tests .github/scripts/*.py
     - name: Run offline tests
       shell: bash
-      run: uv run --no-sync python -m pytest -q
+      env:
+        WORKERS: ${{ inputs.workers }}
+      run: uv run --no-sync python -m pytest -q -n "$WORKERS"
     - name: Verify the wheel in a clean environment
       shell: bash
       env:
