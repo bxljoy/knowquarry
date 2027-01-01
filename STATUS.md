@@ -1,13 +1,13 @@
-# v0.5.0 · release preparation
+# v0.5.0 · released
 
-**v0.5.0 is prepared, not released.** It contains:
+**v0.5.0 was published on 2027-01-01** on [GitHub Releases](https://github.com/bxljoy/knowquarry/releases/tag/v0.5.0) and [PyPI](https://pypi.org/project/knowquarry/0.5.0/). It contains:
 
 - **Ask and Find evidence** ([PR #58](https://github.com/bxljoy/knowquarry/pull/58) to [PR #61](https://github.com/bxljoy/knowquarry/pull/61), [PR #101](https://github.com/bxljoy/knowquarry/pull/101)): evidence for a question without AI, and cited, saved answers after one review.
 - **Library filters, sorting and tags** ([PR #57](https://github.com/bxljoy/knowquarry/pull/57), [PR #62](https://github.com/bxljoy/knowquarry/pull/62), [PR #63](https://github.com/bxljoy/knowquarry/pull/63)). See [ADR 0010](docs/adr/0010-personal-tags.md).
 - **Fixes** for folders without access ([PR #66](https://github.com/bxljoy/knowquarry/pull/66), [PR #70](https://github.com/bxljoy/knowquarry/pull/70)), control characters in notes and transcripts ([PR #81](https://github.com/bxljoy/knowquarry/pull/81), [PR #82](https://github.com/bxljoy/knowquarry/pull/82)), one-line transcripts ([PR #83](https://github.com/bxljoy/knowquarry/pull/83)) and the reason for a rejected answer ([PR #102](https://github.com/bxljoy/knowquarry/pull/102)).
 - **The Antigravity adapter, turned off** and listed in the app only if it is the saved engine or the maintainer's switch is set ([PR #103](https://github.com/bxljoy/knowquarry/pull/103), [PR #104](https://github.com/bxljoy/knowquarry/pull/104)). Details are below.
 
-The maintainer's hands-on checks passed on 2027-01-01 on a copy of the library, with real Ask requests, a single analysis and a stopped and continued batch. An offline upgrade check against the published 0.4.0 changed no workspace file, reused the existing note, and continued paused batches; going back to 0.4.0 works too. No migration runs. Publishing needs separate approval. The maintainer accepts that the question about Anthropic's terms stays open ([ADR 0005](docs/adr/0005-runtime-authentication.md)). See the [release notes](docs/RELEASE_NOTES_0.5.0.md).
+The maintainer's hands-on checks passed on 2027-01-01 on a copy of the library, with real Ask requests, a single analysis and a stopped and continued batch. An offline upgrade check against the published 0.4.0 changed no workspace file, reused the existing note, and continued paused batches; going back to 0.4.0 works too. No migration runs. Linux and macOS checks, the release workflow and a fresh install from PyPI passed. The maintainer approved publishing with the question about Anthropic's terms still open ([ADR 0005](docs/adr/0005-runtime-authentication.md)). See the [release notes](docs/RELEASE_NOTES_0.5.0.md).
 
 # Antigravity CLI runtime integration · off, no Stage 3 for now
 
@@ -23,7 +23,7 @@ The maintainer's hands-on checks passed on 2027-01-01 on a copy of the library, 
 
 **Stage 2 result (XIA-120, 2027-01-01):** Stage 2 ran on 2026-12-31 (`stage2-001`, 4 calls with real transcripts): no safety problem was found, but one of the four answers was rejected, and the notes cited their sources less precisely than those of Codex and Claude Code. On 2027-01-01 the maintainer decided **NO-GO for Stage 3 for now**. The engine stays off. Testing it again would start with a small, separately approved run on long transcripts. See the [live protocol](evals/antigravity/live-protocol.md).
 
-**Gate status:** without the switch, `antigravity.UNAVAILABLE` stays active across every dispatch surface. Offline fake-CLI and documented-fixture tests do **not** prove real `agy` CLI compatibility, preventive isolation (`IS-01`–`IS-04`), real `usage --json` / `init` field names, valid plain-JSON answers from a real model, Workspace Team `usage --json` shape, `useG1Credits: false` override precedence, or absence of provider-internal retries/self-updates. Any further live run and a release each require separate maintainer approval. Existing `codex`, `claude-plan/1`, and retired `claude-code` identities, archives, Personal Tags, Search, Ask, and paused batches remain preserved.
+**Gate status:** without the switch, `antigravity.UNAVAILABLE` stays active across every dispatch surface. Offline fake-CLI and documented-fixture tests do **not** prove real `agy` CLI compatibility, preventive isolation (`IS-01`–`IS-04`), real `usage --json` / `init` field names, valid plain-JSON answers from a real model, Workspace Team `usage --json` shape, `useG1Credits: false` override precedence, or absence of provider-internal retries/self-updates. Any further live run requires separate maintainer approval. Existing `codex`, `claude-plan/1`, and retired `claude-code` identities, archives, Personal Tags, Search, Ask, and paused batches remain preserved.
 
 # v0.4.0 · released
 
