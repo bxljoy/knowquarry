@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/test-gate.sh",
+            "timeout": 60,
+            "statusMessage": "Running fast checks"
+          }
+        ]
+      }
+    ]
+  }
+}
