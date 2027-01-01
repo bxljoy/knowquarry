@@ -4,6 +4,8 @@ KnowQuarry uses [Semantic Versioning](https://semver.org/). Release tags use `vM
 
 ## Unreleased
 
+- **Malformed AI answers in Ask are handled better.** An answer with a very long run of brackets or broken links could make KnowQuarry hang while checking it. A citation that doesn't exist is now shortened, and never looks like one that does. One more invisible character that affects text direction is removed from answers.
+
 ## [0.5.0]
 
 - **Filter and sort the Library.** Press **f** or choose **Filter & sort** to filter by channel, learning note status and publication date, together with the language selector, and to sort by title, newest or oldest. Transcripts without a channel or date have their own **Unknown** choice. The Library shows how many transcripts match, such as "12 of 340 transcripts", and how many archives could not be read. Filters stay while you read and until you quit. Nothing in your workspace changes.

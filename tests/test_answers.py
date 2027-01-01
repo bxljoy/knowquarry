@@ -474,7 +474,8 @@ def test_output_outside_the_contract_is_rejected_whole(packet, raw):
 
 
 def test_made_up_citations_are_shown_without_control_characters(packet):
-    bad = ["E1", "E9\u202e\x1b[31m", "\u202e"]
+    bad = ["E1", "E9\u202e\x1b[31m", "\u202e", "\u061cE1", "E7" + "x" * 99]
+    shown = ("E9 [31m", "?", "E1?", "E7" + "x" * 38)
     raw = answer(
         summary=[claim("A claim.", bad)],
         conflicts=[
@@ -487,8 +488,26 @@ def test_made_up_citations_are_shown_without_control_characters(packet):
     found = validate(raw, packet)
     for one in (found.summary[0], found.conflicts[0].sides[0]):
         assert one.cites == ("E1",) and not one.verified
-        assert one.unknown == ("E9 [31m", "?")
-        assert one.problem == "Cites passages that were not provided: E9 [31m, ?."
+        assert one.unknown == shown
+        assert one.problem == (
+            f"Cites passages that were not provided: {', '.join(shown)}."
+        )
+
+
+@pytest.mark.parametrize("piece", ["[", "[a](", "![", "[](", "[a](b "])
+def test_very_long_text_is_handled_quickly(packet, piece):
+    started = time.monotonic()
+    found = validate(answer(summary=[claim("A claim.", [piece * 50_000])]), packet)
+    assert found.summary[0].problem
+    with pytest.raises(InvalidAnswer, match="2,000 characters"):
+        validate(answer(summary=[claim(piece * 50_000, ["E1"])]), packet)
+    assert time.monotonic() - started < 2
+
+
+def test_spaces_and_link_titles_do_not_count_toward_the_limit(packet):
+    text = " " * 9_000 + "See [the docs](https://a.example 'title')" + "\n" * 9_000
+    found = validate(answer(summary=[claim(text, ["E1"])]), packet)
+    assert found.summary[0].text == "See the docs (https://a.example)"
 
 
 def test_text_is_plain_no_controls_links_or_markup_interpretation(packet):
