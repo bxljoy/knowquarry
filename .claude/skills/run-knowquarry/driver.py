@@ -245,12 +245,20 @@ class Terminal:
 
     def wait(self, wanted, present=True, limit=15):
         end = time.monotonic() + limit
-        while (wanted in self.text()) is not present:
+
+        def holds():
+            text = self.text()  # Empty until the app first draws: nothing is gone yet.
+            return bool(text) and (wanted in text) is present
+
+        while True:
+            if holds():
+                self.settle()
+                if holds():  # Still, after any pending redraw.
+                    return
             if time.monotonic() > end or self.status is not None:
                 state = "not shown" if present else "still shown"
                 raise Fail(f"{wanted!r} is {state} after {limit} s")
             self.pump(0.1)
-        self.settle()
 
     def key(self, name):
         if name in KEYS:
