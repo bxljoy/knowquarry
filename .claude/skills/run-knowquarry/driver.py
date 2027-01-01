@@ -20,6 +20,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import struct
@@ -104,7 +105,8 @@ def create(root, engine):
     # "Open in editor" and links must not open windows on the real desktop.
     for name in ("open", "xdg-open"):
         shim = root / "bin" / name
-        shim.write_text(f'#!/bin/sh\necho "$0 $*" >> "{root}/opened.log"\n')
+        log = shlex.quote(str(root / "opened.log"))
+        shim.write_text(f'#!/bin/sh\necho "$0 $*" >> {log}\n')
         shim.chmod(0o700)
     # macOS scans a new executable on its first start, which can take seconds. Do it now,
     # or the app shows "Checking this computer…" for that long.
@@ -139,7 +141,9 @@ def create(root, engine):
     settings.parent.mkdir(parents=True)
     runtime = "" if engine == "none" else f'runtime = "{engine}"\n'
     settings.write_text(
-        f'version = 1\nworkspace = "{workspace}"\n\n[analysis]\n{runtime}'
+        # JSON string escapes are valid in TOML.
+        f"version = 1\nworkspace = {json.dumps(str(workspace), ensure_ascii=False)}\n\n"
+        f"[analysis]\n{runtime}"
     )
 
 
@@ -195,6 +199,7 @@ class Terminal:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pending = ""
         self.status = None
+        self.expected = 0  # The exit code; `exit N` changes it.
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(root / "home")
@@ -377,6 +382,7 @@ def perform(terminal, line):
             terminal.pump(0.1)
         if terminal.status != int(rest or 0):
             raise Fail(f"Exit code is {terminal.status}, expected {rest or 0}")
+        terminal.expected = terminal.status
     else:
         raise Fail(f"Unknown command {verb!r}")
 
@@ -395,6 +401,13 @@ def tui(root, args):
                     print(f"FAILED: {line}\n{error}\n--- screen", file=sys.stderr)
                     print(terminal.text(), file=sys.stderr)
                     return 1
+        terminal.settle()
+        if terminal.status not in (None, terminal.expected):
+            print(
+                f"FAILED: the app exited with code {terminal.status}", file=sys.stderr
+            )
+            print(terminal.text(), file=sys.stderr)
+            return 1
     finally:
         terminal.close()
     return 0
@@ -423,6 +436,9 @@ def main():
     except Fail as error:
         sys.exit(str(error))
     print(f"sandbox: {root}", file=sys.stderr)
+    for name in ("yt-dlp", "uv"):
+        if found := shutil.which(name, path=environment(root)["PATH"]):
+            print(f"warning: the real {found} is reachable", file=sys.stderr)
     if args.command == "tui":
         return tui(root, args)
     env = environment(root)

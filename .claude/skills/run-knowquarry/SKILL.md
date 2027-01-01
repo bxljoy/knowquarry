@@ -56,7 +56,7 @@ The sandbox path is printed first; PNGs go to its `shots/` folder. Look at them.
 | `click TEXT` / `click #2 TEXT` | left-click the first / second match on screen |
 | `screen` / `shot NAME` | print the screen / save a PNG |
 | `resize 60x20` | change the terminal size (start size: `tui --size 110x36`) |
-| `sleep 1` / `exit 0` | wait / check that the app ended with this code |
+| `sleep 1` / `exit 0` | wait / check that the app ended with this code (any other nonzero exit fails the run) |
 
 Options go **before** `tui` or `run`:
 
@@ -126,11 +126,11 @@ uv run --no-sync python -m pytest -q -n auto   # about 4 minutes, 3004 passed, 2
 ## Gotchas
 
 - **Radio buttons look the same in `screen`**, selected or not (`▐●▌`): only the color differs. Use `shot`. The same goes for focus and the highlighted row.
-- **Wait for checks to finish.** The dashboard, the wizard and both send dialogs first show "Checking…". Use `gone Checking…` before you click Next or Send, or the click does nothing.
+- **Wait for checks to finish.** The dashboard, the wizard and both send dialogs first show "Checking…". Use `gone Checking` (without the "…", which comes later in the text) before you click Next or Send, or the click does nothing.
 - **`click` takes the first match from the top**, also in the screen behind a dialog. Use longer text or `#2`.
 - **Letters go to the focused field.** In Search and Ask the input has focus, so `key g` types a "g". Click the button instead.
 - **The wizard has 7 steps, or 8 once an engine is chosen** (Model is added). Wait for the step's question, not its number.
-- **`yt-dlp` and `uv` are "not found" on purpose**, so collecting from YouTube can't be tried here. `open` is replaced too: it only writes to `opened.log` in the sandbox.
+- **`yt-dlp` and `uv` are "not found" on purpose**, so collecting from YouTube can't be tried here. The exception is a copy in `/usr/bin` or `/bin`: the driver warns, and the app can then use the real one. `open` is replaced too: it only writes to `opened.log` in the sandbox.
 - The box at the top left of a PNG is a missing font glyph, not a bug.
 
 ## Troubleshooting
