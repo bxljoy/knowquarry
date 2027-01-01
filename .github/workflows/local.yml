@@ -1,6 +1,7 @@
 name: Local transcript checks
 on:
   push:
+    branches: [main] # Pull requests test every other branch.
   pull_request:
   workflow_call:
     inputs:
