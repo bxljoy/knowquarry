@@ -444,6 +444,7 @@ def test_default_unavailable_gate_blocks_every_surface(bench, tmp_path):  # noqa
         # Settings preserves saved Antigravity config unchanged and skips model step.
         app.push_screen(SetupScreen(cfg))
         await settled(app, pilot)
+        assert "Antigravity CLI:" in text(app, "#checks")
         await fill(tmp_path)(app, pilot)
         assert pressed(app) == "antigravity"
         assert "model" not in app.screen.steps()
@@ -465,6 +466,10 @@ def test_new_setup_offers_antigravity_only_with_the_switch(
     app = KnowQuarryApp("setup", config_path=tmp_path / "config.toml", probes=fake)
 
     async def steps(app, pilot):
+        await settled(app, pilot)
+        first = text(app, "#checks")
+        assert "Python: 3.12" in first
+        assert ("Antigravity CLI:" in first) is switched
         await fill(tmp_path)(app, pilot)
         radios = app.screen.query("#engine-antigravity").results(RadioButton)
         shown = [(radio.disabled, str(radio.label)) for radio in radios]

@@ -372,8 +372,13 @@ class SetupScreen(Screen):
     def show_checks(self, checks, found, models, tooling, plan):
         self.found, self.models, self.checks = found, models, checks
         self.youtube_tooling, self.youtube_plan = tooling, plan
+        saved = self.existing and self.existing.runtime
         lines = []
         for check in checks:
+            if check.name == "Antigravity CLI" and not engines.offered(
+                "antigravity", saved
+            ):
+                continue
             lines.append(f"{ICONS[check.status]} {check.name}: {check.detail}")
             if check.hint and check.status != "ok":
                 lines.append(f"    {check.hint}")
