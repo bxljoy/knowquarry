@@ -52,7 +52,7 @@ class AnalysisChoice(Vertical):
         options = [
             (f"{engine.name} · {engine.sign_in}", key)
             for key, engine in engines.ENGINES.items()
-            if not engine.retired or key == saved
+            if engines.offered(key, saved)
         ]
         initial = {
             "engine": (options, saved),
