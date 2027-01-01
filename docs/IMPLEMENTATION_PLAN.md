@@ -212,6 +212,18 @@ A direct API runtime is not included.
 - [x] Prepare the version, changelog, [release notes](RELEASE_NOTES_0.4.0.md) and documentation; complete the offline, packaging, clean-install and upgrade checks.
 - [x] Approve and merge the release-preparation PR, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2026-12-20. The maintainer weighed the open question about Anthropic's terms in [ADR 0005](adr/0005-runtime-authentication.md).
 
+## v0.5.0 · Ask, evidence, filters and tags
+
+- [x] Library filters, sorting and accurate counts (PR #57, #63).
+- [x] Find evidence for a question without AI (PR #58).
+- [x] Ask: one reviewed request, checked citations and saved answers (PR #59 to #61, #101).
+- [x] Personal tags ([ADR 0010](adr/0010-personal-tags.md), PR #62).
+- [x] Folders without access, control characters, one-line transcripts and reasons for rejected answers (PR #66, #70, #81 to #83, #102).
+- [x] Antigravity adapter merged but turned off ([ADR 0009](adr/0009-antigravity-cli-runtime.md)); no Stage 3 for now.
+- [x] Maintainer's hands-on check, with real Ask requests, an analysis and a batch.
+- [x] Prepare the version, changelog, [release notes](RELEASE_NOTES_0.5.0.md) and documentation; complete the offline, packaging, clean-install and upgrade checks.
+- [ ] Approve and merge the release-preparation PR, run the macOS checks on `main`, then separately approve the tag, GitHub Release and PyPI deployment.
+
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
 
