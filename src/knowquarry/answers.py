@@ -36,12 +36,15 @@ FILE_LIMIT = 2_000_000  # One saved answer, in bytes.
 QUESTION_LIMIT = 2_000  # Characters.
 TEXT_LIMIT = 2_000  # Characters in one statement of an answer.
 CITE_LIMIT = 12  # References on one statement.
+CITE_SHOWN = 40  # Characters shown of a reference that doesn't exist.
 LIMITS = {"summary": 8, "points": 20, "conflicts": 10, "gaps": 10, "sides": 4}
 ID = re.compile(r"E[1-9][0-9]{0,2}")
 SOURCE_ID = re.compile(r"local:[0-9a-f]{64}")
 ANSWER_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
-LINK = re.compile(r"!?\[([^\]\n]*)\]\(([^)\s]*)[^)]*\)")
+CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]"
+)
+LINK = re.compile(r"!?\[([^\]\n]*+)\]\(([^)\s]*+)[^)]*+\)")
 
 DISCLOSURE = (
     "References are checked: each one points to a passage you approved. They are not "
@@ -384,10 +387,14 @@ class Answer:
 NOT_STATED = "Cites only note statements that don't count as a source."
 
 
+def _one_line(text):
+    return " ".join(CONTROL.sub(" ", text).split())
+
+
 def plain(text):
     """One line of plain text: no control characters, no Markdown link syntax."""
     text = LINK.sub(lambda m: f"{m[1]} ({m[2]})" if m[2] else m[1], text)
-    return " ".join(CONTROL.sub(" ", text).split())
+    return _one_line(text)
 
 
 def validate(raw, packet):
@@ -415,7 +422,9 @@ def validate(raw, packet):
     def text_of(value):
         if not isinstance(value, str):
             raise InvalidAnswer("The answer has text that is not a string.")
-        cleaned = plain(value)
+        # Bounded first: looking for links takes much longer in a very long text.
+        value = _one_line(value)
+        cleaned = plain(value) if len(value) <= 2 * TEXT_LIMIT else value
         if len(cleaned) > TEXT_LIMIT:
             raise InvalidAnswer(
                 f"The answer has a statement over {TEXT_LIMIT:,} characters."
@@ -431,8 +440,10 @@ def validate(raw, packet):
         for cite in dict.fromkeys(cite.strip() for cite in value):
             if packet.item(cite):
                 valid.append(cite)
-            else:  # Shown as it is, so it must not reach the terminal uncleaned.
-                unknown.append(plain(cite) or "?")
+            else:  # Shown in the problem, so it is cleaned and can't look like a real ID.
+                shown = plain(cite[:CITE_SHOWN])
+                real = not shown or packet.item(shown)
+                unknown.append(f"{shown}?" if real else shown)
         return tuple(valid), tuple(unknown)
 
     def claim(value):
