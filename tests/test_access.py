@@ -364,7 +364,9 @@ def test_saved_answers_on_screen_are_not_none_when_they_cannot_be_read(mixed):
     folder, _ = answer(root)
 
     async def steps(app, pilot):
-        app.push_screen(SavedAnswers(root))
+        await app.push_screen(SavedAnswers(root))
+        # Opening the screen starts a load. A second one would cancel it, which fails the wait.
+        await app.workers.wait_for_complete()
         await pilot.pause()
         for mode, line in ((0o000, "Check access"), (LISTED, "1 could not be read")):
             with refused(folder, mode):
