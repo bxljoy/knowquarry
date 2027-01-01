@@ -507,7 +507,9 @@ def test_an_answer_outside_the_contract_is_not_kept(app):
     asyncio.run(drive(app, steps))
     assert len(fake.sent) == 1 and answers_saved(root) == []
     (run_file,) = (root / ".knowquarry" / "codex").glob("run-*/run.json")
-    assert json.loads(run_file.read_text())["state"] == "rejected"
+    record = json.loads(run_file.read_text())
+    assert record["state"] == "rejected"
+    assert record["reason"] == "The answer does not have the expected fields."
 
 
 def test_busy_workspace_blocks_ask_with_zero_calls(app):

@@ -628,17 +628,18 @@ def test_corrupted_cache_bundle_fails_closed(workspace, harness):
 
 
 @pytest.mark.parametrize(
-    "bad_template",
+    "bad_template, reason",
     [
-        "invalid_unknown_segment",
-        "invalid_ref_outside_span",
-        "invalid_overlapping_spans",
-        "invalid_duplicate_refs",
-        "invalid_check_kind",
+        ("invalid_unknown_segment", "not exist"),
+        ("invalid_ref_outside_span", "outside the span"),
+        ("invalid_overlapping_spans", "before the previous one ended"),
+        ("invalid_duplicate_refs", "cited twice"),
+        ("invalid_check_kind", "must be an open_question"),
     ],
+    ids=lambda value: value if value.startswith("invalid_") else "",
 )
 def test_invalid_note_citations_and_spans_are_rejected(
-    workspace, harness, bad_template
+    workspace, harness, bad_template, reason
 ):
     sid = import_fixture(workspace, "short_manual_en")
     harness.set_answer(bind_note(bad_template, sid))
@@ -650,6 +651,7 @@ def test_invalid_note_citations_and_spans_are_rejected(
     assert not (workspace / "analyses" / sid.removeprefix("local:")).exists()
     records = run_records(workspace, harness.provider)
     assert len(records) == 1 and records[0]["state"] == "rejected"
+    assert reason in records[0]["reason"] and records[0]["reason"] in str(caught.value)
 
 
 def test_wrong_source_id_candidate_is_rejected(workspace, harness):
@@ -661,6 +663,10 @@ def test_wrong_source_id_candidate_is_rejected(workspace, harness):
     assert caught.value.code == "rejected"
     assert len(harness.sent_calls()) == 1
     assert not (workspace / "analyses" / sid.removeprefix("local:")).exists()
+    (record,) = run_records(workspace, harness.provider)
+    assert record["reason"] == (
+        "Invalid candidate schema or source: source_id is not the one of this transcript."
+    )
 
 
 # ---------------------------------------------------------------------------

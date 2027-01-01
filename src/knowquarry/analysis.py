@@ -258,61 +258,114 @@ def _save(target, meta, rows, manifest, candidate):
     }
 
 
-def validate(data, source_id, rows):
-    if (
-        not isinstance(data, dict)
-        or set(data) != {"schema_version", "source_id", "items"}
-        or type(data["schema_version"]) != int
-        or data["schema_version"] != 1
-        or data["source_id"] != source_id
-        or not isinstance(data["items"], list)
-        or not data["items"]
+# What a rejected result gets wrong. These texts reach the screen and run.json, so they
+# use only fixed words, positions and counts, never anything the model wrote.
+def _field_problems(data, wanted):
+    missing = [name for name in wanted if name not in data]
+    unexpected = len(data.keys() - set(wanted))
+    if missing:
+        yield f"missing {', '.join(missing)}"
+    if unexpected:
+        yield f"{unexpected} unexpected field{'s' if unexpected > 1 else ''}"
+
+
+def _outer_problems(data, source_id):
+    if not isinstance(data, dict):
+        yield "not a JSON object"
+        return
+    yield from _field_problems(data, ("schema_version", "source_id", "items"))
+    if "schema_version" in data and (
+        type(data["schema_version"]) is not int or data["schema_version"] != 1
     ):
-        raise Failure("Invalid candidate schema or source")
+        yield "schema_version is not the number 1"
+    if "source_id" in data and data["source_id"] != source_id:
+        yield "source_id is not the one of this transcript"
+    if "items" in data and not isinstance(data["items"], list):
+        yield "items is not a list"
+    elif "items" in data and not data["items"]:
+        yield "items is empty"
+
+
+def _item_problems(item):
+    if not isinstance(item, dict):
+        yield "not a JSON object"
+        return
+    section, kind = item.get("section"), item.get("kind")
+    span = ("span",) if section == "Walkthrough" else ()
+    yield from _field_problems(item, ("section", "kind", "text", "refs", *span))
+    if "section" in item and section not in SECTIONS:
+        yield "unknown section"
+    if "kind" in item and kind not in KINDS:
+        yield "unknown kind"
+    elif section == "Check" and kind != "open_question":
+        yield "a Check item must be an open_question"
+    elif section == "Answer" and kind == "open_question":
+        yield "an Answer item can't be an open_question"
+    if "text" in item and not isinstance(item["text"], str):
+        yield "text is not a string"
+    elif "text" in item and not item["text"].strip():
+        yield "text is empty"
+
+
+def _citation_problems(refs, positions):
+    if not isinstance(refs, list) or any(not isinstance(s, str) for s in refs):
+        yield "refs is not a list of segment IDs"
+        return
+    if not refs:
+        yield "refs is empty"
+    if unknown := len({s for s in refs if s not in positions}):
+        yield f"{unknown} cited segment{'s do' if unknown > 1 else ' does'} not exist"
+    if len(set(refs)) != len(refs):
+        yield "a segment is cited twice"
+
+
+def _span_problems(item, positions, last):
+    """`last` is the position where the Walkthrough item before this one ended."""
+    span = item["span"]
+    if item["kind"] != "source_claim":
+        yield "a Walkthrough item must be a source_claim"
+    if (
+        not isinstance(span, list)
+        or len(span) != 2
+        or any(not isinstance(s, str) for s in span)
+    ):
+        yield "span is not a list of two segment IDs"
+        return
+    if any(s not in positions for s in span):
+        yield "span names a segment that does not exist"
+        return
+    a, b = map(positions.get, span)
+    if a > b:
+        yield "span ends before it starts"
+        return
+    if a <= last:
+        yield "span starts before the previous one ended"
+    if outside := sum(not a <= positions[s] <= b for s in item["refs"]):
+        yield f"{outside} cited segment{'s are' if outside > 1 else ' is'} outside the span"
+
+
+def _require(problems, what):
+    if found := "; ".join(problems):
+        raise Failure(f"{what}: {found}.")
+
+
+def validate(data, source_id, rows):
+    _require(_outer_problems(data, source_id), "Invalid candidate schema or source")
     positions = {row["id"]: i for i, row in enumerate(rows)}
     present = set()
     covered = set()
     cited = set()
     last = -1
-    for item in data["items"]:
-        if not isinstance(item, dict):
-            raise Failure("Invalid item")
-        section = item.get("section")
-        fields = {"section", "kind", "text", "refs"}
-        if section == "Walkthrough":
-            fields.add("span")
-        if (
-            set(item) != fields
-            or section not in SECTIONS
-            or item["kind"] not in KINDS
-            or (section == "Check" and item["kind"] != "open_question")
-            or (section == "Answer" and item["kind"] == "open_question")
-            or not isinstance(item["text"], str)
-            or not item["text"].strip()
-        ):
-            raise Failure("Invalid item")
-        present.add(section)
+    for number, item in enumerate(data["items"], 1):
+        _require(_item_problems(item), f"Invalid item {number}")
+        where = f"in item {number}, {item['section']}"
+        present.add(item["section"])
         refs = item["refs"]
-        if (
-            not isinstance(refs, list)
-            or not refs
-            or any(not isinstance(s, str) or s not in positions for s in refs)
-            or len(set(refs)) != len(refs)
-        ):
-            raise Failure("Invalid citation")
+        _require(_citation_problems(refs, positions), f"Invalid citation {where}")
         cited.update(refs)
-        if section == "Walkthrough":
-            span = item["span"]
-            if (
-                not isinstance(span, list)
-                or len(span) != 2
-                or any(not isinstance(s, str) or s not in positions for s in span)
-                or item["kind"] != "source_claim"
-            ):
-                raise Failure("Invalid span")
-            a, b = map(positions.get, span)
-            if not last < a <= b or any(not a <= positions[s] <= b for s in refs):
-                raise Failure("Invalid span order or citation")
+        if item["section"] == "Walkthrough":
+            _require(_span_problems(item, positions, last), f"Invalid span {where}")
+            a, b = map(positions.get, item["span"])
             covered.update(range(a, b + 1))
             last = b
     missing = [s for s, i in positions.items() if i not in covered]
