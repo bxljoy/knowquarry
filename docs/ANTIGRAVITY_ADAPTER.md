@@ -44,6 +44,9 @@ starts. Without it, or with an empty or relative path, or on another platform, t
 off. It is meant for the maintainer's own account: `agy` can't show whether a sign-in is a
 personal plan (ADR 0009).
 
+Without the switch, Setup, Settings and the review screens don't list Antigravity, unless it is
+your saved engine. With a switch that is refused, they list it and say why it is off.
+
 KnowQuarry never uses an `agy` from `PATH`, and starts only the exact file that passed Stage
 0B. Right before **every** start it checks that:
 

@@ -23,7 +23,7 @@ from test_engines import fill, finish, opened, pressed
 from test_evidence import note as make_note
 from test_evidence import store
 from test_ui import drive, never, next_step, probes, text
-from textual.widgets import Button, Input, RadioButton, Select
+from textual.widgets import Button, Input, RadioButton, Select, Static
 
 from knowquarry import (
     analysis,
@@ -38,6 +38,7 @@ from knowquarry import (
     services,
     ui,
 )
+from knowquarry.analysis_ui import AnalysisChoice
 from knowquarry.archive import Failure
 from knowquarry.ask_ui import AnswerReader, AskScreen, ConfirmAsk
 from knowquarry.batch import Policy
@@ -454,15 +455,59 @@ def test_default_unavailable_gate_blocks_every_surface(bench, tmp_path):  # noqa
     assert bench.calls == []
 
 
-def test_new_setup_disables_antigravity_while_unavailable(tmp_path):
+@pytest.mark.parametrize("switched", [False, True])
+def test_new_setup_offers_antigravity_only_with_the_switch(
+    tmp_path, monkeypatch, switched
+):
+    """With the switch, a refused file is still shown, but it can't be chosen."""
+    monkeypatch.setattr(antigravity, "SWITCHED", switched)
     fake, _ = make_probes()
     app = KnowQuarryApp("setup", config_path=tmp_path / "config.toml", probes=fake)
 
     async def steps(app, pilot):
         await fill(tmp_path)(app, pilot)
-        radio = app.screen.query_one("#engine-antigravity", RadioButton)
-        assert radio.disabled and "Google AI plan" in str(radio.label)
+        radios = app.screen.query("#engine-antigravity").results(RadioButton)
+        shown = [(radio.disabled, str(radio.label)) for radio in radios]
+        choice = engines.ENGINES["antigravity"].choice
+        assert shown == ([(True, choice)] if switched else [])
+        assert "ntigravity" not in str(
+            app.screen.query_one("#engine-status", Static).render()
+        )
         assert pressed(app) == engines.NONE
+
+    asyncio.run(drive(app, steps))
+
+
+@pytest.mark.parametrize("unavailable", [None, "It is off."])
+@pytest.mark.parametrize("switched", [False, True])
+def test_antigravity_is_listed_only_if_usable_switched_on_or_saved(
+    monkeypatch, unavailable, switched
+):
+    monkeypatch.setattr(antigravity, "UNAVAILABLE", unavailable)
+    monkeypatch.setattr(antigravity, "SWITCHED", switched)
+    assert engines.offered("antigravity") is (unavailable is None or switched)
+    assert engines.offered("antigravity", "codex") is (unavailable is None or switched)
+    assert engines.offered("antigravity", "antigravity")
+    assert engines.offered("codex") and engines.offered("claude-plan")
+    assert not engines.offered("claude-code")
+    assert engines.offered("claude-code", "claude-code")
+
+
+@pytest.mark.parametrize("saved", ["codex", "antigravity"])
+def test_review_screens_list_antigravity_only_if_saved(tmp_path, saved):
+    """The real default: no switch, so nobody can use it."""
+    fake, _ = make_probes()
+    cfg = config.Config(tmp_path / "kb", runtime=saved)
+    app = KnowQuarryApp(config_path=tmp_path / "config.toml", probes=fake)
+
+    async def steps(app, pilot):
+        choice = AnalysisChoice(cfg)
+        await app.screen.mount(choice)
+        await pilot.pause()
+        listed = {
+            value for _, value in choice.query_one("#analysis-engine", Select)._options
+        }
+        assert listed == {"codex", "claude-plan", saved}
 
     asyncio.run(drive(app, steps))
 

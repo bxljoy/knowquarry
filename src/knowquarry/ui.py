@@ -265,7 +265,7 @@ class SetupScreen(Screen):
                         engine = engines.ENGINES.get(key)
                         closed = engine is not None and bool(engine.unavailable)
                         saved = e is not None and e.runtime == key
-                        if engine is not None and engine.retired and not saved:
+                        if engine is not None and not (saved or engines.offered(key)):
                             continue
                         # It can't be chosen, but a saved choice is never replaced.
                         yield RadioButton(

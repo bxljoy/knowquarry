@@ -322,6 +322,16 @@ def blocked(key):
     return Readiness(False, reason, ELSEWHERE) if reason else None
 
 
+def offered(key, saved=None):
+    """Whether to list this engine as a choice. A saved engine is always listed."""
+    if key == saved:
+        return True
+    engine = ENGINES[key]
+    # Nobody else can turn Antigravity on. With the switch set, show why it is refused.
+    off = engine.unavailable and not antigravity.SWITCHED
+    return not engine.retired and not (key == "antigravity" and off)
+
+
 def states(found):
     """Readiness of every engine, from the facts of `services.environment_checks`."""
     return {

@@ -586,6 +586,7 @@ def _read_switch(
 
 
 # Both are read once, together, when KnowQuarry starts. The gate fails closed.
+SWITCHED = bool(os.environ.get(SWITCH))  # Set, whether or not its file is accepted.
 UNAVAILABLE: str | None
 CLI: str
 UNAVAILABLE, CLI = _read_switch(
