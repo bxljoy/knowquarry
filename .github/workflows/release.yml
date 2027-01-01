@@ -61,13 +61,30 @@ jobs:
             bundle/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'pull_request'
+
+  rehearse:
+    name: Rehearse artifact transfer and clean wheel install
+    if: github.event_name == 'pull_request'
+    # Like a real release, download in a later job. GitHub may not list an artifact yet
+    # in the first moments after its upload, so a download in the same job can miss it.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          artifact-ids: ${{ steps.bundle.outputs.artifact-id }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.9'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.bundle-id }}
           path: ${{ runner.temp }}/rehearsal-bundle
-      - name: Rehearse artifact transfer and clean wheel install on pull requests
-        if: github.event_name == 'pull_request'
+      - name: Verify the transferred bundle and install its wheel
         run: |
           wheel=$(python3 .github/scripts/release.py verify "$RUNNER_TEMP/rehearsal-bundle")
           .github/scripts/clean-install.sh "$RUNNER_TEMP/release-smoke" 3.12 "$wheel"

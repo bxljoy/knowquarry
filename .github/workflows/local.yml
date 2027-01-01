@@ -13,6 +13,7 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,11 +22,14 @@ jobs:
         with:
           python: '3.12'
           lint: 'true'
+          # Most tests wait for child processes or timers, so 8 workers beat 4 on 4 CPUs.
+          workers: '8'
           bundle-id: ${{ inputs.bundle-id }}
 
   compatibility:
     name: Compatibility (ubuntu-latest, Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -38,4 +42,5 @@ jobs:
       - uses: ./.github/actions/check-package
         with:
           python: ${{ matrix.python }}
+          workers: '8'
           bundle-id: ${{ inputs.bundle-id }}
