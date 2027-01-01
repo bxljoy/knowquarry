@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,9 @@ STUB = """#!/bin/sh
 here='{folder}'
 [ "$1" = -c ] && {{ [ ! -e "$here/broken" ]; exit; }}
 echo "$*" >> "$here/calls"
+case "$*" in *"$(cat "$here/hang" 2>/dev/null || echo nothing-hangs)"*)
+  echo started; sleep 30 & echo $! > "$here/child"; wait ;;
+esac
 case "$*" in *"$(cat "$here/fail" 2>/dev/null || echo nothing-fails)"*)
   i=0; while [ $i -lt 200 ]; do i=$((i+1)); echo "output line $i"; done; exit 1 ;;
 esac
@@ -267,6 +272,39 @@ def test_a_lint_failure_also_blocks_and_tests_still_run(repo):
     assert done.returncode == 2
     assert "ruff check failed" in done.stderr
     assert repo.tested()
+
+
+def test_a_hung_check_is_stopped_and_sent_to_claude(repo):
+    repo.write("src/knowquarry/search.py")
+    (repo.folder / "hang").write_text("-m pytest")
+    repo.env["KNOWQUARRY_TEST_GATE_LIMIT"] = "2"
+    started = time.monotonic()
+    done = repo.stop()
+    assert time.monotonic() - started < 15
+    assert done.returncode == 2
+    lines = done.stderr.splitlines()
+    assert "retry 1 of 2" in lines[0]
+    assert lines[1:3] == ["== pytest failed", "started"]
+    assert "more than 2 s" in lines[-1]
+    child = (repo.folder / "child").read_text().strip()  # Started by the check.
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", child], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    assert state == "" or state.startswith("Z")
+
+
+def test_the_limit_is_shorter_than_the_hook_timeout():
+    limit = re.search(r"^LIMIT=.*:-(\d+)}$", GATE.read_text(), re.MULTILINE)
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    assert int(limit[1]) <= settings["hooks"]["Stop"][0]["hooks"][0]["timeout"] - 5
+
+
+def test_the_environment_check_does_not_import_the_product(tmp_path):
+    [ready] = re.findall(r"^ready='(.*)'$", GATE.read_text(), re.MULTILINE)
+    package = tmp_path / "knowquarry"
+    package.mkdir()
+    (package / "__init__.py").write_text("not python")
+    subprocess.run([sys.executable, "-c", ready], cwd=tmp_path, check=True)
 
 
 def test_two_retries_then_hand_back_even_when_each_fix_changes_files(repo):

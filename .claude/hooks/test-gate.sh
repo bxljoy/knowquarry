@@ -5,6 +5,9 @@
 set -u
 
 MAX_RETRIES=2
+# Stop hung checks before the hook's own `timeout` in settings.json: that one ends the hook
+# without a word, so the turn would end as if nothing was wrong.
+LIMIT=${KNOWQUARRY_TEST_GATE_LIMIT:-50}
 
 # Test files by route, each tests/test_NAME.py. A route takes 14 to 19 s on a Mac with 8 cores.
 CORE="identity notes evidence search note_text config transcript_view transcript_text cli answers release"
@@ -142,7 +145,9 @@ reject() { # Send the stored failure to Claude, or hand back after MAX_RETRIES.
 # --- run -----------------------------------------------------------------------------
 # Never install anything here: a new worktree has no .venv until someone runs `uv sync`.
 python="$root/.venv/bin/python"
-if ! { [ -x "$python" ] && "$python" -c 'import knowquarry, pytest, ruff, textual, xdist'; } >/dev/null 2>&1; then
+# knowquarry is only looked up, not imported: an error in its code must fail the checks.
+ready='import importlib.util as u, pytest, ruff, textual, xdist; assert u.find_spec("knowquarry")'
+if ! { [ -x "$python" ] && "$python" -c "$ready"; } >/dev/null 2>&1; then
   say "skipped, nothing was tested. This worktree has no complete .venv. Run: uv sync --locked --python 3.12"
   exit 0
 fi
@@ -186,10 +191,27 @@ done
 work=$(mktemp -d) || exit 0
 trap 'rm -rf "$work"' EXIT
 : >"$work/failure"
+limited() { # Run a command in its own process group, so that all of it can be stopped.
+  local pid
+  set -m
+  "$@" >"$work/out" 2>&1 </dev/null &
+  pid=$!
+  set +m
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$LIMIT" ]; then
+      kill -KILL -- "-$pid"
+      wait "$pid"
+      echo "Stopped: the checks took more than $LIMIT s. Something may hang, or this computer is very busy." >>"$work/out"
+      return 1
+    fi
+    sleep 0.1
+  done 2>/dev/null
+  wait "$pid"
+}
 check() { # check LINES TITLE COMMAND...: on failure keep only the last LINES lines.
   local lines=$1 title=$2
   shift 2
-  "$@" >"$work/out" 2>&1 </dev/null && return
+  limited "$@" && return
   { echo "== $title failed"; tail -n "$lines" "$work/out"; } >>"$work/failure"
 }
 
