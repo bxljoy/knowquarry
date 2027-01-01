@@ -70,6 +70,8 @@ def environment(root):
             map(str, [root / "codex", root / "claude", root / "bin", VENV])
         )
         + ":/usr/bin:/bin",
+        # Without this, Python opens links on macOS with /usr/bin/osascript, not `open`.
+        "BROWSER": "open %s",
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
         "LANG": "en_US.UTF-8",
@@ -301,6 +303,28 @@ class Terminal:
                 if self.status is None:
                     os.kill(self.pid, signal.SIGKILL)
                     os.waitpid(self.pid, 0)
+            except ProcessLookupError:
+                pass
+        stop_engines(self.root)
+
+
+def stop_engines(root):
+    """End fake engines the app left behind: each runs in a session of its own."""
+    try:
+        listed = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,command="],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+    except FileNotFoundError:  # A minimal container. The slow fake ends by itself.
+        return
+    engines = [f"{root / name / name} " for name in ("codex", "claude")]
+    for line in listed.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if any(engine in f"{command} " for engine in engines):
+            try:
+                os.kill(int(pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
 

@@ -37,7 +37,7 @@ key l
 wait Bread and heat
 click Bread and heat
 click Analyze with AI
-wait Transcript text and caption metadata will be sent
+wait Archive ID
 click Send transcript
 wait Open note
 screen
@@ -126,11 +126,11 @@ uv run --no-sync python -m pytest -q -n auto   # about 4 minutes, 3004 passed, 2
 ## Gotchas
 
 - **Radio buttons look the same in `screen`**, selected or not (`▐●▌`): only the color differs. Use `shot`. The same goes for focus and the highlighted row.
-- **Wait for checks to finish.** The dashboard, the wizard and both send dialogs first show "Checking…". Use `gone Checking` (without the "…", which comes later in the text) before you click Next or Send, or the click does nothing. To send a transcript, also `wait Transcript text and caption metadata will be sent`: its details load separately.
+- **Wait for checks to finish.** The dashboard, the wizard and both send dialogs first show "Checking…". Use `gone Checking` (without the "…", which comes later in the text) before you click Next or Send, or the click does nothing. To send a transcript, also `wait Archive ID`: its details load separately.
 - **`click` takes the first match from the top**, also in the screen behind a dialog. Use longer text or `#2`.
 - **Letters go to the focused field.** In Search and Ask the input has focus, so `key g` types a "g". Click the button instead.
 - **The wizard has 7 steps, or 8 once an engine is chosen** (Model is added). Wait for the step's question, not its number.
-- **`yt-dlp` and `uv` are "not found" on purpose**, so collecting from YouTube can't be tried here. The exception is a copy in `/usr/bin` or `/bin`: the driver warns, and the app can then use the real one. `open` is replaced too: it only writes to `opened.log` in the sandbox.
+- **`yt-dlp` and `uv` are "not found" on purpose**, so collecting from YouTube can't be tried here. The exception is a copy in `/usr/bin` or `/bin`: the driver warns, and the app can then use the real one. `open` and the web browser are replaced too: files and links only go to `opened.log` in the sandbox.
 - The box at the top left of a PNG is a missing font glyph, not a bug.
 
 ## Troubleshooting
