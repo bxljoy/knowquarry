@@ -1,7 +1,7 @@
 # ADR 0009 · Antigravity CLI runtime architecture, modified Option B, and fail-closed contract
 
-Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`; amended on 2026-12-30 (XIA-120) with a switch for the maintainer and a pinned `agy` file, following `stage0b-004` and `stage0c-006`; amended again on 2026-12-30 (XIA-120) to delete the copies that `agy` saves, following `stage1-001`.**
-**Status: Off by default. Only the maintainer can turn it on, with a switch that names the exact `agy` 1.6.4 file that passed Stage 0B. Stage 1 of the live protocol passed. Stages 2 and 3 each still need separate approval.**
+Proposed on 2026-12-22 (XIA-110); **architecture and modified Option B approved by the maintainer on 2026-12-22 for offline implementation preparation behind a fail-closed `UNAVAILABLE` gate; amended on 2026-12-24 (XIA-126) following Stage 0A (`stage0a-002`); amended on 2026-12-25 (XIA-120) with personal-use billing policy and Section C risk acceptances to unblock Stage 0B; amended on 2026-12-26 (XIA-120) to target `agy 1.6.4` following `stage0a-003`; amended on 2026-12-29 (XIA-120) with a separate home for `agy`, a hook that denies every tool, and no more reliance on `init.tools`, following `stage0c-005`; amended on 2026-12-30 (XIA-120) with a switch for the maintainer and a pinned `agy` file, following `stage0b-004` and `stage0c-006`; amended again on 2026-12-30 (XIA-120) to delete the copies that `agy` saves, following `stage1-001`; amended on 2027-01-01 (XIA-120) with the result of Stage 2.**
+**Status: Off by default. Only the maintainer can turn it on, with a switch that names the exact `agy` 1.6.4 file that passed Stage 0B. Stage 1 of the live protocol passed. Stage 2 ran on 2026-12-31, and the maintainer decided against Stage 3 for now.**
 
 ## Context
 
@@ -151,6 +151,12 @@ This replaces every statement above that treats `init.tools == []` as evidence, 
 **Added after that test:** KnowQuarry also deletes `cache/conversation_metadata.json`. It was there after `stage1-001`, but never appeared in `stage1-002`, so what it holds is unknown. `agy` worked without it in `stage1-002`, so this needs no new run.
 
 **Still open:** which transcripts may go to Google (Stage 2).
+
+## Amendment (2027-01-01 — no Stage 3 for now, XIA-120)
+
+**What happened:** Stage 2 ran on 2026-12-31 (`stage2-001`, 4 calls with real transcripts): no safety problem was found, but one of the four answers was rejected, and the notes cited their sources less precisely than those of Codex and Claude Code. Why the fourth answer was rejected can't be named any more, because rejected answers are not kept. Since then, the message and `run.json` name the check that failed.
+
+**The maintainer's decision:** NO-GO for Stage 3 for now. The engine stays off, and only the maintainer's switch can turn it on. Without the switch, the app lists it only if it is the saved engine. Testing it again would start with a small, separately approved run on long transcripts.
 
 ## Blockers before Stage 0B (closed on 2026-12-29)
 
