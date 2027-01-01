@@ -198,3 +198,85 @@ def test_the_validator_alone_enforces_the_note_format(note):
     assert analysis.validate(changed(), "local:x", ROWS)["coverage"] == "partial"
     with pytest.raises(archive.Failure):
         analysis.validate(note, "local:x", ROWS)
+
+
+@pytest.mark.parametrize(
+    "note, message",
+    [
+        ([], "Invalid candidate schema or source: not a JSON object."),
+        (
+            changed(items=..., source_id=...),
+            "Invalid candidate schema or source: missing source_id, items.",
+        ),
+        (
+            changed(SECRET=1, source_id="SECRET", schema_version="1"),
+            (
+                "Invalid candidate schema or source: 1 unexpected field; schema_version is "
+                "not the number 1; source_id is not the one of this transcript."
+            ),
+        ),
+        (changed(items={}), "Invalid candidate schema or source: items is not a list."),
+        (changed(items=[]), "Invalid candidate schema or source: items is empty."),
+        (changed(items=["SECRET"]), "Invalid item 1: not a JSON object."),
+        (changed(0, span=...), "Invalid item 1: missing span."),
+        (changed(1, span=None, SECRET=1), "Invalid item 2: 2 unexpected fields."),
+        (
+            changed(1, section="SECRET", kind="SECRET", text=" "),
+            "Invalid item 2: unknown section; unknown kind; text is empty.",
+        ),
+        (
+            changed(1, section="Check"),
+            "Invalid item 2: a Check item must be an open_question.",
+        ),
+        (
+            changed(1, section="Answer", kind="open_question"),
+            "Invalid item 2: an Answer item can't be an open_question.",
+        ),
+        (
+            changed(1, refs=["s1", 2]),
+            "Invalid citation in item 2, Concepts: refs is not a list of segment IDs.",
+        ),
+        (changed(1, refs=[]), "Invalid citation in item 2, Concepts: refs is empty."),
+        (
+            changed(1, refs=["SECRET", "s9", "s1", "s1"]),
+            (
+                "Invalid citation in item 2, Concepts: 2 cited segments do not exist; "
+                "a segment is cited twice."
+            ),
+        ),
+        (
+            changed(0, kind="explanation", span=["s1"]),
+            (
+                "Invalid span in item 1, Walkthrough: a Walkthrough item must be a "
+                "source_claim; span is not a list of two segment IDs."
+            ),
+        ),
+        (
+            changed(0, span=["s1", "SECRET"]),
+            (
+                "Invalid span in item 1, Walkthrough: span names a segment that does not "
+                "exist."
+            ),
+        ),
+        (
+            changed(0, span=["s2", "s1"]),
+            "Invalid span in item 1, Walkthrough: span ends before it starts.",
+        ),
+        (
+            changed(0, span=["s2", "s2"]),
+            "Invalid span in item 1, Walkthrough: 1 cited segment is outside the span.",
+        ),
+        (
+            changed(items=NOTE["items"][:1] * 2),
+            (
+                "Invalid span in item 2, Walkthrough: span starts before the previous one "
+                "ended."
+            ),
+        ),
+    ],
+)
+def test_a_rejected_note_names_what_is_wrong(note, message):
+    """In fixed words: nothing the model wrote may reach the screen or run.json."""
+    with pytest.raises(archive.Failure) as caught:
+        analysis.validate(note, "local:x", ROWS)
+    assert str(caught.value) == message

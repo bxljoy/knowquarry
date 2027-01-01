@@ -480,11 +480,15 @@ def record_run(
     record = RunDiagnostics(cancel=cancel)
     write_record("started")
     state = "interrupted"
+    reason = ""
     try:
         yield record
         state = "published"
     except Failure as exc:
         state = getattr(exc, "code", "rejected")
+        if state == "rejected":
+            # A batch shows only a general text, and the answer itself isn't kept.
+            reason = str(exc)
         text = f"{exc} {record.notice}".rstrip()
         error = Failure(f"{text} Private diagnostics: {directory.relative_to(root)}")
         error.notice = record.notice
@@ -510,5 +514,6 @@ def record_run(
             if record.telemetry is not None
             else empty_telemetry,
             stderr_truncated=record.stderr_truncated,
+            **({"reason": reason} if reason else {}),
             **({"notice": record.notice} if record.notice else {}),
         )

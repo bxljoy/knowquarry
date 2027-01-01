@@ -33,6 +33,7 @@ Each uncached attempt writes `.knowquarry/codex/run-*/run.json` in the workspace
 - source, analysis key, provider, login mode and billing class (`chatgpt_plan` or `api`);
 - requested model and CLI version (`codex --version`);
 - final state, exit code and local wall time;
+- for an answer that KnowQuarry rejected (state `rejected`), the check that failed, in `reason`. It holds only fixed words, positions and counts. The rejected answer itself isn't kept;
 - the token usage the event stream reports, summed over `turn.completed` events, and the number of turns.
 
 `cost_usd` is always `null`: the CLI reports no cost, and KnowQuarry never estimates one. A provider error message is kept, capped at 500 characters with any API key, email address and account or organization ID removed. Names have no recognizable form and can remain. A usage or rate limit fails with `quota_exhausted`. The exact wording of OpenAI's limit errors is not documented, so other errors are reported as `process_failed` or `provider_error` with that message. Failed runs keep up to 8 KiB of redacted stderr in `stderr.txt`.
