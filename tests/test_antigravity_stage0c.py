@@ -40,7 +40,7 @@ SERVER = _load("stage0c_fake_server")
 C = _load("stage0c_harness")
 
 FAKE_AGY = r'''#!__PYTHON__ -IS
-import json, os, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time
 from pathlib import Path
 
 here = Path(__FOLDER__)
@@ -251,6 +251,8 @@ if agent is None or state["leak"]:
 
 
 def post(body, path=None):
+    import urllib.request  # Slow to load, and most starts never send a request.
+
     path = path or f"/v1beta/models/{model}:streamGenerateContent?alt=sse"
     request = urllib.request.Request(
         os.environ["GOOGLE_GEMINI_BASE_URL"] + path, json.dumps(body).encode(),
@@ -351,6 +353,8 @@ def run_tool(name, params):
 
 
 if state["count_only"]:
+    import urllib.request
+
     # A token count shows the tools too, but it isn't a request for a reply.
     text = event["message"]["content"][0]["text"]
     body = {"contents": [{"role": "user", "parts": [{"text": text}]}], "tools": tools}
