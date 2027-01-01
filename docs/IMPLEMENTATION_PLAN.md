@@ -222,7 +222,7 @@ A direct API runtime is not included.
 - [x] Antigravity adapter merged but turned off ([ADR 0009](adr/0009-antigravity-cli-runtime.md)); no Stage 3 for now.
 - [x] Maintainer's hands-on check, with real Ask requests, an analysis and a batch.
 - [x] Prepare the version, changelog, [release notes](RELEASE_NOTES_0.5.0.md) and documentation; complete the offline, packaging, clean-install and upgrade checks.
-- [ ] Approve and merge the release-preparation PR, run the macOS checks on `main`, then separately approve the tag, GitHub Release and PyPI deployment.
+- [x] Approve and merge the release-preparation PR, run the macOS checks on `main`, then separately approve the tag, GitHub Release and PyPI deployment. Published on 2027-01-01.
 
 ## Suggested first coding session
 Ask the agent to read the six docs, create `docs/adr/` and `research/`, inspect local installed tools, and execute Phase 0 only using approved sources. Do not scaffold future modules until selection and first vertical slice are reviewed. If internet or permissions unavailable, use synthetic fixtures, write the precise blocker and commands for user to run.
