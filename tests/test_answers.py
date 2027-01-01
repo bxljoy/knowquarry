@@ -473,6 +473,24 @@ def test_output_outside_the_contract_is_rejected_whole(packet, raw):
         validate(raw, packet)
 
 
+def test_made_up_citations_are_shown_without_control_characters(packet):
+    bad = ["E1", "E9\u202e\x1b[31m", "\u202e"]
+    raw = answer(
+        summary=[claim("A claim.", bad)],
+        conflicts=[
+            {
+                "text": "They differ.",
+                "sides": [{"text": "a", "cites": bad}, {"text": "b", "cites": ["E1"]}],
+            }
+        ],
+    )
+    found = validate(raw, packet)
+    for one in (found.summary[0], found.conflicts[0].sides[0]):
+        assert one.cites == ("E1",) and not one.verified
+        assert one.unknown == ("E9 [31m", "?")
+        assert one.problem == "Cites passages that were not provided: E9 [31m, ?."
+
+
 def test_text_is_plain_no_controls_links_or_markup_interpretation(packet):
     raw = answer(
         summary=[

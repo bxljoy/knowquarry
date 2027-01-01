@@ -429,7 +429,10 @@ def validate(raw, packet):
             raise InvalidAnswer("The answer has a reference that is not a string.")
         valid, unknown = [], []
         for cite in dict.fromkeys(cite.strip() for cite in value):
-            (valid if packet.item(cite) else unknown).append(cite)
+            if packet.item(cite):
+                valid.append(cite)
+            else:  # Shown as it is, so it must not reach the terminal uncleaned.
+                unknown.append(plain(cite) or "?")
         return tuple(valid), tuple(unknown)
 
     def claim(value):
