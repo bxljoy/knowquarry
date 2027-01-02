@@ -24,6 +24,19 @@ knowquarry = "knowquarry.cli:main"
 [dependency-groups]
 dev = ["pytest==9.2.0", "pytest-xdist==3.9.0", "ruff==0.17.8"]
 
+[tool.ruff.lint]
+# Added to Ruff's default rules. `select` would replace them.
+extend-select = ["S"]
+ignore = [
+    "S603", # Starting programs such as codex and yt-dlp is what this app does.
+    "S607", # They are found on PATH, where the user installed them.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+".github/scripts/check-installed.py" = ["S101"] # A CI check made of assertions.
+"evals/antigravity/stage0*.py" = ["S101", "S105"] # S105 mistakes PASS for a password.
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

@@ -271,7 +271,7 @@ class Index:
                 if entry is None or not 0 <= position < entry.count:
                     continue
                 (body,) = self._db.execute(
-                    f"SELECT body FROM {scope} WHERE rowid = ?",
+                    f"SELECT body FROM {scope} WHERE rowid = ?",  # noqa: S608 - the table name is a Scope member
                     (entry.first + position,),
                 ).fetchone()
                 place = entry.places[position]
@@ -457,7 +457,7 @@ class Index:
         if not passages:
             return
         self._db.executemany(
-            f"INSERT INTO {scope}(rowid, title, body) VALUES (?, ?, ?)",
+            f"INSERT INTO {scope}(rowid, title, body) VALUES (?, ?, ?)",  # noqa: S608 - the table name is a Scope member
             (
                 # Replacing control characters one for one keeps segment offsets valid.
                 (entry.first + i, entry.title, CONTROL.sub(" ", text))
@@ -474,7 +474,7 @@ class Index:
         if entry is None or not entry.count:
             return
         self._db.execute(
-            f"DELETE FROM {scope} WHERE rowid BETWEEN ? AND ?",
+            f"DELETE FROM {scope} WHERE rowid BETWEEN ? AND ?",  # noqa: S608 - the table name is a Scope member
             (entry.first, entry.first + entry.count - 1),
         )
         position = bisect_left(table.firsts, entry.first)
@@ -485,7 +485,7 @@ class Index:
         if not UNSPACED.search(term):
             return dict(
                 self._db.execute(
-                    f"SELECT rowid, bm25({scope}, {TITLE_WEIGHT}, 1.0) FROM {scope} WHERE {scope} MATCH ?",
+                    f"SELECT rowid, bm25({scope}, {TITLE_WEIGHT}, 1.0) FROM {scope} WHERE {scope} MATCH ?",  # noqa: S608 - the table name is a Scope member
                     (_quoted(term),),
                 )
             )
@@ -496,7 +496,8 @@ class Index:
         return {
             row: -value
             for row, value in self._db.execute(
-                f"SELECT rowid, {score} AS score FROM {scope} WHERE score > 0", (term,)
+                f"SELECT rowid, {score} AS score FROM {scope} WHERE score > 0",  # noqa: S608 - only Scope members and constants
+                (term,),
             )
         }
 
@@ -505,7 +506,7 @@ class Index:
         if not UNSPACED.search(term):
             return dict(
                 self._db.execute(
-                    f"SELECT rowid, bm25({scope}, 0.0, 1.0) FROM {scope} WHERE {scope} MATCH ?",
+                    f"SELECT rowid, bm25({scope}, 0.0, 1.0) FROM {scope} WHERE {scope} MATCH ?",  # noqa: S608 - the table name is a Scope member
                     ("body : " + _quoted(term),),
                 )
             )
@@ -514,7 +515,8 @@ class Index:
         )
         return dict(
             self._db.execute(
-                f"SELECT rowid, {count} AS score FROM {scope} WHERE score > 0", (term,)
+                f"SELECT rowid, {count} AS score FROM {scope} WHERE score > 0",  # noqa: S608 - only Scope members and constants
+                (term,),
             )
         )
 
@@ -600,13 +602,14 @@ class Index:
     def _spans(self, scope, row, terms):
         """Where the terms occur in one passage's body, merged and in order."""
         body = self._db.execute(
-            f"SELECT body FROM {scope} WHERE rowid = ?", (row,)
+            f"SELECT body FROM {scope} WHERE rowid = ?",  # noqa: S608 - the table name is a Scope member
+            (row,),
         ).fetchone()[0]
         spans = []
         words = [term for term in terms if not UNSPACED.search(term)]
         if words:
             marked = self._db.execute(
-                f"SELECT highlight({scope}, 1, char(1), char(2)) FROM {scope} WHERE {scope} MATCH ? AND rowid = ?",
+                f"SELECT highlight({scope}, 1, char(1), char(2)) FROM {scope} WHERE {scope} MATCH ? AND rowid = ?",  # noqa: S608 - the table name is a Scope member
                 (" OR ".join(map(_quoted, words)), row),
             ).fetchone()
             position = 0
