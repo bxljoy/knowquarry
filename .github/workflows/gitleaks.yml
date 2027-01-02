@@ -32,6 +32,8 @@ jobs:
             echo '::error::origin/main is missing, so the new commits cannot be scanned.'
             exit 1
           fi
+      # Git shows no changes for merge commits by default. --remerge-diff shows what was
+      # edited while resolving a conflict, so a secret added there is found too.
       - name: Scan the commits this pull request adds
         run: |
-          "$RUNNER_TEMP/gitleaks/gitleaks" git --log-opts="origin/main..HEAD" --redact --verbose
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --log-opts="--remerge-diff origin/main..HEAD" --redact --verbose
