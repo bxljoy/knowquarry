@@ -205,7 +205,7 @@ class Terminal:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(root / "home")
-            os.execve(argv[0], argv, environment(root))
+            os.execve(argv[0], argv, environment(root))  # noqa: S606 - no shell is intended
         self.resize(columns, rows)
 
     def resize(self, columns, rows):

@@ -32,6 +32,7 @@ jobs:
   build:
     name: Build and verify distributions
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -104,6 +105,7 @@ jobs:
     if: github.repository == 'bxljoy/knowquarry' && github.event_name == 'release'
     needs: [build, checks]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       attestations: write
@@ -116,7 +118,7 @@ jobs:
       - name: Verify the sealed bundle
         working-directory: bundle
         run: sha256sum --strict --check SHA256SUMS
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: bundle/dist/*
 
@@ -125,6 +127,7 @@ jobs:
     if: github.repository == 'bxljoy/knowquarry' && github.event_name == 'release'
     needs: [build, provenance]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -147,6 +150,7 @@ jobs:
     if: github.repository == 'bxljoy/knowquarry' && github.event_name == 'release'
     needs: [build, github-assets]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/project/knowquarry/
@@ -184,6 +188,7 @@ jobs:
     if: github.repository == 'bxljoy/knowquarry' && github.event_name == 'release'
     needs: [build, pypi]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
